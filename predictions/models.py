@@ -27,6 +27,7 @@ class Competition(models.Model):
 class Team(models.Model):
     """Equipo"""
     api_id = models.IntegerField(unique=True, null=True, blank=True, db_index=True)
+    sofascore_id = models.IntegerField(unique=True, null=True, blank=True, db_index=True)
     name = models.CharField(max_length=200)
     short_name = models.CharField(max_length=50)
     tla = models.CharField(max_length=10)  # Abreviatura (3 letras)
@@ -60,6 +61,12 @@ class Match(models.Model):
     ]
 
     api_id = models.IntegerField(unique=True, null=True, blank=True, db_index=True)
+    sofascore_event_id = models.IntegerField(unique=True, null=True, blank=True, db_index=True)
+    stats_synced_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text='Timestamp cuando las estadisticas detalladas (stats/eventos/lineups) fueron sincronizadas exitosamente'
+    )
     competition = models.ForeignKey(
         Competition,
         on_delete=models.CASCADE,
@@ -232,6 +239,76 @@ class Match(models.Model):
         if self.away_score is None or self.xg_away is None:
             return None
         return self.away_score - self.xg_away
+
+
+class ApiFootballSyncState(models.Model):
+    """
+    Checkpoint de sincronización con API-Football, permite reanudar
+    sincronizaciones multi-día (rate-limited) sin re-listar fixtures ya
+    procesados. Una fila por (competition, season, phase).
+    """
+    PHASE_CHOICES = [
+        ('fixtures', 'Fixtures'),
+        ('detail', 'Detail'),
+    ]
+
+    # Tri-state (+1) status: distinguishes "never started" from "halted for
+    # budget" from "actively running" from "finished". Replaces the original
+    # boolean `done` field (never migrated/applied to a real DB, so cheap to
+    # fix pre-merge — see verify-report WARNING-1).
+    STATUS_NOT_STARTED = 'not_started'
+    STATUS_IN_PROGRESS = 'in_progress'
+    STATUS_COMPLETED = 'completed'
+    STATUS_HALTED_BUDGET = 'halted_budget'
+    STATUS_CHOICES = [
+        (STATUS_NOT_STARTED, 'Not Started'),
+        (STATUS_IN_PROGRESS, 'In Progress'),
+        (STATUS_COMPLETED, 'Completed'),
+        (STATUS_HALTED_BUDGET, 'Halted (Budget Exhausted)'),
+    ]
+
+    competition = models.ForeignKey(
+        Competition,
+        on_delete=models.CASCADE,
+        related_name='sync_states'
+    )
+    season = models.IntegerField(db_index=True)
+    phase = models.CharField(max_length=20, choices=PHASE_CHOICES)
+
+    # Cursor: highest API-Football fixture id whose detail (stats/events/
+    # lineups) is fully persisted; used to resume the 'detail' phase.
+    last_fixture_id = models.IntegerField(null=True, blank=True)
+
+    # Progress counters
+    total_fixtures = models.IntegerField(null=True, blank=True)
+    processed_fixtures = models.IntegerField(default=0)
+
+    # Set False when /leagues reports the season lacks
+    # fixtures.statistics_fixtures coverage; detail phase then skips stat
+    # fetches for that season (still imports fixtures/scores).
+    coverage_ok = models.BooleanField(default=True)
+
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default=STATUS_NOT_STARTED,
+        db_index=True,
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'apifootball_sync_state'
+        verbose_name = 'API-Football Sync State'
+        verbose_name_plural = 'API-Football Sync States'
+        unique_together = [['competition', 'season', 'phase']]
+        indexes = [
+            models.Index(fields=['status']),
+        ]
+
+    def __str__(self):
+        return f"{self.competition.code} {self.season} [{self.phase}] - {self.status}"
 
 
 class TeamStats(models.Model):

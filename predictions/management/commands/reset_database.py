@@ -5,10 +5,14 @@ ADVERTENCIA: Este comando elimina TODOS los datos de las tablas seleccionadas.
 Úsalo solo si vas a reimportar desde cero.
 """
 
+import shutil
+from datetime import datetime
+
+from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import transaction
 from predictions.models import (
-    Match, Team, Player, TeamStats, HeadToHead,
+    ApiFootballSyncState, Match, Team, Player, TeamStats, HeadToHead,
     Prediction, Competition, TeamMarketValue
 )
 
@@ -53,6 +57,12 @@ class Command(BaseCommand):
 
         if dry_run:
             self.stdout.write(self.style.WARNING('[DRY-RUN] No se eliminara nada'))
+        elif not self._backup_database():
+            self.stdout.write(self.style.ERROR(
+                "ABORTADO: no se pudo crear el backup pre-wipe. "
+                "No se elimino ningun dato."
+            ))
+            return
 
         if comp_code:
             self.stdout.write(f"Competicion: {comp_code}")
@@ -138,6 +148,10 @@ class Command(BaseCommand):
                     count = Team.objects.filter(competition=competition).delete()
                     deleted['Teams'] = count[0]
 
+                    # ApiFootballSyncState (checkpoint state for this competition)
+                    count = ApiFootballSyncState.objects.filter(competition=competition).delete()
+                    deleted['ApiFootballSyncState'] = count[0]
+
                     self.stdout.write(self.style.SUCCESS("Datos eliminados:"))
                     for model, count in deleted.items():
                         self.stdout.write(f"  {model}: {count}")
@@ -165,6 +179,9 @@ class Command(BaseCommand):
                     self.stdout.write("Eliminando Teams...")
                     Team.objects.all().delete()
 
+                    self.stdout.write("Eliminando ApiFootballSyncState...")
+                    ApiFootballSyncState.objects.all().delete()
+
                     self.stdout.write("")
                     self.stdout.write(self.style.SUCCESS("TODOS los datos eliminados"))
                     self.stdout.write(self.style.WARNING(
@@ -187,6 +204,32 @@ class Command(BaseCommand):
             self.stdout.write(self.style.SUCCESS("BASE DE DATOS RESETEADA"))
             self.stdout.write("")
             self.stdout.write("Proximo paso:")
-            self.stdout.write("  python manage.py import_sofascore_complete --competitions PL,PD,BL1,SA,FL1 --seasons 2020,2021,2022,2023,2024 --all-data")
+            self.stdout.write("  python manage.py sync_apifootball full --competitions PL,PD,BL1,SA,FL1,CL --resume")
 
         self.stdout.write("=" * 80)
+
+    def _backup_database(self):
+        """
+        Crea un backup pre-wipe copiando el archivo db.sqlite3 (shutil.copy2,
+        NO dumpdata - ver design ADR-6). Retorna True si el backup se creo
+        exitosamente, False si fallo (en cuyo caso el wipe debe abortarse).
+        """
+        db_path = settings.DATABASES['default'].get('NAME')
+
+        if not db_path:
+            self.stdout.write(self.style.ERROR(
+                "No se pudo determinar la ruta de la base de datos para el backup."
+            ))
+            return False
+
+        timestamp = datetime.now().strftime('%Y%m%d-%H%M%S')
+        backup_path = f"{db_path}.bak-{timestamp}"
+
+        try:
+            shutil.copy2(db_path, backup_path)
+        except OSError as exc:
+            self.stdout.write(self.style.ERROR(f"Fallo el backup pre-wipe: {exc}"))
+            return False
+
+        self.stdout.write(self.style.SUCCESS(f"Backup pre-wipe creado: {backup_path}"))
+        return True
