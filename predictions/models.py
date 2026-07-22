@@ -10,6 +10,15 @@ from django.utils import timezone
 class Competition(models.Model):
     """Competición/Liga"""
     api_id = models.IntegerField(unique=True, null=True, blank=True, db_index=True)
+    # API-Football-specific id (apifootball-base-restructure PR3a fix-pass).
+    # Distinct from the legacy `api_id` (football-data.org numbering, e.g.
+    # PL=17) because API-Football uses a completely different numbering
+    # scheme (e.g. PL=39) for the SAME real-world competitions. Mirrors the
+    # multi-source-id pattern already used on Player (sofascore_id etc.):
+    # nullable, indexed, NOT unique-constrained (soft uniqueness enforced in
+    # code via `code`, not the DB, same rationale as Player/Team's non-api_id
+    # source fields in design ADR-1).
+    api_football_id = models.IntegerField(null=True, blank=True, db_index=True)
     name = models.CharField(max_length=200)
     code = models.CharField(max_length=20, db_index=True)  # PL, BL1, SA, etc.
     country = models.CharField(max_length=100)

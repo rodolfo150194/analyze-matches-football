@@ -9,6 +9,8 @@ import tempfile
 from datetime import timedelta
 from unittest import mock
 
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.db import IntegrityError, connection, transaction
 from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
@@ -608,3 +610,335 @@ class ExtractXgFromStatisticsRegressionTest(TestCase):
         self.assertNotIn('away_xg', mapped)
         self.assertNotIn('xg_home', mapped)
         self.assertNotIn('xg_away', mapped)
+
+
+# ============================================================================
+# PR3a: sync_apifootball CLI skeleton + `leagues` action (tasks 3.1-3.6)
+#
+# Scope note: PR3 (Phase 3-4 in tasks obs #244) was split into PR3a/PR3b to
+# stay under the ~400-line review budget (full PR3 forecast ~670-780 lines).
+# This batch covers ONLY the CLI skeleton + `leagues` action (3.1-3.6). The
+# `fixtures` action core logic (3.7-3.16) is PR3b, a separate future batch.
+# ============================================================================
+
+
+class SyncApifootballCommandArgsTest(TestCase):
+    """CLI skeleton (design ADR-4, tasks 3.1/3.2): positional `action`
+    argument with 4 choices, `--competitions`/`--seasons` parsing helpers,
+    `--resume`/`--dry-run` default False, `detail`/`full` stubbed to raise
+    CommandError pointing at PR4 (keeps the final CLI surface stable across
+    PR3/PR4 without lying about functionality)."""
+
+    def test_action_is_required(self):
+        with self.assertRaises(CommandError):
+            call_command('sync_apifootball')
+
+    def test_action_choices_are_enforced(self):
+        with self.assertRaises(CommandError):
+            call_command('sync_apifootball', 'bogus-action')
+
+    def test_leagues_action_requires_seasons(self):
+        with self.assertRaises(CommandError) as ctx:
+            call_command('sync_apifootball', 'leagues')
+        self.assertIn('--seasons', str(ctx.exception))
+
+    def test_fixtures_action_requires_seasons(self):
+        with self.assertRaises(CommandError) as ctx:
+            call_command('sync_apifootball', 'fixtures')
+        self.assertIn('--seasons', str(ctx.exception))
+
+    def test_competitions_default_to_all_league_map_codes(self):
+        from predictions.management.commands.sync_apifootball import Command
+
+        cmd = Command()
+        cmd.api = APIFootball(api_key='test-key')
+        self.assertEqual(cmd._parse_competitions(None), list(cmd.api.LEAGUE_MAP.keys()))
+
+    def test_competitions_parsed_from_comma_separated_string(self):
+        from predictions.management.commands.sync_apifootball import Command
+
+        cmd = Command()
+        cmd.api = APIFootball(api_key='test-key')
+        self.assertEqual(cmd._parse_competitions('PL,PD'), ['PL', 'PD'])
+
+    def test_seasons_parsed_to_int_list(self):
+        from predictions.management.commands.sync_apifootball import Command
+
+        cmd = Command()
+        self.assertEqual(cmd._parse_seasons('2023,2024'), [2023, 2024])
+
+    def test_resume_and_dry_run_default_false(self):
+        from predictions.management.commands.sync_apifootball import Command
+
+        parser = Command().create_parser('manage.py', 'sync_apifootball')
+        options = parser.parse_args(['leagues', '--seasons', '2024'])
+        self.assertFalse(options.resume)
+        self.assertFalse(options.dry_run)
+
+    def test_detail_action_raises_not_implemented(self):
+        with self.assertRaises(CommandError) as ctx:
+            call_command('sync_apifootball', 'detail')
+        message = str(ctx.exception)
+        self.assertIn('not implemented', message)
+        self.assertIn('PR4', message)
+
+    def test_full_action_raises_not_implemented(self):
+        with self.assertRaises(CommandError) as ctx:
+            call_command('sync_apifootball', 'full')
+        message = str(ctx.exception)
+        self.assertIn('not implemented', message)
+        self.assertIn('PR4', message)
+
+
+class SyncLeaguesActionTest(TestCase):
+    """`leagues` action (tasks 3.3/3.4): upserts Competition rows from
+    LEAGUE_MAP + LEAGUE_METADATA; re-running does not duplicate rows."""
+
+    def setUp(self):
+        self.api_patcher = mock.patch(
+            'predictions.management.commands.sync_apifootball.APIFootball'
+        )
+        mock_api_class = self.api_patcher.start()
+        self.addCleanup(self.api_patcher.stop)
+        self.mock_api = mock_api_class.return_value
+        self.mock_api.LEAGUE_MAP = {'PL': 39, 'PD': 140}
+        self.mock_api.get_league_coverage.return_value = True
+
+    def test_upserts_competition_row_from_league_metadata(self):
+        from predictions.management.commands.sync_apifootball import LEAGUE_METADATA
+
+        call_command('sync_apifootball', 'leagues', '--competitions', 'PL', '--seasons', '2024')
+
+        competition = Competition.objects.get(api_football_id=39)
+        self.assertEqual(competition.code, 'PL')
+        self.assertEqual(competition.name, LEAGUE_METADATA['PL']['name'])
+        self.assertEqual(competition.country, LEAGUE_METADATA['PL']['country'])
+
+    def test_rerun_does_not_duplicate_competition_rows(self):
+        call_command('sync_apifootball', 'leagues', '--competitions', 'PL', '--seasons', '2024')
+        call_command('sync_apifootball', 'leagues', '--competitions', 'PL', '--seasons', '2024')
+
+        self.assertEqual(Competition.objects.filter(api_football_id=39).count(), 1)
+
+    def test_calls_get_league_coverage_for_each_requested_competition(self):
+        call_command(
+            'sync_apifootball', 'leagues', '--competitions', 'PL,PD', '--seasons', '2024'
+        )
+
+        self.mock_api.get_league_coverage.assert_any_call(39, 2024)
+        self.mock_api.get_league_coverage.assert_any_call(140, 2024)
+
+    def test_uses_all_league_map_codes_when_competitions_not_specified(self):
+        call_command('sync_apifootball', 'leagues', '--seasons', '2024')
+
+        self.assertEqual(Competition.objects.filter(api_football_id__in=[39, 140]).count(), 2)
+
+
+class SyncLeaguesCoverageCheckpointTest(TestCase):
+    """`leagues` action seeds/updates ApiFootballSyncState(phase='fixtures')
+    per (competition, season) from the coverage probe (tasks 3.5/3.6)."""
+
+    def setUp(self):
+        self.api_patcher = mock.patch(
+            'predictions.management.commands.sync_apifootball.APIFootball'
+        )
+        mock_api_class = self.api_patcher.start()
+        self.addCleanup(self.api_patcher.stop)
+        self.mock_api = mock_api_class.return_value
+        self.mock_api.LEAGUE_MAP = {'PL': 39}
+
+    def test_seeds_sync_state_row_with_true_coverage(self):
+        self.mock_api.get_league_coverage.return_value = True
+
+        call_command('sync_apifootball', 'leagues', '--competitions', 'PL', '--seasons', '2024')
+
+        competition = Competition.objects.get(api_football_id=39)
+        state = ApiFootballSyncState.objects.get(
+            competition=competition, season=2024, phase='fixtures'
+        )
+        self.assertTrue(state.coverage_ok)
+
+    def test_seeds_sync_state_row_with_false_coverage(self):
+        self.mock_api.get_league_coverage.return_value = False
+
+        call_command('sync_apifootball', 'leagues', '--competitions', 'PL', '--seasons', '2024')
+
+        competition = Competition.objects.get(api_football_id=39)
+        state = ApiFootballSyncState.objects.get(
+            competition=competition, season=2024, phase='fixtures'
+        )
+        self.assertFalse(state.coverage_ok)
+
+    def test_rerun_updates_existing_row_instead_of_duplicating(self):
+        self.mock_api.get_league_coverage.return_value = True
+        call_command('sync_apifootball', 'leagues', '--competitions', 'PL', '--seasons', '2024')
+
+        self.mock_api.get_league_coverage.return_value = False
+        call_command('sync_apifootball', 'leagues', '--competitions', 'PL', '--seasons', '2024')
+
+        self.assertEqual(
+            ApiFootballSyncState.objects.filter(phase='fixtures', season=2024).count(), 1
+        )
+        state = ApiFootballSyncState.objects.get(season=2024, phase='fixtures')
+        self.assertFalse(state.coverage_ok)
+
+    def test_seeds_one_row_per_season_when_multiple_seasons_requested(self):
+        self.mock_api.get_league_coverage.return_value = True
+
+        call_command(
+            'sync_apifootball', 'leagues', '--competitions', 'PL', '--seasons', '2023,2024'
+        )
+
+        self.assertEqual(ApiFootballSyncState.objects.filter(phase='fixtures').count(), 2)
+
+
+# ============================================================================
+# PR3a review fix-pass (post-hoc, same batch): items found by an independent
+# fresh-context review of the PR3a diff. See
+# sdd/apifootball-base-restructure/apply-progress-pr3a (engram) for the
+# original PR3a scope; this section covers only the review findings.
+# ============================================================================
+
+
+class SyncLeaguesApiFootballIdCollisionTest(TestCase):
+    """Review finding #1 (CRITICAL): pre-existing Competition rows seeded by
+    the OLD football-data.org importer (import_leagues.py) use a DIFFERENT
+    `api_id` numbering than API-Football (e.g. PL=17 vs PL=39). `leagues`
+    must match on `code` (the identifier shared by both providers) and
+    populate the new `api_football_id` field in place, never creating a
+    duplicate Competition row, and must be idempotent on re-run."""
+
+    def setUp(self):
+        self.api_patcher = mock.patch(
+            'predictions.management.commands.sync_apifootball.APIFootball'
+        )
+        mock_api_class = self.api_patcher.start()
+        self.addCleanup(self.api_patcher.stop)
+        self.mock_api = mock_api_class.return_value
+        self.mock_api.LEAGUE_MAP = {'PL': 39}
+        self.mock_api.get_league_coverage.return_value = True
+
+        # Legacy row: seeded by the old football-data.org scheme (api_id=17
+        # for PL), no api_football_id set yet -- mirrors real pre-existing
+        # DB state (Competition rows survive the wipe, design ADR-6).
+        self.legacy_competition = Competition.objects.create(
+            api_id=17, code='PL', name='Premier League', country='England'
+        )
+
+    def test_existing_row_gets_api_football_id_populated_in_place(self):
+        call_command('sync_apifootball', 'leagues', '--competitions', 'PL', '--seasons', '2024')
+
+        self.assertEqual(Competition.objects.filter(code='PL').count(), 1)
+        self.legacy_competition.refresh_from_db()
+        self.assertEqual(self.legacy_competition.api_football_id, 39)
+        # Legacy api_id (old numbering) must be left untouched.
+        self.assertEqual(self.legacy_competition.api_id, 17)
+
+    def test_rerun_is_idempotent_no_duplicate(self):
+        call_command('sync_apifootball', 'leagues', '--competitions', 'PL', '--seasons', '2024')
+        call_command('sync_apifootball', 'leagues', '--competitions', 'PL', '--seasons', '2024')
+
+        self.assertEqual(Competition.objects.filter(code='PL').count(), 1)
+        self.assertEqual(Competition.objects.filter(api_football_id=39).count(), 1)
+
+
+class SyncLeaguesDryRunTest(TestCase):
+    """Review finding #2: `--dry-run` is parsed but was never honored by
+    `run_leagues`. Must leave Competition/ApiFootballSyncState row counts
+    unchanged, even though coverage is still probed for reporting."""
+
+    def setUp(self):
+        self.api_patcher = mock.patch(
+            'predictions.management.commands.sync_apifootball.APIFootball'
+        )
+        mock_api_class = self.api_patcher.start()
+        self.addCleanup(self.api_patcher.stop)
+        self.mock_api = mock_api_class.return_value
+        self.mock_api.LEAGUE_MAP = {'PL': 39}
+        self.mock_api.get_league_coverage.return_value = True
+
+    def test_dry_run_does_not_write_competition_or_sync_state_rows(self):
+        call_command(
+            'sync_apifootball', 'leagues', '--competitions', 'PL', '--seasons', '2024',
+            '--dry-run',
+        )
+
+        self.assertEqual(Competition.objects.count(), 0)
+        self.assertEqual(ApiFootballSyncState.objects.count(), 0)
+        # Coverage is still checked so the dry-run report is accurate.
+        self.mock_api.get_league_coverage.assert_called_once_with(39, 2024)
+
+    def test_dry_run_leaves_pre_existing_rows_untouched(self):
+        Competition.objects.create(api_id=17, code='PL', name='Premier League', country='England')
+
+        call_command(
+            'sync_apifootball', 'leagues', '--competitions', 'PL', '--seasons', '2024',
+            '--dry-run',
+        )
+
+        self.assertEqual(Competition.objects.count(), 1)
+        self.assertEqual(ApiFootballSyncState.objects.count(), 0)
+        competition = Competition.objects.get(code='PL')
+        self.assertIsNone(competition.api_football_id)
+
+
+class SyncFixturesStubTest(TestCase):
+    """Review finding #4: the `run_fixtures` PR3b stub had zero test
+    coverage. Assert it raises CommandError pointing at PR3b when invoked
+    with a valid action + required --seasons."""
+
+    def setUp(self):
+        self.api_patcher = mock.patch(
+            'predictions.management.commands.sync_apifootball.APIFootball'
+        )
+        self.api_patcher.start()
+        self.addCleanup(self.api_patcher.stop)
+
+    def test_fixtures_action_raises_pr3b_not_implemented(self):
+        with self.assertRaises(CommandError) as ctx:
+            call_command('sync_apifootball', 'fixtures', '--seasons', '2024')
+        message = str(ctx.exception)
+        self.assertIn('PR3b', message)
+
+
+class ParseSeasonsInvalidInputTest(TestCase):
+    """Review finding #5: `--seasons abc` must raise a clear CommandError,
+    not a raw ValueError."""
+
+    def test_non_integer_season_raises_command_error_with_clear_message(self):
+        from predictions.management.commands.sync_apifootball import Command
+
+        cmd = Command()
+        with self.assertRaises(CommandError) as ctx:
+            cmd._parse_seasons('abc')
+        self.assertIn('Invalid --seasons value', str(ctx.exception))
+
+    def test_call_command_with_non_integer_seasons_raises_command_error(self):
+        with self.assertRaises(CommandError) as ctx:
+            call_command('sync_apifootball', 'leagues', '--seasons', 'abc')
+        self.assertIn('Invalid --seasons value', str(ctx.exception))
+
+
+class SyncLeaguesBudgetExhaustionTest(TestCase):
+    """Review finding #6: `DailyQuotaExhausted` from `get_league_coverage`
+    must be caught, the (competition, season) checkpoint marked
+    `STATUS_HALTED_BUDGET`, and the run stopped cleanly -- not crash."""
+
+    def setUp(self):
+        self.api_patcher = mock.patch(
+            'predictions.management.commands.sync_apifootball.APIFootball'
+        )
+        mock_api_class = self.api_patcher.start()
+        self.addCleanup(self.api_patcher.stop)
+        self.mock_api = mock_api_class.return_value
+        self.mock_api.LEAGUE_MAP = {'PL': 39}
+        self.mock_api.get_league_coverage.side_effect = DailyQuotaExhausted('quota exhausted')
+
+    def test_quota_exhaustion_marks_checkpoint_halted_instead_of_crashing(self):
+        call_command('sync_apifootball', 'leagues', '--competitions', 'PL', '--seasons', '2024')
+
+        competition = Competition.objects.get(code='PL')
+        state = ApiFootballSyncState.objects.get(
+            competition=competition, season=2024, phase='fixtures'
+        )
+        self.assertEqual(state.status, ApiFootballSyncState.STATUS_HALTED_BUDGET)
