@@ -1090,3 +1090,855 @@ class ImportJob(models.Model):
     def get_log_lines(self):
         """Return logs as list of lines"""
         return [line for line in self.logs.split('\n') if line.strip()]
+
+
+# ============================================================================
+# BETTING TRACKING MODELS
+# ============================================================================
+
+class Bankroll(models.Model):
+    """
+    User bankroll for bet tracking
+    Simple fixed initial balance model - NO deposits/withdrawals tracking
+    """
+    user = models.OneToOneField(
+        'auth.User',
+        on_delete=models.CASCADE,
+        related_name='bankroll'
+    )
+    initial_balance = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        default=1000.00,
+        help_text='Starting bankroll (e.g., €1000)'
+    )
+    currency = models.CharField(
+        max_length=3,
+        default='EUR',
+        help_text='Currency code (EUR, USD, GBP)'
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'bankrolls'
+        verbose_name = 'Bankroll'
+        verbose_name_plural = 'Bankrolls'
+
+    def __str__(self):
+        return f"{self.user.username} - {self.currency}{self.initial_balance}"
+
+    @property
+    def current_balance(self):
+        """Calculate current balance from initial + all bet profits/losses"""
+        from django.db.models import Sum, Q, F, Case, When, DecimalField
+        from decimal import Decimal
+
+        # Sum all settled bets
+        total_profit = self.bets.filter(
+            status__in=['WON', 'LOST']
+        ).aggregate(
+            total=Sum(
+                Case(
+                    When(status='WON', then=F('stake') * (F('odds') - 1)),
+                    When(status='LOST', then=-F('stake')),
+                    default=Decimal('0'),
+                    output_field=DecimalField()
+                )
+            )
+        )['total'] or Decimal('0')
+
+        return self.initial_balance + total_profit
+
+    @property
+    def total_staked(self):
+        """Total amount staked across all bets"""
+        from django.db.models import Sum
+        from decimal import Decimal
+        return self.bets.aggregate(Sum('stake'))['stake__sum'] or Decimal('0')
+
+    @property
+    def roi(self):
+        """Return on Investment percentage"""
+        from decimal import Decimal
+        if self.total_staked == 0:
+            return Decimal('0')
+        profit = self.current_balance - self.initial_balance
+        return (profit / self.total_staked) * 100
+
+    @property
+    def profit_loss(self):
+        """Total profit/loss"""
+        return self.current_balance - self.initial_balance
+
+
+class Bet(models.Model):
+    """
+    Individual bet record
+    Supports manual entry, auto-suggestions from get_odds, and backtesting
+    """
+    BET_TYPE_CHOICES = [
+        # Match Result (1X2)
+        ('1X2_HOME', 'Home Win'),
+        ('1X2_DRAW', 'Draw'),
+        ('1X2_AWAY', 'Away Win'),
+
+        # Over/Under Goals
+        ('OVER_05', 'Over 0.5 Goals'),
+        ('OVER_15', 'Over 1.5 Goals'),
+        ('OVER_25', 'Over 2.5 Goals'),
+        ('OVER_35', 'Over 3.5 Goals'),
+        ('UNDER_05', 'Under 0.5 Goals'),
+        ('UNDER_15', 'Under 1.5 Goals'),
+        ('UNDER_25', 'Under 2.5 Goals'),
+        ('UNDER_35', 'Under 3.5 Goals'),
+
+        # Both Teams to Score
+        ('BTTS_YES', 'Both Teams to Score - Yes'),
+        ('BTTS_NO', 'Both Teams to Score - No'),
+
+        # Corners
+        ('CORNERS_OVER_85', 'Over 8.5 Corners'),
+        ('CORNERS_OVER_95', 'Over 9.5 Corners'),
+        ('CORNERS_OVER_105', 'Over 10.5 Corners'),
+        ('CORNERS_OVER_115', 'Over 11.5 Corners'),
+        ('CORNERS_UNDER_85', 'Under 8.5 Corners'),
+        ('CORNERS_UNDER_95', 'Under 9.5 Corners'),
+        ('CORNERS_UNDER_105', 'Under 10.5 Corners'),
+
+        # Asian Handicap
+        ('HANDICAP_HOME', 'Asian Handicap Home'),
+        ('HANDICAP_AWAY', 'Asian Handicap Away'),
+
+        # Double Chance
+        ('DC_1X', 'Double Chance 1X'),
+        ('DC_12', 'Double Chance 12'),
+        ('DC_X2', 'Double Chance X2'),
+    ]
+
+    BET_STATUS_CHOICES = [
+        ('PENDING', 'Pending'),
+        ('WON', 'Won'),
+        ('LOST', 'Lost'),
+        ('VOID', 'Void'),
+        ('PUSH', 'Push'),  # For Asian Handicap half-stake returns
+    ]
+
+    BET_SOURCE_CHOICES = [
+        ('MANUAL', 'Manual Entry'),
+        ('AUTO_SUGGESTED', 'Auto-Suggested from get_odds'),
+        ('BACKTEST', 'Backtesting Simulation'),
+    ]
+
+    # Foreign Keys
+    user = models.ForeignKey(
+        'auth.User',
+        on_delete=models.CASCADE,
+        related_name='bets'
+    )
+    bankroll = models.ForeignKey(
+        Bankroll,
+        on_delete=models.CASCADE,
+        related_name='bets'
+    )
+    match = models.ForeignKey(
+        Match,
+        on_delete=models.CASCADE,
+        related_name='bets'
+    )
+    prediction = models.ForeignKey(
+        Prediction,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='bets',
+        help_text='Link to ML prediction (if available)'
+    )
+
+    # Bet Details
+    bet_type = models.CharField(
+        max_length=20,
+        choices=BET_TYPE_CHOICES,
+        db_index=True
+    )
+    status = models.CharField(
+        max_length=10,
+        choices=BET_STATUS_CHOICES,
+        default='PENDING',
+        db_index=True
+    )
+    source = models.CharField(
+        max_length=20,
+        choices=BET_SOURCE_CHOICES,
+        default='MANUAL',
+        db_index=True
+    )
+
+    # Financial Details
+    stake = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        help_text='Stake amount'
+    )
+    odds = models.DecimalField(
+        max_digits=6,
+        decimal_places=2,
+        help_text='Decimal odds (e.g., 2.50)'
+    )
+
+    # For Asian Handicap
+    handicap_value = models.DecimalField(
+        max_digits=4,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text='Handicap value (e.g., -1.5, +0.5)'
+    )
+
+    # Bookmaker Info
+    bookmaker = models.CharField(
+        max_length=100,
+        default='Generic',
+        help_text='Bookmaker name (generic if not tracked)'
+    )
+
+    # ML Model Context (for analysis)
+    model_probability = models.DecimalField(
+        max_digits=5,
+        decimal_places=4,
+        null=True,
+        blank=True,
+        help_text='ML model predicted probability (0-1)'
+    )
+    implied_probability = models.DecimalField(
+        max_digits=5,
+        decimal_places=4,
+        null=True,
+        blank=True,
+        help_text='Implied probability from odds (1/odds)'
+    )
+    edge = models.DecimalField(
+        max_digits=6,
+        decimal_places=4,
+        null=True,
+        blank=True,
+        help_text='Model edge (model_prob - implied_prob)'
+    )
+
+    # Kelly Criterion
+    kelly_fraction = models.DecimalField(
+        max_digits=5,
+        decimal_places=4,
+        default=0.25,
+        help_text='Kelly fraction used (0.25 = quarter Kelly)'
+    )
+    suggested_stake = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text='Kelly criterion suggested stake'
+    )
+
+    # Closing Line Value tracking
+    closing_odds = models.DecimalField(
+        max_digits=6,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text='Market closing odds for this outcome (for CLV calculation)'
+    )
+
+    # Result Details
+    settled_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text='When bet was settled'
+    )
+    notes = models.TextField(
+        blank=True,
+        help_text='User notes about this bet'
+    )
+
+    # Metadata
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'bets'
+        verbose_name = 'Bet'
+        verbose_name_plural = 'Bets'
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['user', 'status']),
+            models.Index(fields=['match', 'bet_type']),
+            models.Index(fields=['source', 'status']),
+            models.Index(fields=['-created_at']),
+        ]
+
+    def __str__(self):
+        return f"{self.user.username} - {self.match} - {self.get_bet_type_display()} @ {self.odds}"
+
+    @property
+    def is_settled(self):
+        """Check if bet is settled (WON/LOST/VOID/PUSH)"""
+        return self.status in ['WON', 'LOST', 'VOID', 'PUSH']
+
+    @property
+    def is_pending(self):
+        """Check if bet is still pending"""
+        return self.status == 'PENDING'
+
+    @property
+    def profit(self):
+        """Calculate profit/loss for settled bets"""
+        from decimal import Decimal
+
+        if not self.is_settled:
+            return Decimal('0')
+
+        if self.status == 'WON':
+            return self.stake * (self.odds - 1)
+        elif self.status == 'LOST':
+            return -self.stake
+        elif self.status == 'PUSH':
+            return Decimal('0')  # Stake returned
+        elif self.status == 'VOID':
+            return Decimal('0')  # Stake returned
+
+        return Decimal('0')
+
+    @property
+    def roi_individual(self):
+        """ROI for this individual bet"""
+        from decimal import Decimal
+        if self.stake == 0:
+            return Decimal('0')
+        return (self.profit / self.stake) * 100
+
+    @property
+    def potential_return(self):
+        """Potential return if bet wins (stake × odds)"""
+        return self.stake * self.odds
+
+    @property
+    def potential_profit(self):
+        """Potential profit if bet wins (return - stake)"""
+        return self.potential_return - self.stake
+
+    @property
+    def expected_value(self):
+        """Expected Value based on model probability"""
+        from decimal import Decimal
+
+        if not self.model_probability:
+            return None
+
+        win_amount = self.stake * (self.odds - 1)
+        lose_amount = self.stake
+        ev = (self.model_probability * win_amount) - ((1 - self.model_probability) * lose_amount)
+
+        return ev
+
+    @property
+    def bet_grade(self):
+        """Grade bet quality based on edge (A+ to F)"""
+        from decimal import Decimal
+
+        if not self.edge:
+            return 'N/A'
+
+        edge_val = float(self.edge)
+        if edge_val > 0.10:
+            return 'A+'
+        elif edge_val > 0.07:
+            return 'A'
+        elif edge_val > 0.05:
+            return 'B'
+        elif edge_val > 0.03:
+            return 'C'
+        elif edge_val > 0.02:
+            return 'D'
+        else:
+            return 'F'
+
+    @property
+    def clv(self):
+        """
+        Closing Line Value (CLV): did we beat the closing line?
+
+        Formula: (taken_odds / closing_odds - 1) * 100
+        Positive = we got better odds than the market's final consensus.
+        CLV is the single best predictor of long-term betting edge,
+        independent of short-term win/loss variance.
+
+        Returns:
+            CLV percentage, e.g. 3.5 means +3.5% over closing line.
+            None if closing_odds is not set.
+        """
+        if not self.closing_odds or float(self.closing_odds) <= 0:
+            return None
+        from predictions.ml.odds_utils import closing_line_value
+        return closing_line_value(float(self.odds), float(self.closing_odds))
+
+    def settle(self):
+        """
+        Auto-settle bet based on match result
+        Called after match is finished
+        Returns True if settled successfully, False otherwise
+        """
+        if self.match.status != 'FINISHED':
+            return False
+
+        if self.is_settled:
+            return True  # Already settled
+
+        # Determine result based on bet type
+        result = self._determine_result()
+
+        if result:
+            self.status = result
+            self.settled_at = timezone.now()
+            self.save()
+            return True
+
+        return False
+
+    def _determine_result(self):
+        """Internal method to determine bet result from match data"""
+        match = self.match
+
+        # Check if we have match result
+        if match.home_score is None or match.away_score is None:
+            return None
+
+        # 1X2 Bets
+        if self.bet_type == '1X2_HOME':
+            return 'WON' if match.result == 'H' else 'LOST'
+        elif self.bet_type == '1X2_DRAW':
+            return 'WON' if match.result == 'D' else 'LOST'
+        elif self.bet_type == '1X2_AWAY':
+            return 'WON' if match.result == 'A' else 'LOST'
+
+        # Over/Under Goals
+        total_goals = match.total_goals
+        if self.bet_type == 'OVER_05':
+            return 'WON' if total_goals > 0.5 else 'LOST'
+        elif self.bet_type == 'UNDER_05':
+            return 'WON' if total_goals < 0.5 else 'LOST'
+        elif self.bet_type == 'OVER_15':
+            return 'WON' if total_goals > 1.5 else 'LOST'
+        elif self.bet_type == 'UNDER_15':
+            return 'WON' if total_goals < 1.5 else 'LOST'
+        elif self.bet_type == 'OVER_25':
+            return 'WON' if total_goals > 2.5 else 'LOST'
+        elif self.bet_type == 'UNDER_25':
+            return 'WON' if total_goals < 2.5 else 'LOST'
+        elif self.bet_type == 'OVER_35':
+            return 'WON' if total_goals > 3.5 else 'LOST'
+        elif self.bet_type == 'UNDER_35':
+            return 'WON' if total_goals < 3.5 else 'LOST'
+
+        # BTTS
+        if self.bet_type == 'BTTS_YES':
+            return 'WON' if match.both_teams_scored else 'LOST'
+        elif self.bet_type == 'BTTS_NO':
+            return 'WON' if not match.both_teams_scored else 'LOST'
+
+        # Corners (if data available)
+        if match.corners_home is not None and match.corners_away is not None:
+            total_corners = match.corners_home + match.corners_away
+
+            if self.bet_type == 'CORNERS_OVER_85':
+                return 'WON' if total_corners > 8.5 else 'LOST'
+            elif self.bet_type == 'CORNERS_UNDER_85':
+                return 'WON' if total_corners < 8.5 else 'LOST'
+            elif self.bet_type == 'CORNERS_OVER_95':
+                return 'WON' if total_corners > 9.5 else 'LOST'
+            elif self.bet_type == 'CORNERS_UNDER_95':
+                return 'WON' if total_corners < 9.5 else 'LOST'
+            elif self.bet_type == 'CORNERS_OVER_105':
+                return 'WON' if total_corners > 10.5 else 'LOST'
+            elif self.bet_type == 'CORNERS_UNDER_105':
+                return 'WON' if total_corners < 10.5 else 'LOST'
+            elif self.bet_type == 'CORNERS_OVER_115':
+                return 'WON' if total_corners > 11.5 else 'LOST'
+
+        # Asian Handicap
+        if self.bet_type in ['HANDICAP_HOME', 'HANDICAP_AWAY'] and self.handicap_value:
+            from decimal import Decimal
+            handicap = self.handicap_value
+
+            if self.bet_type == 'HANDICAP_HOME':
+                adjusted_home = Decimal(str(match.home_score)) + handicap
+                if adjusted_home > match.away_score:
+                    return 'WON'
+                elif adjusted_home == match.away_score:
+                    return 'PUSH'
+                else:
+                    return 'LOST'
+            else:  # HANDICAP_AWAY
+                adjusted_away = Decimal(str(match.away_score)) + handicap
+                if adjusted_away > match.home_score:
+                    return 'WON'
+                elif adjusted_away == match.home_score:
+                    return 'PUSH'
+                else:
+                    return 'LOST'
+
+        # Double Chance
+        if self.bet_type == 'DC_1X':
+            return 'WON' if match.result in ['H', 'D'] else 'LOST'
+        elif self.bet_type == 'DC_12':
+            return 'WON' if match.result in ['H', 'A'] else 'LOST'
+        elif self.bet_type == 'DC_X2':
+            return 'WON' if match.result in ['D', 'A'] else 'LOST'
+
+        return None  # Could not determine
+
+
+class LLMAnalysis(models.Model):
+    """Almacena análisis completos del LLM para consulta histórica"""
+
+    # Relaciones
+    match = models.ForeignKey(Match, on_delete=models.CASCADE, related_name='llm_analyses')
+    competition = models.ForeignKey(Competition, on_delete=models.CASCADE, related_name='llm_analyses')
+
+    # Metadata del análisis
+    analyzed_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    matchday = models.IntegerField()
+    season = models.IntegerField()
+    llm_model = models.CharField(max_length=100, default='llama-3.3-70b-versatile')
+    temperature = models.FloatField(default=0.2)
+
+    # Análisis completo (JSON)
+    full_analysis = models.JSONField(help_text='Análisis completo del LLM en JSON')
+
+    # Predicciones por mercado (para consultas rápidas)
+    # 1X2
+    prob_home = models.FloatField(null=True, blank=True)
+    prob_draw = models.FloatField(null=True, blank=True)
+    prob_away = models.FloatField(null=True, blank=True)
+    predicted_result = models.CharField(max_length=10, null=True, blank=True)
+    result_confidence = models.IntegerField(null=True, blank=True, help_text='1-10')
+
+    # Goals FT
+    prob_over_25_ft = models.FloatField(null=True, blank=True)
+    prob_over_15_ft = models.FloatField(null=True, blank=True)
+    prob_btts = models.FloatField(null=True, blank=True)
+    expected_score = models.CharField(max_length=50, null=True, blank=True)
+
+    # Goals 1H
+    prob_over_05_1h = models.FloatField(null=True, blank=True)
+    prob_over_15_1h = models.FloatField(null=True, blank=True)
+
+    # Corners
+    total_corners_prediction = models.FloatField(null=True, blank=True)
+    prob_over_95_corners = models.FloatField(null=True, blank=True)
+    prob_over_105_corners = models.FloatField(null=True, blank=True)
+    prob_over_115_corners = models.FloatField(null=True, blank=True)
+
+    # Shots
+    total_shots_prediction = models.FloatField(null=True, blank=True)
+    prob_over_225_shots = models.FloatField(null=True, blank=True)
+    total_sot_prediction = models.FloatField(null=True, blank=True)
+    prob_over_95_sot = models.FloatField(null=True, blank=True)
+
+    # Factores críticos
+    critical_factors = models.JSONField(default=list, blank=True)
+    injury_impact = models.CharField(max_length=200, null=True, blank=True)
+    fatigue_impact = models.CharField(max_length=200, null=True, blank=True)
+    value_markets = models.JSONField(default=list, blank=True)
+
+    # Cuotas disponibles en el momento del análisis
+    odds_snapshot = models.JSONField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'llm_analysis'
+        ordering = ['-analyzed_at']
+        indexes = [
+            models.Index(fields=['competition', 'season', 'matchday']),
+            models.Index(fields=['match']),
+            models.Index(fields=['analyzed_at']),
+        ]
+        verbose_name = 'LLM Analysis'
+        verbose_name_plural = 'LLM Analyses'
+
+    def __str__(self):
+        return f"LLM Analysis: {self.match} - {self.analyzed_at.strftime('%Y-%m-%d %H:%M')}"
+
+    @property
+    def match_result_accuracy(self):
+        """Calcula precisión de la predicción 1X2 si el partido ya se jugó"""
+        if not self.match or self.match.status != 'FINISHED':
+            return None
+
+        actual_result = self.match.result
+        if not actual_result or not self.predicted_result:
+            return None
+
+        # Mapear resultado predicho
+        result_map = {
+            'Home Win': 'H',
+            'Draw': 'D',
+            'Away Win': 'A',
+            'home': 'H',
+            'draw': 'D',
+            'away': 'A'
+        }
+
+        predicted = result_map.get(self.predicted_result, self.predicted_result)
+        return predicted == actual_result
+
+    @property
+    def corners_accuracy(self):
+        """Calcula precisión de predicción de corners si el partido ya se jugó"""
+        if not self.match or self.match.status != 'FINISHED':
+            return None
+
+        actual_corners = (self.match.corners_home or 0) + (self.match.corners_away or 0)
+        if actual_corners == 0 or not self.total_corners_prediction:
+            return None
+
+        # Error absoluto porcentual
+        error = abs(actual_corners - self.total_corners_prediction) / actual_corners
+        return max(0, 1 - error)  # 1 = perfecto, 0 = muy malo
+
+
+class LLMValueBet(models.Model):
+    """Value bets identificadas por el LLM"""
+
+    analysis = models.ForeignKey(LLMAnalysis, on_delete=models.CASCADE, related_name='value_bets')
+    match = models.ForeignKey(Match, on_delete=models.CASCADE, related_name='llm_value_bets')
+
+    # Detalles de la apuesta
+    rank = models.IntegerField(help_text='Ranking 1-5')
+    market = models.CharField(max_length=100)
+
+    # Probabilidades y cuotas
+    llm_probability = models.FloatField()
+    bookmaker_odds = models.FloatField()
+    implied_probability = models.FloatField()
+    edge = models.FloatField(help_text='LLM prob - Implied prob')
+    fair_odds = models.FloatField()
+
+    # Stake recomendado
+    stake_percentage = models.FloatField(help_text='% of bankroll')
+    stake_amount = models.FloatField(help_text='EUR amount')
+
+    # Evaluación
+    risk_level = models.CharField(max_length=20, choices=[
+        ('Low', 'Low'),
+        ('Medium', 'Medium'),
+        ('High', 'High'),
+    ])
+    confidence = models.IntegerField(help_text='1-10')
+    reasoning = models.TextField()
+
+    # Resultado (si el partido ya se jugó)
+    result = models.CharField(max_length=20, null=True, blank=True, choices=[
+        ('won', 'Won'),
+        ('lost', 'Lost'),
+        ('void', 'Void'),
+        ('pending', 'Pending'),
+    ])
+    profit_loss = models.FloatField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'llm_value_bet'
+        ordering = ['analysis', 'rank']
+        verbose_name = 'LLM Value Bet'
+        verbose_name_plural = 'LLM Value Bets'
+        indexes = [
+            models.Index(fields=['analysis']),
+            models.Index(fields=['match']),
+            models.Index(fields=['rank']),
+        ]
+
+    def __str__(self):
+        return f"#{self.rank} {self.match} - {self.market} (Edge: {self.edge:.2%})"
+
+    def calculate_result(self):
+        """Calcula el resultado de la apuesta si el partido ya se jugó"""
+        if not self.match or self.match.status != 'FINISHED':
+            self.result = 'pending'
+            return
+
+        # Aquí necesitarías lógica para determinar si ganó basado en el market
+        # Por ahora solo marcamos como pendiente
+        # TODO: Implementar lógica de resultados por mercado
+        pass
+
+
+# ============================================================================
+# BETTING ODDS — separated from Match to keep concerns clean
+# ============================================================================
+
+class MatchOdds(models.Model):
+    """
+    Betting odds for a match — pre-match opening and closing line.
+
+    Separate from Match to keep odds concerns isolated from match facts
+    (Clean Architecture: one model, one concern).
+
+    Data source: Football-Data.co.uk CSVs (free, no API key required).
+    Updated by import_leagues management command.
+
+    Naming convention:
+        - No suffix = pre-match / opening odds
+        - _c_ = closing odds (at kickoff — market's final consensus, best for CLV)
+
+    Bookmakers included:
+        - pinnacle: Pinnacle Sports (sharpest market, best for de-vig reference)
+        - b365: Bet365 (most accessible retail bookmaker)
+        - avg / max: market aggregate across all tracked bookmakers
+    """
+    match = models.OneToOneField(
+        Match,
+        on_delete=models.CASCADE,
+        related_name='matchodds'
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    # === 1X2 PRE-MATCH ===
+    pinnacle_home = models.FloatField(null=True, blank=True, help_text='Pinnacle Home Win odds (pre-match)')
+    pinnacle_draw = models.FloatField(null=True, blank=True)
+    pinnacle_away = models.FloatField(null=True, blank=True)
+
+    b365_home = models.FloatField(null=True, blank=True, help_text='Bet365 Home Win odds (pre-match)')
+    b365_draw = models.FloatField(null=True, blank=True)
+    b365_away = models.FloatField(null=True, blank=True)
+
+    avg_home = models.FloatField(null=True, blank=True, help_text='Market average Home Win (pre-match)')
+    avg_draw = models.FloatField(null=True, blank=True)
+    avg_away = models.FloatField(null=True, blank=True)
+
+    max_home = models.FloatField(null=True, blank=True, help_text='Market max Home Win (pre-match)')
+    max_draw = models.FloatField(null=True, blank=True)
+    max_away = models.FloatField(null=True, blank=True)
+
+    # === 1X2 CLOSING ===
+    pinnacle_c_home = models.FloatField(null=True, blank=True, help_text='Pinnacle closing Home Win')
+    pinnacle_c_draw = models.FloatField(null=True, blank=True)
+    pinnacle_c_away = models.FloatField(null=True, blank=True)
+
+    b365_c_home = models.FloatField(null=True, blank=True, help_text='Bet365 closing Home Win')
+    b365_c_draw = models.FloatField(null=True, blank=True)
+    b365_c_away = models.FloatField(null=True, blank=True)
+
+    avg_c_home = models.FloatField(null=True, blank=True, help_text='Market avg closing Home Win')
+    avg_c_draw = models.FloatField(null=True, blank=True)
+    avg_c_away = models.FloatField(null=True, blank=True)
+
+    max_c_home = models.FloatField(null=True, blank=True, help_text='Market max closing Home Win')
+    max_c_draw = models.FloatField(null=True, blank=True)
+    max_c_away = models.FloatField(null=True, blank=True)
+
+    # === OVER/UNDER 2.5 PRE-MATCH ===
+    b365_over25 = models.FloatField(null=True, blank=True, help_text='Bet365 Over 2.5 odds')
+    b365_under25 = models.FloatField(null=True, blank=True)
+    pinnacle_over25 = models.FloatField(null=True, blank=True, help_text='Pinnacle Over 2.5 odds')
+    pinnacle_under25 = models.FloatField(null=True, blank=True)
+    avg_over25 = models.FloatField(null=True, blank=True)
+    avg_under25 = models.FloatField(null=True, blank=True)
+    max_over25 = models.FloatField(null=True, blank=True)
+    max_under25 = models.FloatField(null=True, blank=True)
+
+    # === OVER/UNDER 2.5 CLOSING ===
+    pinnacle_c_over25 = models.FloatField(null=True, blank=True, help_text='Pinnacle closing Over 2.5')
+    pinnacle_c_under25 = models.FloatField(null=True, blank=True)
+    b365_c_over25 = models.FloatField(null=True, blank=True)
+    b365_c_under25 = models.FloatField(null=True, blank=True)
+    avg_c_over25 = models.FloatField(null=True, blank=True)
+    avg_c_under25 = models.FloatField(null=True, blank=True)
+
+    # === ASIAN HANDICAP ===
+    ah_line = models.FloatField(null=True, blank=True, help_text='AH line (home perspective, e.g. -0.5)')
+    ah_home = models.FloatField(null=True, blank=True, help_text='Market max AH Home odds')
+    ah_away = models.FloatField(null=True, blank=True)
+    avg_ah_home = models.FloatField(null=True, blank=True)
+    avg_ah_away = models.FloatField(null=True, blank=True)
+    b365_ah_line = models.FloatField(null=True, blank=True)
+    b365_ah_home = models.FloatField(null=True, blank=True)
+    b365_ah_away = models.FloatField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'match_odds'
+        verbose_name = 'Match Odds'
+        verbose_name_plural = 'Match Odds'
+
+    def __str__(self):
+        return f"Odds: {self.match}"
+
+    @property
+    def fair_probs_1x2(self):
+        """
+        De-vigged 1X2 fair probabilities.
+
+        Preference order (sharpest to broadest):
+          1. Closing Pinnacle
+          2. Pre-match Pinnacle
+          3. Closing market average
+          4. Pre-match market average
+
+        Returns:
+            dict {'home': float, 'draw': float, 'away': float}, or None if no odds.
+        """
+        from predictions.ml.odds_utils import devig_proportional
+
+        candidates = [
+            (self.pinnacle_c_home, self.pinnacle_c_draw, self.pinnacle_c_away),
+            (self.pinnacle_home, self.pinnacle_draw, self.pinnacle_away),
+            (self.avg_c_home, self.avg_c_draw, self.avg_c_away),
+            (self.avg_home, self.avg_draw, self.avg_away),
+        ]
+        for h, d, a in candidates:
+            if h and d and a:
+                probs = devig_proportional([h, d, a])
+                return {'home': probs[0], 'draw': probs[1], 'away': probs[2]}
+        return None
+
+    def best_1x2(self, side: str):
+        """
+        Return the best available odds for a 1X2 side (line shopping).
+
+        Args:
+            side: 'home', 'draw', or 'away'
+
+        Returns:
+            Best decimal odds across tracked bookmakers, or None.
+        """
+        from predictions.ml.odds_utils import best_odds as _best_odds
+
+        field_map = {
+            'home': [self.pinnacle_home, self.b365_home, self.avg_home, self.max_home],
+            'draw': [self.pinnacle_draw, self.b365_draw, self.avg_draw, self.max_draw],
+            'away': [self.pinnacle_away, self.b365_away, self.avg_away, self.max_away],
+        }
+        return _best_odds(field_map.get(side, []))
+
+    def fair_prob_ou25(self, over: bool = True):
+        """
+        De-vigged fair probability for Over/Under 2.5.
+
+        Preference order: closing Pinnacle -> pre-match Pinnacle -> closing avg -> pre-match avg.
+
+        Args:
+            over: True for Over 2.5, False for Under 2.5.
+
+        Returns:
+            Fair probability (0-1), or None if no odds available.
+        """
+        from predictions.ml.odds_utils import devig_proportional
+
+        candidates = [
+            (self.pinnacle_c_over25, self.pinnacle_c_under25),
+            (self.pinnacle_over25, self.pinnacle_under25),
+            (self.avg_c_over25, self.avg_c_under25),
+            (self.avg_over25, self.avg_under25),
+        ]
+        for ov, un in candidates:
+            if ov and un:
+                probs = devig_proportional([ov, un])
+                return probs[0] if over else probs[1]
+        return None
