@@ -675,12 +675,13 @@ class SyncApifootballCommandArgsTest(TestCase):
         self.assertFalse(options.resume)
         self.assertFalse(options.dry_run)
 
-    def test_detail_action_raises_not_implemented(self):
+    def test_detail_action_requires_seasons(self):
+        # `detail` is implemented (PR4a, tasks 4.1/4.2); replaces the
+        # obsolete "raises not implemented" stub test -- same requirement
+        # pattern as leagues/fixtures.
         with self.assertRaises(CommandError) as ctx:
             call_command('sync_apifootball', 'detail')
-        message = str(ctx.exception)
-        self.assertIn('not implemented', message)
-        self.assertIn('PR4', message)
+        self.assertIn('--seasons', str(ctx.exception))
 
     def test_full_action_raises_not_implemented(self):
         with self.assertRaises(CommandError) as ctx:
@@ -1259,3 +1260,264 @@ class SyncLeaguesBudgetExhaustionTest(TestCase):
             competition=competition, season=2024, phase='fixtures'
         )
         self.assertEqual(state.status, ApiFootballSyncState.STATUS_HALTED_BUDGET)
+
+
+# ============================================================================
+# PR4a: `detail` action core (tasks 4.1-4.10, Phase 5-6). Scope: statistics
+# fetch + mapper application + stats_synced_at sentinel + coverage-aware skip
+# + idempotency + checkpoint write (phase='detail'). Explicitly OUT of scope
+# for this slice (deferred to PR4b/PR4c/PR4d, see tasks doc Review Workload
+# Forecast): events/lineups fetch+storage, `--resume`/`--dry-run` for
+# `detail`, mid-loop DailyQuotaExhausted handling, and `full` composition.
+# Replaces the obsolete SyncApifootballCommandArgsTest.test_detail_action_
+# raises_not_implemented (see that class's edit above).
+# ============================================================================
+
+
+class SyncDetailCoverageSkipTest(TestCase):
+    """`detail` action (tasks 4.3/4.4): coverage-aware detail fetching --
+    reads `coverage_ok` from the EXISTING ApiFootballSyncState(phase=
+    'fixtures') row (already set by `leagues`; avoids re-probing /leagues,
+    design ADR-2 rationale). When coverage_ok is False, the whole
+    (competition, season) pair is skipped -- no statistics request issued
+    for any of its fixtures. When no fixtures-phase checkpoint row exists
+    yet, defaults to covered=True (permissive fallback, matches
+    ApiFootballSyncState.coverage_ok's own model default)."""
+
+    def setUp(self):
+        self.api_patcher = mock.patch(
+            'predictions.management.commands.sync_apifootball.APIFootball'
+        )
+        mock_api_class = self.api_patcher.start()
+        self.addCleanup(self.api_patcher.stop)
+        self.mock_api = mock_api_class.return_value
+        self.mock_api.LEAGUE_MAP = {'PL': 39}
+
+        self.competition = Competition.objects.create(
+            code='PL', api_football_id=39, name='Premier League', country='England'
+        )
+        home = Team.objects.create(api_id=33, name='Home', short_name='Home', tla='HOM')
+        away = Team.objects.create(api_id=34, name='Away', short_name='Away', tla='AWY')
+        self.match = Match.objects.create(
+            api_id=555, competition=self.competition, season=2024,
+            home_team=home, away_team=away, status='FINISHED',
+            utc_date=timezone.now(),
+        )
+
+    def test_no_coverage_skips_all_requests_for_pair(self):
+        ApiFootballSyncState.objects.create(
+            competition=self.competition, season=2024, phase='fixtures',
+            coverage_ok=False,
+        )
+
+        call_command('sync_apifootball', 'detail', '--competitions', 'PL', '--seasons', '2024')
+
+        self.mock_api.get_fixture_statistics.assert_not_called()
+        self.match.refresh_from_db()
+        self.assertIsNone(self.match.stats_synced_at)
+
+    def test_no_fixtures_checkpoint_row_defaults_to_covered(self):
+        self.mock_api.get_fixture_statistics.return_value = [
+            {'team': {'name': 'Home'}, 'statistics': []},
+            {'team': {'name': 'Away'}, 'statistics': []},
+        ]
+        self.mock_api.map_statistics_to_match_fields.return_value = {}
+        self.mock_api.extract_xg_from_statistics.return_value = {
+            'home_xg': None, 'away_xg': None,
+        }
+
+        call_command('sync_apifootball', 'detail', '--competitions', 'PL', '--seasons', '2024')
+
+        self.mock_api.get_fixture_statistics.assert_called_once_with(555)
+
+
+class SyncDetailCoreTest(TestCase):
+    """`detail` action (tasks 4.5/4.6): for a FINISHED Match lacking
+    stats_synced_at, fetches statistics via get_fixture_statistics, applies
+    map_statistics_to_match_fields + extract_xg_from_statistics (both
+    PR2-hardened client methods), and sets stats_synced_at to now. A
+    SCHEDULED (not yet finished) Match is never processed."""
+
+    def setUp(self):
+        self.api_patcher = mock.patch(
+            'predictions.management.commands.sync_apifootball.APIFootball'
+        )
+        mock_api_class = self.api_patcher.start()
+        self.addCleanup(self.api_patcher.stop)
+        self.mock_api = mock_api_class.return_value
+        self.mock_api.LEAGUE_MAP = {'PL': 39}
+
+        self.competition = Competition.objects.create(
+            code='PL', api_football_id=39, name='Premier League', country='England'
+        )
+        home = Team.objects.create(api_id=33, name='Home', short_name='Home', tla='HOM')
+        away = Team.objects.create(api_id=34, name='Away', short_name='Away', tla='AWY')
+        self.match = Match.objects.create(
+            api_id=555, competition=self.competition, season=2024,
+            home_team=home, away_team=away, status='FINISHED',
+            utc_date=timezone.now(),
+        )
+        self.mock_api.get_fixture_statistics.return_value = [
+            {'team': {'name': 'Home'}, 'statistics': [
+                {'type': 'Total Shots', 'value': 10},
+                {'type': 'Corner Kicks', 'value': 5},
+            ]},
+            {'team': {'name': 'Away'}, 'statistics': [
+                {'type': 'Total Shots', 'value': 6},
+                {'type': 'Corner Kicks', 'value': 3},
+            ]},
+        ]
+        self.mock_api.map_statistics_to_match_fields.return_value = {
+            'shots_home': 10, 'shots_away': 6,
+            'corners_home': 5, 'corners_away': 3,
+        }
+        self.mock_api.extract_xg_from_statistics.return_value = {
+            'home_xg': 1.8, 'away_xg': 0.9,
+        }
+
+    def test_fetches_statistics_for_pending_finished_match(self):
+        call_command('sync_apifootball', 'detail', '--competitions', 'PL', '--seasons', '2024')
+        self.mock_api.get_fixture_statistics.assert_called_once_with(555)
+
+    def test_applies_mapped_statistics_to_match(self):
+        call_command('sync_apifootball', 'detail', '--competitions', 'PL', '--seasons', '2024')
+        self.match.refresh_from_db()
+        self.assertEqual(self.match.shots_home, 10)
+        self.assertEqual(self.match.shots_away, 6)
+        self.assertEqual(self.match.corners_home, 5)
+        self.assertEqual(self.match.corners_away, 3)
+
+    def test_applies_xg_from_statistics(self):
+        call_command('sync_apifootball', 'detail', '--competitions', 'PL', '--seasons', '2024')
+        self.match.refresh_from_db()
+        self.assertEqual(self.match.xg_home, 1.8)
+        self.assertEqual(self.match.xg_away, 0.9)
+
+    def test_sets_stats_synced_at(self):
+        before = timezone.now()
+        call_command('sync_apifootball', 'detail', '--competitions', 'PL', '--seasons', '2024')
+        self.match.refresh_from_db()
+        self.assertIsNotNone(self.match.stats_synced_at)
+        self.assertGreaterEqual(self.match.stats_synced_at, before)
+
+    def test_scheduled_match_is_not_processed(self):
+        self.match.status = 'SCHEDULED'
+        self.match.save()
+
+        call_command('sync_apifootball', 'detail', '--competitions', 'PL', '--seasons', '2024')
+
+        self.mock_api.get_fixture_statistics.assert_not_called()
+
+
+class SyncDetailIdempotencyTest(TestCase):
+    """`detail` action (tasks 4.7/4.8): spec scenario "Re-run detail skips
+    synced matches" -- a Match with stats_synced_at already set is excluded
+    from the pending queryset unconditionally (no flag needed); no
+    statistics request/budget is spent on it, and its timestamp is left
+    untouched."""
+
+    def setUp(self):
+        self.api_patcher = mock.patch(
+            'predictions.management.commands.sync_apifootball.APIFootball'
+        )
+        mock_api_class = self.api_patcher.start()
+        self.addCleanup(self.api_patcher.stop)
+        self.mock_api = mock_api_class.return_value
+        self.mock_api.LEAGUE_MAP = {'PL': 39}
+        self.mock_api.get_fixture_statistics.return_value = None
+        self.mock_api.map_statistics_to_match_fields.return_value = None
+        self.mock_api.extract_xg_from_statistics.return_value = {
+            'home_xg': None, 'away_xg': None,
+        }
+
+        self.competition = Competition.objects.create(
+            code='PL', api_football_id=39, name='Premier League', country='England'
+        )
+        home = Team.objects.create(api_id=33, name='Home', short_name='Home', tla='HOM')
+        away = Team.objects.create(api_id=34, name='Away', short_name='Away', tla='AWY')
+        self.synced_match = Match.objects.create(
+            api_id=555, competition=self.competition, season=2024,
+            home_team=home, away_team=away, status='FINISHED',
+            utc_date=timezone.now(), stats_synced_at=timezone.now(),
+        )
+
+    def test_already_synced_match_is_skipped(self):
+        call_command('sync_apifootball', 'detail', '--competitions', 'PL', '--seasons', '2024')
+        self.mock_api.get_fixture_statistics.assert_not_called()
+
+    def test_already_synced_match_timestamp_unchanged(self):
+        original = self.synced_match.stats_synced_at
+        call_command('sync_apifootball', 'detail', '--competitions', 'PL', '--seasons', '2024')
+        self.synced_match.refresh_from_db()
+        self.assertEqual(self.synced_match.stats_synced_at, original)
+
+
+class SyncDetailCheckpointTest(TestCase):
+    """`detail` action (tasks 4.9/4.10): after processing a (competition,
+    season) pair, ApiFootballSyncState(phase='detail') is created/updated
+    with total_fixtures/processed_fixtures/last_fixture_id (highest
+    processed api_id)/status=COMPLETED. Created even with zero pending
+    matches (all already synced)."""
+
+    def setUp(self):
+        self.api_patcher = mock.patch(
+            'predictions.management.commands.sync_apifootball.APIFootball'
+        )
+        mock_api_class = self.api_patcher.start()
+        self.addCleanup(self.api_patcher.stop)
+        self.mock_api = mock_api_class.return_value
+        self.mock_api.LEAGUE_MAP = {'PL': 39}
+        self.mock_api.get_fixture_statistics.return_value = None
+        self.mock_api.map_statistics_to_match_fields.return_value = None
+        self.mock_api.extract_xg_from_statistics.return_value = {
+            'home_xg': None, 'away_xg': None,
+        }
+
+        self.competition = Competition.objects.create(
+            code='PL', api_football_id=39, name='Premier League', country='England'
+        )
+        home = Team.objects.create(api_id=33, name='Home', short_name='Home', tla='HOM')
+        away = Team.objects.create(api_id=34, name='Away', short_name='Away', tla='AWY')
+        Match.objects.create(
+            api_id=555, competition=self.competition, season=2024,
+            home_team=home, away_team=away, status='FINISHED', utc_date=timezone.now(),
+        )
+        Match.objects.create(
+            api_id=556, competition=self.competition, season=2024,
+            home_team=home, away_team=away, status='FINISHED', utc_date=timezone.now(),
+        )
+
+    def test_creates_checkpoint_row_with_expected_counts(self):
+        call_command('sync_apifootball', 'detail', '--competitions', 'PL', '--seasons', '2024')
+
+        state = ApiFootballSyncState.objects.get(
+            competition=self.competition, season=2024, phase='detail'
+        )
+        self.assertEqual(state.total_fixtures, 2)
+        self.assertEqual(state.processed_fixtures, 2)
+        self.assertEqual(state.last_fixture_id, 556)
+        self.assertEqual(state.status, ApiFootballSyncState.STATUS_COMPLETED)
+
+    def test_updates_existing_checkpoint_row_instead_of_duplicating(self):
+        ApiFootballSyncState.objects.create(
+            competition=self.competition, season=2024, phase='detail',
+            status=ApiFootballSyncState.STATUS_NOT_STARTED,
+        )
+
+        call_command('sync_apifootball', 'detail', '--competitions', 'PL', '--seasons', '2024')
+
+        self.assertEqual(
+            ApiFootballSyncState.objects.filter(season=2024, phase='detail').count(), 1
+        )
+
+    def test_no_pending_matches_still_creates_completed_checkpoint(self):
+        Match.objects.all().update(stats_synced_at=timezone.now())
+
+        call_command('sync_apifootball', 'detail', '--competitions', 'PL', '--seasons', '2024')
+
+        state = ApiFootballSyncState.objects.get(
+            competition=self.competition, season=2024, phase='detail'
+        )
+        self.assertEqual(state.total_fixtures, 0)
+        self.assertEqual(state.processed_fixtures, 0)
+        self.assertEqual(state.status, ApiFootballSyncState.STATUS_COMPLETED)

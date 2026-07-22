@@ -15,6 +15,7 @@ disponibles; `--resume`/`--dry-run` para `fixtures` quedan para PR3c.
 """
 
 from django.core.management.base import BaseCommand, CommandError
+from django.utils import timezone
 
 from predictions.api_football import APIFootball, DailyQuotaExhausted
 from predictions.models import ApiFootballSyncState, Competition, Match, Team
@@ -98,11 +99,11 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         action = options['action']
 
-        if action in ('detail', 'full'):
+        if action == 'full':
             raise CommandError(f"action '{action}' is not implemented yet — see PR4")
 
         seasons = self._parse_seasons(options.get('seasons'))
-        if action in ('leagues', 'fixtures') and not seasons:
+        if action in ('leagues', 'fixtures', 'detail') and not seasons:
             raise CommandError(f"--seasons is required for action '{action}'")
 
         self.api = APIFootball()
@@ -113,6 +114,7 @@ class Command(BaseCommand):
         dispatch = {
             'leagues': self.run_leagues,
             'fixtures': self.run_fixtures,
+            'detail': self.run_detail,
         }
         dispatch[action](competitions=competitions, seasons=seasons, resume=resume, dry_run=dry_run)
 
@@ -292,6 +294,98 @@ class Command(BaseCommand):
                     defaults={
                         'total_fixtures': len(fixtures),
                         'processed_fixtures': len(fixtures),
+                        'status': ApiFootballSyncState.STATUS_COMPLETED,
+                    },
+                )
+
+    def run_detail(self, competitions=None, seasons=None, resume=False, dry_run=False):
+        """`detail` action (tasks 4.1-4.10, PR4a): for each (competition,
+        season) pair, fetch and persist per-Match statistics for FINISHED
+        matches lacking `stats_synced_at`, then write an
+        `ApiFootballSyncState(phase='detail')` checkpoint (design ADR-4).
+
+        Coverage check (tasks 4.3/4.4): reads `coverage_ok` from the
+        EXISTING `ApiFootballSyncState(phase='fixtures')` row -- already set
+        by `leagues` -- instead of re-probing `/leagues` (design ADR-2:
+        "coverage_ok persists the coverage probe result so we do not re-hit
+        /leagues on every resume"). If no such row exists yet (leagues never
+        ran for this pair), defaults to covered=True (permissive fallback,
+        matches ApiFootballSyncState.coverage_ok's own model default).
+
+        Idempotency (tasks 4.7/4.8): the pending queryset filters on
+        `status='FINISHED', stats_synced_at__isnull=True` -- already-synced
+        matches are never re-fetched, unconditionally satisfying spec's
+        "Re-run detail skips synced matches" scenario (same idempotent-by-
+        construction pattern as `fixtures`'s update_or_create).
+
+        Scope note (Review Workload Forecast, tasks doc Phase 5-6): this
+        PR4a slice covers ONLY the statistics fetch + mapper application +
+        `stats_synced_at` sentinel + coverage skip + idempotency + checkpoint
+        write. Events/lineups fetch+storage, `--resume`/`--dry-run` support
+        for `detail`, mid-loop `DailyQuotaExhausted` handling, and `full`
+        composition are explicitly deferred to PR4b/PR4c/PR4d -- NOT
+        implemented here (`resume`/`dry_run` args are accepted for dispatch
+        signature parity but currently unused by this action).
+        """
+        for code in competitions:
+            if code not in self.api.LEAGUE_MAP:
+                self.stdout.write(self.style.WARNING(
+                    f"Competition code '{code}' not found in LEAGUE_MAP, skipping"
+                ))
+                continue
+
+            competition = Competition.objects.filter(code=code).first()
+            if competition is None:
+                self.stdout.write(self.style.WARNING(
+                    f"No Competition row for '{code}' yet (run 'leagues'/"
+                    f"'fixtures' first), skipping"
+                ))
+                continue
+
+            for season in seasons:
+                fixtures_state = ApiFootballSyncState.objects.filter(
+                    competition=competition, season=season, phase='fixtures',
+                ).first()
+                coverage_ok = fixtures_state.coverage_ok if fixtures_state else True
+                if not coverage_ok:
+                    self.stdout.write(
+                        f"[detail] Skipping {code} {season}: no statistics coverage"
+                    )
+                    continue
+
+                pending = Match.objects.filter(
+                    competition=competition, season=season,
+                    status='FINISHED', stats_synced_at__isnull=True,
+                ).order_by('api_id')
+
+                total = pending.count()
+                processed = 0
+                last_fixture_id = None
+
+                for match in pending:
+                    statistics = self.api.get_fixture_statistics(match.api_id)
+                    mapped = self.api.map_statistics_to_match_fields(statistics) or {}
+                    for field, value in mapped.items():
+                        setattr(match, field, value)
+
+                    xg = self.api.extract_xg_from_statistics(statistics)
+                    match.xg_home = xg.get('home_xg')
+                    match.xg_away = xg.get('away_xg')
+
+                    match.stats_synced_at = timezone.now()
+                    match.save()
+
+                    processed += 1
+                    last_fixture_id = match.api_id
+
+                ApiFootballSyncState.objects.update_or_create(
+                    competition=competition,
+                    season=season,
+                    phase='detail',
+                    defaults={
+                        'total_fixtures': total,
+                        'processed_fixtures': processed,
+                        'last_fixture_id': last_fixture_id,
                         'status': ApiFootballSyncState.STATUS_COMPLETED,
                     },
                 )
