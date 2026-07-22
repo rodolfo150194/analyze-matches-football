@@ -10,14 +10,14 @@ Uso:
 
 `detail`/`full` estan declarados en el CLI (mismos choices que tendra el
 comando final) pero levantan CommandError por ahora -- se implementan en
-PR4. `fixtures` (upsert de Match/Team) se implementa en PR3b; en esta
-entrega (PR3a) solo esta disponible `leagues`.
+PR4. `leagues` (PR3a) y `fixtures` (upsert de Match/Team, PR3b) ya estan
+disponibles; `--resume`/`--dry-run` para `fixtures` quedan para PR3c.
 """
 
 from django.core.management.base import BaseCommand, CommandError
 
 from predictions.api_football import APIFootball, DailyQuotaExhausted
-from predictions.models import ApiFootballSyncState, Competition
+from predictions.models import ApiFootballSyncState, Competition, Match, Team
 
 
 # Metadata (nombre + pais) por codigo de competicion soportado por
@@ -31,6 +31,33 @@ LEAGUE_METADATA = {
     'SA': {'name': 'Serie A', 'country': 'Italy'},
     'FL1': {'name': 'Ligue 1', 'country': 'France'},
     'CL': {'name': 'Champions League', 'country': 'Europe'},
+}
+
+# API-Football fixture status short codes (`fixture.status.short`) mapped
+# onto Match.STATUS_CHOICES (tasks 3.7/3.8, PR3b). No existing mapping was
+# found anywhere in the codebase before this batch (checked futbol_predictions/
+# and football_django/). Codes not present here fall back to 'SCHEDULED' with
+# a logged warning -- the command must never crash on an unrecognized status.
+FIXTURE_STATUS_MAP = {
+    'TBD': 'SCHEDULED',
+    'NS': 'SCHEDULED',
+    '1H': 'IN_PLAY',
+    'HT': 'IN_PLAY',
+    '2H': 'IN_PLAY',
+    'ET': 'IN_PLAY',
+    'BT': 'IN_PLAY',
+    'P': 'IN_PLAY',
+    'SUSP': 'IN_PLAY',
+    'INT': 'IN_PLAY',
+    'LIVE': 'IN_PLAY',
+    'FT': 'FINISHED',
+    'AET': 'FINISHED',
+    'PEN': 'FINISHED',
+    'AWD': 'FINISHED',
+    'WO': 'FINISHED',
+    'PST': 'POSTPONED',
+    'CANC': 'CANCELLED',
+    'ABD': 'CANCELLED',
 }
 
 
@@ -198,8 +225,130 @@ class Command(BaseCommand):
                     self.stdout.write(f"  {code} {season}: coverage_ok={coverage_ok}")
 
     def run_fixtures(self, competitions=None, seasons=None, resume=False, dry_run=False):
-        """`fixtures` action: Match/Team upsert core loop. NOT implemented in
-        this batch (PR3a) -- see PR3b (tasks 3.7-3.16)."""
-        raise CommandError(
-            "action 'fixtures' is not implemented in this batch yet — see PR3b"
+        """`fixtures` action (tasks 3.7-3.12): for each (competition, season)
+        pair, fetch fixtures via `get_fixtures_by_league_season` and upsert
+        `Team` + `Match` rows, then write an
+        `ApiFootballSyncState(phase='fixtures')` checkpoint.
+
+        Match key convention: unlike `Competition` (which survives the DB
+        wipe and was seeded by a different, pre-existing importer under a
+        different numbering scheme -- see `run_leagues` and the PR3a
+        fix-pass), `Team`/`Match` are wiped and rebuilt from API-Football as
+        the base source (design ADR-1: "api_id IS the API-Football id from
+        row zero"). There is no legacy-numbering collision risk for these
+        two models, so `update_or_create(api_id=...)` is the correct and
+        sufficient match key -- confirmed directly against
+        `predictions/models.py` before writing this, not assumed.
+
+        `fixtures` does not hard-depend on `leagues` having run first: the
+        `Competition` row (needed as Match's FK) and the
+        `ApiFootballSyncState` checkpoint are both seeded here via
+        `update_or_create`/`get_or_create` if missing.
+        """
+        for code in competitions:
+            if code not in self.api.LEAGUE_MAP:
+                self.stdout.write(self.style.WARNING(
+                    f"Competition code '{code}' not found in LEAGUE_MAP, skipping"
+                ))
+                continue
+
+            league_id = self.api.LEAGUE_MAP[code]
+            metadata = LEAGUE_METADATA.get(code, {})
+            competition, _ = Competition.objects.get_or_create(
+                code=code,
+                defaults={
+                    'api_football_id': league_id,
+                    'name': metadata.get('name', code),
+                    'country': metadata.get('country', ''),
+                },
+            )
+
+            for season in seasons:
+                if resume:
+                    existing_state = ApiFootballSyncState.objects.filter(
+                        competition=competition, season=season, phase='fixtures',
+                    ).first()
+                    if existing_state and existing_state.status == ApiFootballSyncState.STATUS_COMPLETED:
+                        self.stdout.write(
+                            f"[resume] Skipping {code} {season}: already COMPLETED"
+                        )
+                        continue
+
+                fixtures = self.api.get_fixtures_by_league_season(code, season)
+
+                if dry_run:
+                    self.stdout.write(
+                        f"[dry-run] Would upsert {len(fixtures)} fixtures for {code} {season}"
+                    )
+                    continue
+
+                for entry in fixtures:
+                    self._upsert_fixture(entry, competition, season)
+
+                ApiFootballSyncState.objects.update_or_create(
+                    competition=competition,
+                    season=season,
+                    phase='fixtures',
+                    defaults={
+                        'total_fixtures': len(fixtures),
+                        'processed_fixtures': len(fixtures),
+                        'status': ApiFootballSyncState.STATUS_COMPLETED,
+                    },
+                )
+
+    def _upsert_fixture(self, entry, competition, season):
+        """Upsert one API-Football fixture entry into Team (home+away) and
+        Match rows (task 3.8)."""
+        fixture = entry.get('fixture') or {}
+        teams = entry.get('teams') or {}
+        goals = entry.get('goals') or {}
+        score = entry.get('score') or {}
+        ht_score = score.get('halftime') or {}
+
+        home_team = self._upsert_team(teams.get('home') or {})
+        away_team = self._upsert_team(teams.get('away') or {})
+
+        status_short = (fixture.get('status') or {}).get('short')
+        status = FIXTURE_STATUS_MAP.get(status_short)
+        if status is None:
+            self.stdout.write(self.style.WARNING(
+                f"Unknown fixture status '{status_short}' for fixture "
+                f"{fixture.get('id')}, defaulting to SCHEDULED"
+            ))
+            status = 'SCHEDULED'
+
+        Match.objects.update_or_create(
+            api_id=fixture.get('id'),
+            defaults={
+                'competition': competition,
+                'season': season,
+                'home_team': home_team,
+                'away_team': away_team,
+                'utc_date': fixture.get('date'),
+                'status': status,
+                'home_score': goals.get('home'),
+                'away_score': goals.get('away'),
+                'home_score_ht': ht_score.get('home'),
+                'away_score_ht': ht_score.get('away'),
+            },
         )
+
+    def _upsert_team(self, team_data):
+        """Upsert a Team row from an API-Football `teams.home`/`teams.away`
+        fixture entry, matched by `api_id` (see `run_fixtures` docstring for
+        why this is safe, unlike `Competition`). Only `name` is available at
+        the fixtures endpoint; `competition` is intentionally left unset
+        here (a team's home competition is out of scope for this batch --
+        assigning it from whichever comp+season pair happens to be processed
+        last would silently clobber teams that appear in multiple
+        competitions, e.g. Champions League)."""
+        name = team_data.get('name', '')
+        team, _ = Team.objects.update_or_create(
+            api_id=team_data.get('id'),
+            defaults={
+                'name': name,
+                'short_name': name[:50],
+                'tla': name[:3].upper() if name else '',
+            },
+        )
+        return team
