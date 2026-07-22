@@ -13,6 +13,7 @@ from django.db import IntegrityError, connection, transaction
 from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 
+from predictions.api_football import APIFootball, DailyQuotaExhausted, RateBudget
 from predictions.models import ApiFootballSyncState, Competition, Match, MatchOdds, Team
 
 
@@ -328,3 +329,282 @@ class ResetDatabaseBackupTest(TransactionTestCase):
         self.assertEqual(Match.objects.count(), 1)
         self.assertEqual(Team.objects.count(), 2)
 
+
+# ============================================================================
+# PR2: predictions/api_football.py hardening (tasks 2.1-2.7)
+# ============================================================================
+
+
+class RateBudgetTest(TestCase):
+    """RateBudget: header-driven remaining tracking + daily quota guard."""
+
+    def test_default_limits_match_ultra_tier(self):
+        budget = RateBudget()
+        self.assertEqual(budget.minute_limit, 900)
+        self.assertEqual(budget.daily_limit, 75000)
+        self.assertEqual(budget.minute_remaining, 900)
+        self.assertEqual(budget.daily_remaining, 75000)
+
+    def test_update_from_headers_sets_daily_and_minute_remaining(self):
+        budget = RateBudget()
+        budget.update_from_headers({
+            'x-ratelimit-requests-remaining': '500',
+            'x-ratelimit-remaining': '120',
+        })
+        self.assertEqual(budget.daily_remaining, 500)
+        self.assertEqual(budget.minute_remaining, 120)
+
+    def test_update_from_headers_ignores_missing_headers(self):
+        budget = RateBudget()
+        budget.daily_remaining = 12345
+        budget.minute_remaining = 678
+        budget.update_from_headers({})
+        self.assertEqual(budget.daily_remaining, 12345)
+        self.assertEqual(budget.minute_remaining, 678)
+
+    def test_check_daily_quota_raises_at_safety_margin(self):
+        budget = RateBudget(safety_margin=50)
+        budget.daily_remaining = 50
+        with self.assertRaises(DailyQuotaExhausted):
+            budget.check_daily_quota()
+
+    def test_check_daily_quota_raises_below_safety_margin(self):
+        budget = RateBudget(safety_margin=50)
+        budget.daily_remaining = 10
+        with self.assertRaises(DailyQuotaExhausted):
+            budget.check_daily_quota()
+
+    def test_check_daily_quota_does_not_raise_above_safety_margin(self):
+        budget = RateBudget(safety_margin=50)
+        budget.daily_remaining = 51
+        budget.check_daily_quota()  # must not raise
+
+
+class APIFootballRateBudgetIntegrationTest(TestCase):
+    """RateBudget wired into APIFootball._make_request (not dead code)."""
+
+    def setUp(self):
+        self.api = APIFootball(api_key='test-key')
+
+    def test_default_rate_limit_is_no_longer_legacy_10(self):
+        self.assertEqual(self.api.rate_limit, 900)
+
+    @mock.patch('predictions.api_football.requests.get')
+    def test_make_request_raises_daily_quota_exhausted_before_request_when_budget_low(self, mock_get):
+        self.api.budget.daily_remaining = 10
+        with self.assertRaises(DailyQuotaExhausted):
+            self.api._make_request('fixtures')
+        mock_get.assert_not_called()
+
+    @mock.patch('predictions.api_football.requests.get')
+    def test_make_request_updates_budget_from_response_headers(self, mock_get):
+        mock_response = mock.Mock()
+        mock_response.status_code = 200
+        mock_response.headers = {
+            'x-ratelimit-requests-remaining': '400',
+            'x-ratelimit-remaining': '80',
+        }
+        mock_response.json.return_value = {'response': []}
+        mock_get.return_value = mock_response
+
+        self.api._make_request('fixtures')
+
+        self.assertEqual(self.api.budget.daily_remaining, 400)
+        self.assertEqual(self.api.budget.minute_remaining, 80)
+
+    @mock.patch('predictions.api_football.requests.get')
+    def test_make_request_does_not_raise_when_budget_sufficient(self, mock_get):
+        mock_response = mock.Mock()
+        mock_response.status_code = 200
+        mock_response.headers = {}
+        mock_response.json.return_value = {'response': []}
+        mock_get.return_value = mock_response
+
+        self.api._make_request('fixtures')  # must not raise
+        mock_get.assert_called_once()
+
+
+class GetLeagueCoverageTest(TestCase):
+    """get_league_coverage(league_id, season) -> statistics_fixtures bool (ADR-3b)."""
+
+    def setUp(self):
+        self.api = APIFootball(api_key='test-key')
+
+    def test_returns_true_when_statistics_fixtures_covered(self):
+        response = {'response': [{'seasons': [
+            {'year': 2024, 'coverage': {'fixtures': {'statistics_fixtures': True}}}
+        ]}]}
+        with mock.patch.object(self.api, '_make_request', return_value=response):
+            self.assertTrue(self.api.get_league_coverage(39, 2024))
+
+    def test_returns_false_when_statistics_fixtures_explicitly_false(self):
+        response = {'response': [{'seasons': [
+            {'year': 2024, 'coverage': {'fixtures': {'statistics_fixtures': False}}}
+        ]}]}
+        with mock.patch.object(self.api, '_make_request', return_value=response):
+            self.assertFalse(self.api.get_league_coverage(39, 2024))
+
+    def test_returns_false_when_season_not_found(self):
+        response = {'response': [{'seasons': [
+            {'year': 2023, 'coverage': {'fixtures': {'statistics_fixtures': True}}}
+        ]}]}
+        with mock.patch.object(self.api, '_make_request', return_value=response):
+            self.assertFalse(self.api.get_league_coverage(39, 2024))
+
+    def test_returns_false_when_no_league_data(self):
+        response = {'response': []}
+        with mock.patch.object(self.api, '_make_request', return_value=response):
+            self.assertFalse(self.api.get_league_coverage(39, 2024))
+
+
+class MapStatisticsToMatchFieldsTest(TestCase):
+    """map_statistics_to_match_fields: ported mapper, drops saves_*/passes_*,
+    keeps shots/corners/cards/fouls/offsides/possession, None (not 0) for
+    absent stats (ADR-3c)."""
+
+    def setUp(self):
+        self.api = APIFootball(api_key='test-key')
+
+    def test_maps_shots_corners_cards_fouls_offsides_possession_with_asymmetric_values(self):
+        statistics = [
+            {'team': {'name': 'Home FC'}, 'statistics': [
+                {'type': 'Total Shots', 'value': 15},
+                {'type': 'Shots on Goal', 'value': 7},
+                {'type': 'Shots off Goal', 'value': 5},
+                {'type': 'Blocked Shots', 'value': 3},
+                {'type': 'Corner Kicks', 'value': 8},
+                {'type': 'Yellow Cards', 'value': 2},
+                {'type': 'Red Cards', 'value': 0},
+                {'type': 'Fouls', 'value': 10},
+                {'type': 'Offsides', 'value': 3},
+                {'type': 'Ball Possession', 'value': '55%'},
+            ]},
+            {'team': {'name': 'Away FC'}, 'statistics': [
+                {'type': 'Total Shots', 'value': 9},
+                {'type': 'Shots on Goal', 'value': 4},
+                {'type': 'Shots off Goal', 'value': 3},
+                {'type': 'Blocked Shots', 'value': 2},
+                {'type': 'Corner Kicks', 'value': 4},
+                {'type': 'Yellow Cards', 'value': 3},
+                {'type': 'Red Cards', 'value': 1},
+                {'type': 'Fouls', 'value': 14},
+                {'type': 'Offsides', 'value': 1},
+                {'type': 'Ball Possession', 'value': '45%'},
+            ]},
+        ]
+
+        result = self.api.map_statistics_to_match_fields(statistics)
+
+        self.assertEqual(result['shots_home'], 15)
+        self.assertEqual(result['shots_away'], 9)
+        self.assertEqual(result['shots_on_target_home'], 7)
+        self.assertEqual(result['shots_on_target_away'], 4)
+        self.assertEqual(result['shots_off_target_home'], 5)
+        self.assertEqual(result['shots_off_target_away'], 3)
+        self.assertEqual(result['shots_blocked_home'], 3)
+        self.assertEqual(result['shots_blocked_away'], 2)
+        self.assertEqual(result['corners_home'], 8)
+        self.assertEqual(result['corners_away'], 4)
+        self.assertEqual(result['yellow_cards_home'], 2)
+        self.assertEqual(result['yellow_cards_away'], 3)
+        self.assertEqual(result['red_cards_home'], 0)
+        self.assertEqual(result['red_cards_away'], 1)
+        self.assertEqual(result['fouls_home'], 10)
+        self.assertEqual(result['fouls_away'], 14)
+        self.assertEqual(result['offsides_home'], 3)
+        self.assertEqual(result['offsides_away'], 1)
+        # Percentage stripped to int, not left as "55%" string.
+        self.assertEqual(result['possession_home'], 55)
+        self.assertEqual(result['possession_away'], 45)
+
+    def test_drops_saves_and_passes_keys(self):
+        statistics = [
+            {'team': {'name': 'Home FC'}, 'statistics': [
+                {'type': 'Total Shots', 'value': 10},
+                {'type': 'Goalkeeper Saves', 'value': 5},
+                {'type': 'Total passes', 'value': 400},
+                {'type': 'Passes accurate', 'value': 350},
+                {'type': 'Passes %', 'value': '87%'},
+            ]},
+            {'team': {'name': 'Away FC'}, 'statistics': [
+                {'type': 'Total Shots', 'value': 8},
+                {'type': 'Goalkeeper Saves', 'value': 3},
+                {'type': 'Total passes', 'value': 300},
+                {'type': 'Passes accurate', 'value': 240},
+                {'type': 'Passes %', 'value': '80%'},
+            ]},
+        ]
+
+        result = self.api.map_statistics_to_match_fields(statistics)
+
+        for dropped_key in (
+            'saves_home', 'saves_away',
+            'passes_total_home', 'passes_total_away',
+            'passes_accurate_home', 'passes_accurate_away',
+        ):
+            self.assertNotIn(dropped_key, result)
+
+    def test_returns_none_for_stat_key_entirely_absent(self):
+        statistics = [
+            {'team': {'name': 'Home FC'}, 'statistics': [
+                {'type': 'Total Shots', 'value': 10},
+                # 'Red Cards' entirely absent from this team's stats list.
+            ]},
+            {'team': {'name': 'Away FC'}, 'statistics': [
+                {'type': 'Total Shots', 'value': 8},
+            ]},
+        ]
+
+        result = self.api.map_statistics_to_match_fields(statistics)
+
+        self.assertIsNone(result['red_cards_home'])
+        self.assertIsNone(result['red_cards_away'])
+
+    def test_returns_none_for_stat_key_present_with_null_value(self):
+        statistics = [
+            {'team': {'name': 'Home FC'}, 'statistics': [
+                {'type': 'Total Shots', 'value': 10},
+                {'type': 'Fouls', 'value': None},
+            ]},
+            {'team': {'name': 'Away FC'}, 'statistics': [
+                {'type': 'Total Shots', 'value': 8},
+                {'type': 'Fouls', 'value': None},
+            ]},
+        ]
+
+        result = self.api.map_statistics_to_match_fields(statistics)
+
+        self.assertIsNone(result['fouls_home'])
+        self.assertIsNone(result['fouls_away'])
+        # Must not silently fall back to 0 -- None means "no data", not "zero".
+        self.assertNotEqual(result['fouls_home'], 0)
+        self.assertNotEqual(result['fouls_away'], 0)
+
+
+class ExtractXgFromStatisticsRegressionTest(TestCase):
+    """extract_xg_from_statistics (untouched, line ~276) must keep working
+    unchanged alongside the new mapper, with no xg key collision between the
+    two."""
+
+    def setUp(self):
+        self.api = APIFootball(api_key='test-key')
+        self.statistics = [
+            {'team': {'name': 'Home FC'}, 'statistics': [
+                {'type': 'expected_goals', 'value': '1.8'},
+            ]},
+            {'team': {'name': 'Away FC'}, 'statistics': [
+                {'type': 'expected_goals', 'value': '0.9'},
+            ]},
+        ]
+
+    def test_extract_xg_from_statistics_still_populates_home_and_away(self):
+        xg = self.api.extract_xg_from_statistics(self.statistics)
+        self.assertEqual(xg['home_xg'], 1.8)
+        self.assertEqual(xg['away_xg'], 0.9)
+
+    def test_map_statistics_to_match_fields_output_has_no_xg_keys(self):
+        mapped = self.api.map_statistics_to_match_fields(self.statistics)
+        self.assertNotIn('home_xg', mapped)
+        self.assertNotIn('away_xg', mapped)
+        self.assertNotIn('xg_home', mapped)
+        self.assertNotIn('xg_away', mapped)

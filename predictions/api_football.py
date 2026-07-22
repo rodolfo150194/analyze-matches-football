@@ -19,12 +19,66 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
+class DailyQuotaExhausted(Exception):
+    """Raised when the API-Football daily request quota is exhausted (at or
+    below RateBudget's safety margin). Callers (e.g. sync_apifootball) should
+    catch this to checkpoint and stop cleanly, resuming the next day."""
+    pass
+
+
+class RateBudget:
+    """Tracks API-Football rate-limit budget from response headers.
+
+    Ultra tier defaults: 900 requests/minute, 75,000 requests/day. Counters
+    start at the configured limits and are updated from the
+    `x-ratelimit-requests-remaining` (daily) and `x-ratelimit-remaining`
+    (per-minute) response headers after each request (design ADR-3a).
+    """
+
+    def __init__(self, minute_limit=900, daily_limit=75000, safety_margin=50):
+        self.minute_limit = minute_limit
+        self.daily_limit = daily_limit
+        self.safety_margin = safety_margin
+        self.minute_remaining = minute_limit
+        self.daily_remaining = daily_limit
+
+    def update_from_headers(self, headers):
+        """Update remaining-budget counters from an API-Football response's
+        headers. Missing/unparseable headers leave the current counters
+        unchanged."""
+        daily = headers.get('x-ratelimit-requests-remaining')
+        if daily is not None:
+            try:
+                self.daily_remaining = int(daily)
+            except (TypeError, ValueError):
+                pass
+
+        minute = headers.get('x-ratelimit-remaining')
+        if minute is not None:
+            try:
+                self.minute_remaining = int(minute)
+            except (TypeError, ValueError):
+                pass
+
+    def check_daily_quota(self):
+        """Raise DailyQuotaExhausted if daily_remaining has dropped to/below
+        the safety margin. Call before issuing a request so the caller never
+        spends budget it doesn't have."""
+        if self.daily_remaining is not None and self.daily_remaining <= self.safety_margin:
+            raise DailyQuotaExhausted(
+                f"Daily quota exhausted: {self.daily_remaining} requests "
+                f"remaining (safety margin {self.safety_margin})"
+            )
+
+
 class APIFootball:
-    def __init__(self, api_key=None, rate_limit=10):
+    def __init__(self, api_key=None, rate_limit=900):
         """
         Args:
             api_key: API key de API-Football (si None, se obtiene de .env)
-            rate_limit: Requests por minuto (10 para tier free, 300 para paid)
+            rate_limit: Requests por minuto (900 para tier Ultra; usado como
+                piso de espera fija en _wait_if_needed, el ritmo real lo
+                gobiernan los headers vía self.budget)
         """
         self.api_key = api_key or os.getenv('API_KEY_FOOTBALL')
         if not self.api_key:
@@ -40,6 +94,7 @@ class APIFootball:
         self.last_request_time = 0
         self.requests_made_today = 0
         self.requests_remaining = None
+        self.budget = RateBudget()
 
         # Mapeo de competiciones
         self.LEAGUE_MAP = {
@@ -67,6 +122,7 @@ class APIFootball:
 
     def _make_request(self, endpoint, params=None):
         """Hacer request a la API con rate limiting"""
+        self.budget.check_daily_quota()
         self._wait_if_needed()
 
         url = f"{self.base_url}/{endpoint}"
@@ -76,6 +132,7 @@ class APIFootball:
 
             # Actualizar información de rate limiting
             self.requests_remaining = response.headers.get('x-ratelimit-requests-remaining')
+            self.budget.update_from_headers(response.headers)
 
             if response.status_code == 200:
                 data = response.json()
@@ -164,6 +221,37 @@ class APIFootball:
             return response['response']
         return []
 
+    def get_league_coverage(self, league_id, season):
+        """
+        Verificar si una liga/temporada tiene cobertura de estadísticas de
+        partidos (fixtures.statistics_fixtures) antes de gastar budget en
+        pedir /fixtures/statistics para toda la temporada (design ADR-3b).
+
+        Args:
+            league_id: ID de liga en API-Football (ver self.LEAGUE_MAP)
+            season: Año (2024, 2023, etc.)
+
+        Returns:
+            bool: True si la temporada tiene statistics_fixtures=True.
+                  False si no hay cobertura, la temporada no aparece en la
+                  respuesta, o la liga no tiene datos.
+        """
+        params = {'id': league_id}
+        response = self._make_request('leagues', params)
+
+        league_data = response.get('response') or []
+        if not league_data:
+            return False
+
+        seasons = league_data[0].get('seasons', [])
+        for season_entry in seasons:
+            if season_entry.get('year') == season:
+                coverage = season_entry.get('coverage', {}) or {}
+                fixtures_coverage = coverage.get('fixtures', {}) or {}
+                return bool(fixtures_coverage.get('statistics_fixtures', False))
+
+        return False
+
     # ============================================================================
     # STATISTICS - Estadísticas (incluye xG)
     # ============================================================================
@@ -225,6 +313,82 @@ class APIFootball:
                         xg_data['away_xg'] = xg_value
 
         return xg_data
+
+    def map_statistics_to_match_fields(self, statistics):
+        """
+        Mapear la respuesta de get_fixture_statistics() a los nombres de
+        campo del modelo Match. Portado desde
+        futbol_predictions/api_football_client.py:193-269 (design ADR-3c).
+
+        Diferencias respecto al mapper legado (ADR-3c, drift confirmado
+        contra el modelo Match actual):
+        - Se descartan saves_*/passes_* (no existen columnas destino).
+        - Se conserva shots/corners/cards/fouls/offsides/possession.
+        - xG queda a cargo de extract_xg_from_statistics (no se duplica aquí).
+        - Un stat ausente o con value=None se mapea a None (no a 0), para
+          distinguir "sin dato" de "cero" en las features de ML.
+
+        Args:
+            statistics: respuesta de get_fixture_statistics() -- lista de 2
+                dicts: [home_team_stats, away_team_stats].
+
+        Returns:
+            dict con los campos de Match, o None si `statistics` es
+            None/vacío/incompleto (menos de 2 equipos).
+        """
+        if not statistics or len(statistics) < 2:
+            return None
+
+        home_stats = statistics[0].get('statistics', []) or []
+        away_stats = statistics[1].get('statistics', []) or []
+
+        def get_stat_value(team_stats, stat_type):
+            """Extraer el valor de una estadística por su `type`.
+            None si el stat no está presente o su value es None."""
+            for stat in team_stats:
+                if stat.get('type') == stat_type:
+                    value = stat.get('value')
+                    if value is None:
+                        return None
+                    if isinstance(value, str) and '%' in value:
+                        try:
+                            return int(value.replace('%', ''))
+                        except ValueError:
+                            return None
+                    return value
+            return None
+
+        return {
+            # Tiros
+            'shots_home': get_stat_value(home_stats, 'Total Shots'),
+            'shots_away': get_stat_value(away_stats, 'Total Shots'),
+            'shots_on_target_home': get_stat_value(home_stats, 'Shots on Goal'),
+            'shots_on_target_away': get_stat_value(away_stats, 'Shots on Goal'),
+            'shots_off_target_home': get_stat_value(home_stats, 'Shots off Goal'),
+            'shots_off_target_away': get_stat_value(away_stats, 'Shots off Goal'),
+            'shots_blocked_home': get_stat_value(home_stats, 'Blocked Shots'),
+            'shots_blocked_away': get_stat_value(away_stats, 'Blocked Shots'),
+
+            # Corners
+            'corners_home': get_stat_value(home_stats, 'Corner Kicks'),
+            'corners_away': get_stat_value(away_stats, 'Corner Kicks'),
+
+            # Tarjetas
+            'yellow_cards_home': get_stat_value(home_stats, 'Yellow Cards'),
+            'yellow_cards_away': get_stat_value(away_stats, 'Yellow Cards'),
+            'red_cards_home': get_stat_value(home_stats, 'Red Cards'),
+            'red_cards_away': get_stat_value(away_stats, 'Red Cards'),
+
+            # Faltas y fueras de juego
+            'fouls_home': get_stat_value(home_stats, 'Fouls'),
+            'fouls_away': get_stat_value(away_stats, 'Fouls'),
+            'offsides_home': get_stat_value(home_stats, 'Offsides'),
+            'offsides_away': get_stat_value(away_stats, 'Offsides'),
+
+            # Posesión
+            'possession_home': get_stat_value(home_stats, 'Ball Possession'),
+            'possession_away': get_stat_value(away_stats, 'Ball Possession'),
+        }
 
     # ============================================================================
     # LINEUPS - Alineaciones
