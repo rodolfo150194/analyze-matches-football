@@ -643,6 +643,11 @@ class PredictionsListTests(APITestCase):
         self.assertEqual(data['results'][0]['match_id'], self.match_2.id)
         self.assertEqual(data['results'][0]['model_version'], 'v2')
 
+    def test_predictions_list_invalid_match_400(self):
+        response = self.client.get('/api/predictions/', {'match': 'abc'})
+
+        self.assertEqual(response.status_code, 400)
+
     def test_predictions_list_paginated(self):
         match_3 = Match.objects.create(
             competition=self.competition, season=2024,
