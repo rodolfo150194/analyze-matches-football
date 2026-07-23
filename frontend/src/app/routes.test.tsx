@@ -1,0 +1,64 @@
+import { describe, expect, it, vi } from 'vitest'
+import { render, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { SelectedLeagueProvider } from './selected-league-context'
+import { AppRoutes } from './routes'
+
+// A route-wiring smoke test: every screen fetches real data via TanStack
+// Query, so apiClient is mocked to never resolve (each screen's own
+// isLoading branch is a stable, cheap thing to assert on) rather than
+// mocking per-screen response shapes here — that's already covered by each
+// screen's own test file. This only proves routes.tsx wires each path to
+// the RIGHT component, a guarantee that eroded silently across several
+// batches as each screen's placeholder row was removed one at a time.
+vi.mock('../api/client', async () => {
+  const actual = await vi.importActual<typeof import('../api/client')>('../api/client')
+  return { ...actual, apiClient: vi.fn(() => new Promise(() => {})) }
+})
+
+function renderAt(path: string) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <SelectedLeagueProvider>
+        <MemoryRouter initialEntries={[path]}>
+          <AppRoutes />
+        </MemoryRouter>
+      </SelectedLeagueProvider>
+    </QueryClientProvider>,
+  )
+}
+
+describe('AppRoutes', () => {
+  it('wires "/" to HomePage', () => {
+    renderAt('/')
+
+    expect(screen.getByText('Cargando partidos…')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Calendario' })).not.toBeInTheDocument()
+  })
+
+  it('wires "/tabla/:leagueId" to TablaPage', () => {
+    renderAt('/tabla/5')
+
+    expect(screen.getByText('Cargando tabla…')).toBeInTheDocument()
+  })
+
+  it('wires "/equipo/:teamId" to EquipoPage', () => {
+    renderAt('/equipo/7')
+
+    expect(screen.getByText('Cargando equipo…')).toBeInTheDocument()
+  })
+
+  it('wires "/partido/:matchId" to PartidoPage', () => {
+    renderAt('/partido/42')
+
+    expect(screen.getByText('Cargando partido…')).toBeInTheDocument()
+  })
+
+  it('wires "/calendario" to CalendarioPage', () => {
+    renderAt('/calendario')
+
+    expect(screen.getByRole('heading', { name: 'Calendario' })).toBeInTheDocument()
+  })
+})
