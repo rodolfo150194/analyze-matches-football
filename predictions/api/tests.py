@@ -8,6 +8,7 @@ endpoint is added in batch A5.
 
 from datetime import datetime
 
+from django.test import override_settings
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
@@ -735,11 +736,14 @@ class CrossCuttingApiTests(APITestCase):
                 response = self.client.get(endpoint, {'season': self.competition.current_season})
                 self.assertEqual(response.status_code, 200)
 
+    @override_settings(CORS_ALLOWED_ORIGINS=['http://localhost:5173'])
     def test_allowed_origin_receives_cors_header(self):
         """Proves `corsheaders.middleware.CorsMiddleware` is actually wired
         into MIDDLEWARE and responding to a real request, not just present
         in settings — the dev origin from `CORS_ALLOWED_ORIGINS` gets the
-        header echoed back.
+        header echoed back. `CORS_ALLOWED_ORIGINS` is pinned via
+        override_settings rather than relying on the env-driven default, so
+        this test can't fail/pass based on the runtime environment.
         """
         response = self.client.get('/api/leagues/', HTTP_ORIGIN='http://localhost:5173')
 
@@ -748,6 +752,7 @@ class CrossCuttingApiTests(APITestCase):
             response['Access-Control-Allow-Origin'], 'http://localhost:5173'
         )
 
+    @override_settings(CORS_ALLOWED_ORIGINS=['http://localhost:5173'])
     def test_unlisted_origin_gets_no_cors_header(self):
         """Spec's 'Restricted CORS' requirement, 'Unlisted origin' scenario:
         an origin absent from the allowlist MUST NOT receive a matching
