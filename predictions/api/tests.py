@@ -668,3 +668,92 @@ class PredictionsListTests(APITestCase):
         self.assertEqual(data['count'], 27)
         self.assertEqual(len(data['results']), 20)
         self.assertIsNotNone(data['next'])
+
+
+class CrossCuttingApiTests(APITestCase):
+    """Batch A6: verifies the requirements that hold across ALL /api/
+    endpoints (Read-only enforcement, No authentication, Restricted CORS)
+    actually hold end-to-end, rather than being assumed from A1's settings
+    change and the ReadOnlyModelViewSet/mixin choices made in A2-A5.
+    """
+
+    def setUp(self):
+        self.competition = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+        self.team_a = Team.objects.create(name='Team A', short_name='TMA', tla='TMA')
+        self.team_b = Team.objects.create(name='Team B', short_name='TMB', tla='TMB')
+        self.match = Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self.team_a, away_team=self.team_b,
+            utc_date=timezone.make_aware(datetime(2026, 8, 1, 15, 0)),
+            status='SCHEDULED',
+        )
+        Prediction.objects.create(
+            match=self.match, prob_home=0.4, prob_draw=0.3, prob_away=0.3,
+            model_version='v1',
+        )
+
+    def test_write_verbs_rejected_on_all_viewsets(self):
+        """POST/PUT/PATCH/DELETE MUST return 405 on every registered route
+        across all 4 viewsets (leagues, matches, teams, predictions) —
+        the routes actually registered per viewset (list+detail for
+        leagues/matches, detail-only for teams, list-only for predictions).
+        """
+        endpoints = [
+            '/api/leagues/',
+            f'/api/leagues/{self.competition.id}/',
+            '/api/matches/',
+            f'/api/matches/{self.match.id}/',
+            f'/api/teams/{self.team_a.id}/',
+            '/api/predictions/',
+        ]
+        write_verbs = ('post', 'put', 'patch', 'delete')
+
+        for endpoint in endpoints:
+            for verb in write_verbs:
+                with self.subTest(endpoint=endpoint, verb=verb):
+                    response = getattr(self.client, verb)(endpoint, {}, format='json')
+                    self.assertEqual(response.status_code, 405)
+
+    def test_anonymous_get_succeeds_on_all_endpoint_groups(self):
+        """No Authorization header is sent by `self.client` (default
+        unauthenticated APIClient) — proves `AllowAny`/public-read works
+        end-to-end, not just as a `REST_FRAMEWORK` settings entry.
+        """
+        endpoints = [
+            '/api/leagues/',
+            f'/api/leagues/{self.competition.id}/standings/',
+            '/api/matches/',
+            f'/api/matches/{self.match.id}/',
+            f'/api/teams/{self.team_a.id}/',
+            '/api/predictions/',
+        ]
+
+        for endpoint in endpoints:
+            with self.subTest(endpoint=endpoint):
+                response = self.client.get(endpoint, {'season': self.competition.current_season})
+                self.assertEqual(response.status_code, 200)
+
+    def test_allowed_origin_receives_cors_header(self):
+        """Proves `corsheaders.middleware.CorsMiddleware` is actually wired
+        into MIDDLEWARE and responding to a real request, not just present
+        in settings — the dev origin from `CORS_ALLOWED_ORIGINS` gets the
+        header echoed back.
+        """
+        response = self.client.get('/api/leagues/', HTTP_ORIGIN='http://localhost:5173')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response['Access-Control-Allow-Origin'], 'http://localhost:5173'
+        )
+
+    def test_unlisted_origin_gets_no_cors_header(self):
+        """Spec's 'Restricted CORS' requirement, 'Unlisted origin' scenario:
+        an origin absent from the allowlist MUST NOT receive a matching
+        `Access-Control-Allow-Origin` header.
+        """
+        response = self.client.get('/api/leagues/', HTTP_ORIGIN='http://evil.example.com')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn('Access-Control-Allow-Origin', response)
