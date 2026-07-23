@@ -1,8 +1,5 @@
 import { Route, Routes } from 'react-router-dom'
-
-function HomePlaceholder() {
-  return <div>Home page (Batch C)</div>
-}
+import { HomePage } from '../features/home/HomePage'
 
 function TablaPlaceholder() {
   return <div>Tabla page (Batch C)</div>
@@ -23,7 +20,7 @@ function CalendarioPlaceholder() {
 export function AppRoutes() {
   return (
     <Routes>
-      <Route path="/" element={<HomePlaceholder />} />
+      <Route path="/" element={<HomePage />} />
       <Route path="/tabla/:leagueId" element={<TablaPlaceholder />} />
       <Route path="/equipo/:teamId" element={<EquipoPlaceholder />} />
       <Route path="/partido/:matchId" element={<PartidoPlaceholder />} />
