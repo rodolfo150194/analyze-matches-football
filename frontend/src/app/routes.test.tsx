@@ -4,22 +4,20 @@ import { MemoryRouter } from 'react-router-dom'
 import { AppRoutes } from './routes'
 
 // The "/" route now renders the real HomePage (Batch C1), "/tabla/:leagueId"
-// the real TablaPage (Batch C2), and "/equipo/:teamId" the real EquipoPage
-// (Batch C3) instead of placeholders — their rendering/data-fetching
-// behavior is covered by features/home/HomePage.test.tsx,
-// features/tabla/TablaPage.test.tsx, and features/equipo/EquipoPage.test.tsx
+// the real TablaPage (Batch C2), "/equipo/:teamId" the real EquipoPage
+// (Batch C3), and "/partido/:matchId" the real PartidoPage (Batch C4)
+// instead of placeholders — their rendering/data-fetching behavior is
+// covered by features/home/HomePage.test.tsx, features/tabla/TablaPage.test.tsx,
+// features/equipo/EquipoPage.test.tsx, and features/partido/PartidoPage.test.tsx
 // respectively, not here.
 describe('AppRoutes', () => {
-  it.each([
-    ['/partido/3', 'Partido page (Batch C)'],
-    ['/calendario', 'Calendario page (Batch C)'],
-  ])('renders the placeholder for %s', (path, expectedText) => {
+  it('renders the placeholder for /calendario', () => {
     render(
-      <MemoryRouter initialEntries={[path]}>
+      <MemoryRouter initialEntries={['/calendario']}>
         <AppRoutes />
       </MemoryRouter>,
     )
 
-    expect(screen.getByText(expectedText)).toBeInTheDocument()
+    expect(screen.getByText('Calendario page (Batch C)')).toBeInTheDocument()
   })
 })

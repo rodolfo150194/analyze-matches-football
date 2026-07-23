@@ -5,7 +5,7 @@ import { useLeaguesQuery } from '../../api/leagues'
 import { useStandingsQuery } from '../../api/standings'
 import { getInitials } from '../../components/initials'
 import { useMatchDetailQuery, useMatchesQuery } from './api'
-import { selectFeaturedMatch, selectLiveMatches, topStandingsRows } from './selectors'
+import { scoreLabel, selectFeaturedMatch, selectLiveMatches, topStandingsRows } from './selectors'
 import type { MatchListItem } from './types'
 
 function statusLabel(match: MatchListItem): { text: string; className: string } {
@@ -28,11 +28,6 @@ function statusLabel(match: MatchListItem): { text: string; className: string } 
         className: 'text-info',
       }
   }
-}
-
-function scoreLabel(match: MatchListItem): string {
-  if (match.home_score === null || match.away_score === null) return 'vs'
-  return `${match.home_score} – ${match.away_score}`
 }
 
 function QuickStat({ label, value }: { label: string; value: string }) {

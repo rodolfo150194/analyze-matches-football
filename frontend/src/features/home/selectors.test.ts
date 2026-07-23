@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { selectFeaturedMatch, selectLiveMatches, topStandingsRows } from './selectors'
+import { scoreLabel, selectFeaturedMatch, selectLiveMatches, topStandingsRows } from './selectors'
 import type { MatchListItem, StandingRow } from './types'
 
 function makeMatch(overrides: Partial<MatchListItem>): MatchListItem {
@@ -81,6 +81,16 @@ describe('selectLiveMatches', () => {
     const matches = [1, 2].map((id) => makeMatch({ id }))
 
     expect(selectLiveMatches(matches, null, 5).map((m) => m.id)).toEqual([1, 2])
+  })
+})
+
+describe('scoreLabel', () => {
+  it('formats a played match as "home – away"', () => {
+    expect(scoreLabel(makeMatch({ home_score: 2, away_score: 1 }))).toBe('2 – 1')
+  })
+
+  it('falls back to "vs" before kickoff (null scores)', () => {
+    expect(scoreLabel(makeMatch({ home_score: null, away_score: null }))).toBe('vs')
   })
 })
 

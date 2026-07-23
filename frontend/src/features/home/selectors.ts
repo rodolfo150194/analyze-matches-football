@@ -45,3 +45,14 @@ export function selectLiveMatches(
 export function topStandingsRows(rows: StandingRow[], limit = 4): StandingRow[] {
   return rows.slice(0, limit)
 }
+
+/**
+ * Score header label, shared with Partido (Batch C4) — the 2nd real usage
+ * of this exact "N – M, or 'vs' before kickoff" formatting, so it lives
+ * here instead of being duplicated, mirroring the `getInitials` extraction
+ * precedent from Batch C3.
+ */
+export function scoreLabel(match: MatchListItem): string {
+  if (match.home_score === null || match.away_score === null) return 'vs'
+  return `${match.home_score} – ${match.away_score}`
+}
