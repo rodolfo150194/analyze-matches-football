@@ -22,6 +22,10 @@ class Competition(models.Model):
     name = models.CharField(max_length=200)
     code = models.CharField(max_length=20, db_index=True)  # PL, BL1, SA, etc.
     country = models.CharField(max_length=100)
+    country_code = models.CharField(max_length=10, null=True, blank=True)
+    country_flag = models.URLField(max_length=500, null=True, blank=True)
+    league_type = models.CharField(max_length=20, null=True, blank=True)
+    logo_url = models.URLField(max_length=500, null=True, blank=True)
     current_season = models.IntegerField(null=True, blank=True)
 
     class Meta:
@@ -42,6 +46,23 @@ class Team(models.Model):
     tla = models.CharField(max_length=10)  # Abreviatura (3 letras)
     crest_url = models.URLField(max_length=500, null=True, blank=True)
     manager = models.CharField(max_length=200, null=True, blank=True, help_text='Current team manager/coach')
+
+    # Home venue (API-Football /teams?id=, roadmap gap #6). Unlike
+    # Match.venue (plain name string per match), these are TEAM-level
+    # attributes of the team's home stadium -- capacity/surface/city enable
+    # a finer home-advantage feature than the name alone. Sourced from the
+    # `venue` object nested in a /teams response, NOT from /venues (that
+    # endpoint only supports id/name/city/country lookups, no `team` filter
+    # -- confirmed against API-Football's docs before writing this).
+    venue_api_id = models.IntegerField(null=True, blank=True, db_index=True)
+    venue_name = models.CharField(max_length=200, null=True, blank=True)
+    venue_address = models.CharField(max_length=300, null=True, blank=True)
+    venue_city = models.CharField(max_length=150, null=True, blank=True)
+    venue_capacity = models.IntegerField(null=True, blank=True)
+    venue_surface = models.CharField(max_length=50, null=True, blank=True)
+    venue_image = models.URLField(max_length=500, null=True, blank=True)
+    venue_synced_at = models.DateTimeField(null=True, blank=True)
+
     competition = models.ForeignKey(
         Competition,
         on_delete=models.CASCADE,
@@ -169,6 +190,36 @@ class Match(models.Model):
         null=True,
         blank=True,
         help_text='Mejores jugadores del partido (MVP de cada equipo)'
+    )
+    events_data = models.JSONField(
+        null=True,
+        blank=True,
+        help_text='Eventos del partido (goles, tarjetas, sustituciones) segun API-Football fixtures/events'
+    )
+    lineups_data = models.JSONField(
+        null=True,
+        blank=True,
+        help_text='Alineaciones de ambos equipos segun API-Football fixtures/lineups'
+    )
+    players_data = models.JSONField(
+        null=True,
+        blank=True,
+        help_text='Estadisticas de rendimiento por jugador segun API-Football fixtures/players'
+    )
+    injuries_data = models.JSONField(
+        null=True,
+        blank=True,
+        help_text='Jugadores ausentes por lesion/suspension segun API-Football fixtures/injuries (fixture-scoped, sin ciclo de vida)'
+    )
+    odds_data = models.JSONField(
+        null=True,
+        blank=True,
+        help_text='Cuotas pre-partido crudas segun API-Football /odds (todos los bookmakers/mercados devueltos, sin normalizar)'
+    )
+    odds_synced_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text='Timestamp cuando odds_data fue sincronizado exitosamente desde API-Football'
     )
 
     class Meta:
@@ -395,6 +446,106 @@ class TeamStats(models.Model):
     def goal_difference(self):
         """Diferencia de goles"""
         return self.goals_for - self.goals_against
+
+
+class Standing(models.Model):
+    """
+    Clasificación oficial de la liga según API-Football (/standings).
+    A diferencia de TeamStats (calculado localmente desde los Match
+    almacenados), estos valores vienen tal cual los reporta la API: posición
+    real en la tabla, forma reciente como string y contexto de la zona
+    (Champions League, descenso, etc).
+    """
+    team = models.ForeignKey(Team, on_delete=models.CASCADE, related_name='standings')
+    competition = models.ForeignKey(Competition, on_delete=models.CASCADE, related_name='standings')
+    season = models.IntegerField(db_index=True)
+
+    rank = models.IntegerField(help_text='Posición en la tabla')
+    points = models.IntegerField(default=0)
+    goals_diff = models.IntegerField(default=0)
+    group_name = models.CharField(max_length=100, null=True, blank=True, help_text='Grupo, para fases de grupos (ej: "Group A")')
+    form = models.CharField(max_length=10, null=True, blank=True, help_text='Últimos resultados, ej: WWDLW')
+    status = models.CharField(max_length=20, null=True, blank=True, help_text='same, up, down')
+    description = models.CharField(max_length=200, null=True, blank=True, help_text='Contexto de la posición, ej: "Champions League", "Relegation"')
+
+    # Totales (all)
+    played = models.IntegerField(default=0)
+    win = models.IntegerField(default=0)
+    draw = models.IntegerField(default=0)
+    lose = models.IntegerField(default=0)
+    goals_for = models.IntegerField(default=0)
+    goals_against = models.IntegerField(default=0)
+
+    # Local
+    home_played = models.IntegerField(default=0)
+    home_win = models.IntegerField(default=0)
+    home_draw = models.IntegerField(default=0)
+    home_lose = models.IntegerField(default=0)
+    home_goals_for = models.IntegerField(default=0)
+    home_goals_against = models.IntegerField(default=0)
+
+    # Visitante
+    away_played = models.IntegerField(default=0)
+    away_win = models.IntegerField(default=0)
+    away_draw = models.IntegerField(default=0)
+    away_lose = models.IntegerField(default=0)
+    away_goals_for = models.IntegerField(default=0)
+    away_goals_against = models.IntegerField(default=0)
+
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'standings'
+        verbose_name = 'Standing'
+        verbose_name_plural = 'Standings'
+        unique_together = [['team', 'competition', 'season']]
+        indexes = [
+            models.Index(fields=['competition', 'season', 'rank']),
+        ]
+
+    def __str__(self):
+        return f"#{self.rank} {self.team.name} ({self.competition.code} {self.season}) - {self.points}pts"
+
+
+class Coach(models.Model):
+    """Cuerpo técnico según API-Football (/coachs). A diferencia de Standing
+    (snapshot completo cada vez), acá se guarda además `tenure_start_date`:
+    la fecha de inicio del tramo de carrera ACTIVO (career entry con
+    end=None) en el equipo actual -- el dato concreto que habilita una
+    futura feature de "new manager bounce" (rebote de rendimiento tras
+    cambio de DT, efecto documentado en analítica deportiva). El historial
+    de carrera completo se guarda crudo en `career_data` (mismo patrón
+    staged que Match.events_data/injuries_data/odds_data: crudo ahora,
+    normalización estructurada más adelante si hace falta)."""
+    api_id = models.IntegerField(unique=True, db_index=True)
+    name = models.CharField(max_length=200)
+    nationality = models.CharField(max_length=100, null=True, blank=True)
+    birth_date = models.DateField(null=True, blank=True)
+    photo = models.URLField(max_length=500, null=True, blank=True)
+
+    team = models.ForeignKey(
+        Team, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='coaches',
+    )
+    tenure_start_date = models.DateField(
+        null=True, blank=True,
+        help_text='Fecha de inicio en el equipo actual (career entry con end=null)',
+    )
+    career_data = models.JSONField(
+        null=True, blank=True,
+        help_text='Historial de carrera crudo de /coachs (campo career[]), sin normalizar',
+    )
+
+    synced_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'coaches'
+        verbose_name = 'Coach'
+        verbose_name_plural = 'Coaches'
+
+    def __str__(self):
+        team_name = self.team.name if self.team else 'sin equipo'
+        return f"{self.name} ({team_name})"
 
 
 class HeadToHead(models.Model):
@@ -1036,6 +1187,56 @@ class MatchIncident(models.Model):
         time_str = f"{self.time}'" if not self.time_added else f"{self.time}+{self.time_added}'"
         player_str = self.player.name if self.player else 'Unknown'
         return f"{self.match} - {time_str} {self.incident_type}: {player_str}"
+
+
+class MatchInjury(models.Model):
+    """
+    Jugadores ausentes de un partido puntual por lesion/suspension, segun
+    API-Football /injuries?fixture=. A diferencia de Injury (poblado desde
+    SofaScore: trackea ciclo de vida con start_date/expected_return_date/
+    status), este endpoint es fixture-scoped -- solo dice que un jugador
+    no estuvo disponible para ESTE partido y por que, sin fecha de inicio
+    ni de retorno esperado. Forzarlo dentro de Injury generaria una fila
+    duplicada por cada partido perdido de la misma lesion; por eso vive en
+    un modelo propio, con el mismo patron que MatchIncident/MatchPlayerStats
+    (uno por match, no un estado continuo por jugador).
+    """
+    match = models.ForeignKey(Match, on_delete=models.CASCADE, related_name='injuries')
+    player = models.ForeignKey(
+        Player, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='match_injuries',
+        help_text='Null si el jugador ausente no matchea ningun Player por api_id'
+    )
+    team = models.ForeignKey(
+        Team, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='match_injuries'
+    )
+
+    player_name = models.CharField(
+        max_length=200,
+        help_text='Nombre del jugador tal como lo reporta la API (fallback cuando player es null)'
+    )
+    injury_type = models.CharField(
+        max_length=50,
+        help_text="Tal como lo reporta la API, ej. 'Missing Fixture', 'Questionable'"
+    )
+    reason = models.CharField(
+        max_length=200, null=True, blank=True,
+        help_text="Ej. 'Muscle Injury', 'Suspended', 'Illness'"
+    )
+
+    class Meta:
+        db_table = 'match_injuries'
+        verbose_name = 'Match Injury'
+        verbose_name_plural = 'Match Injuries'
+        unique_together = ('match', 'player_name', 'team')
+        indexes = [
+            models.Index(fields=['match']),
+            models.Index(fields=['player']),
+        ]
+
+    def __str__(self):
+        return f"{self.match} - {self.player_name} ({self.injury_type})"
 
 
 class Injury(models.Model):
@@ -2028,3 +2229,50 @@ class MatchOdds(models.Model):
                 probs = devig_proportional([ov, un])
                 return probs[0] if over else probs[1]
         return None
+
+
+class MatchOddsApiFootball(models.Model):
+    """
+    Cuotas pre-partido normalizadas desde API-Football /odds (Match Winner
+    + Goals Over/Under 2.5, bookmakers Bet365 y Pinnacle -- mismo naming
+    b365_/pinnacle_ que MatchOdds para poder reusar odds_utils sin
+    adaptarlo). Construido por normalize_match_odds.py a partir del JSON
+    crudo en Match.odds_data (ver APIFootball.parse_fixture_odds).
+
+    Separado de MatchOdds (fuente: Football-Data.co.uk CSVs) en vez de
+    reusar sus columnas: mezclar dos fuentes en la misma fila conflaria
+    snapshots de cuotas tomados en momentos distintos con semantica
+    "pre-match" ambigua (ver decision en
+    architecture/roadmap-api-football-endpoints, mismo criterio que separo
+    MatchInjury de Injury). Util sobre todo para partidos SCHEDULED que
+    Football-Data.co.uk todavia no cubre (las CSVs se publican con
+    retraso), y como cross-check independiente para FINISHED.
+    """
+    match = models.OneToOneField(
+        Match,
+        on_delete=models.CASCADE,
+        related_name='odds_apifootball'
+    )
+    fetched_at = models.DateTimeField(
+        help_text="Timestamp del campo 'update' reportado por API-Football para este snapshot de cuotas"
+    )
+
+    b365_home = models.FloatField(null=True, blank=True, help_text='Bet365 Home Win odds')
+    b365_draw = models.FloatField(null=True, blank=True)
+    b365_away = models.FloatField(null=True, blank=True)
+    b365_over25 = models.FloatField(null=True, blank=True, help_text='Bet365 Over 2.5 odds')
+    b365_under25 = models.FloatField(null=True, blank=True)
+
+    pinnacle_home = models.FloatField(null=True, blank=True, help_text='Pinnacle Home Win odds')
+    pinnacle_draw = models.FloatField(null=True, blank=True)
+    pinnacle_away = models.FloatField(null=True, blank=True)
+    pinnacle_over25 = models.FloatField(null=True, blank=True, help_text='Pinnacle Over 2.5 odds')
+    pinnacle_under25 = models.FloatField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'match_odds_apifootball'
+        verbose_name = 'Match Odds (API-Football)'
+        verbose_name_plural = 'Match Odds (API-Football)'
+
+    def __str__(self):
+        return f"API-Football Odds: {self.match}"
