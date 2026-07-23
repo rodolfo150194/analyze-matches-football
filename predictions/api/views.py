@@ -27,11 +27,17 @@ class LeagueViewSet(ReadOnlyModelViewSet):
 
         season_param = request.query_params.get('season')
         if season_param is None:
-            raise ValidationError({'season': 'This query parameter is required.'})
-        try:
-            season = int(season_param)
-        except (TypeError, ValueError):
-            raise ValidationError({'season': 'Must be an integer.'})
+            if competition.current_season is None:
+                raise ValidationError({
+                    'season': 'This query parameter is required '
+                              '(competition has no current_season configured).',
+                })
+            season = competition.current_season
+        else:
+            try:
+                season = int(season_param)
+            except (TypeError, ValueError):
+                raise ValidationError({'season': 'Must be an integer.'})
 
         rows = calculate_standings(competition, season)
         serializer = StandingRowSerializer(rows, many=True)

@@ -101,8 +101,27 @@ class StandingsTests(APITestCase):
             self.assertEqual(row['points'], exp['points'])
             self.assertEqual(row['team_stats'], exp['team_stats'])
 
-    def test_standings_missing_season_400(self):
+    def test_standings_defaults_to_current_season_when_omitted(self):
+        expected = calculate_standings(self.competition, self.competition.current_season)
+
         response = self.client.get(f'/api/leagues/{self.competition.id}/standings/')
+
+        self.assertEqual(response.status_code, 200)
+        rows = response.json()
+        self.assertEqual(len(rows), len(expected))
+        for row, exp in zip(rows, expected):
+            self.assertEqual(row['team_id'], exp['team_id'])
+            self.assertEqual(row['points'], exp['points'])
+
+    def test_standings_missing_season_and_no_current_season_400(self):
+        competition_no_season = Competition.objects.create(
+            code='NS', name='No Season League', country='Testland',
+        )
+
+        response = self.client.get(
+            f'/api/leagues/{competition_no_season.id}/standings/'
+        )
+
         self.assertEqual(response.status_code, 400)
 
     def test_standings_unknown_league_404(self):
