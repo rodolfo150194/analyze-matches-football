@@ -188,6 +188,54 @@ describe('HomePage', () => {
 
     expect(screen.getByRole('heading', { name: 'Premier League' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /ver todo/i })).toHaveAttribute('href', '/tabla/1')
+
+    // xg_total: 3.7, xg_difference: 0.9 -> home=(3.7+0.9)/2=2.3, away=(3.7-0.9)/2=1.4
+    expect(await screen.findByText('2.3 – 1.4')).toBeInTheDocument()
+  })
+
+  it('shows a loading message for standings while the query is in flight', async () => {
+    mockedApiClient.mockImplementation((path: string, params?: Record<string, unknown>) => {
+      if (path === '/leagues/') return Promise.resolve(leaguesResponse)
+      if (path.includes('/standings/')) return new Promise(() => {})
+      if (path === '/matches/' && params?.status === 'IN_PLAY') return Promise.resolve(inPlayResponse)
+      if (path === '/matches/' && params?.status === 'FINISHED') return Promise.resolve(finishedResponse)
+      if (path.startsWith('/matches/')) return Promise.resolve(matchDetailResponse)
+      return Promise.reject(new Error(`unexpected apiClient call: ${path}`))
+    })
+
+    renderHomePage()
+
+    expect(await screen.findByText(/cargando tabla/i)).toBeInTheDocument()
+  })
+
+  it('shows an error message when the standings request fails', async () => {
+    mockedApiClient.mockImplementation((path: string, params?: Record<string, unknown>) => {
+      if (path === '/leagues/') return Promise.resolve(leaguesResponse)
+      if (path.includes('/standings/')) return Promise.reject(new Error('standings error'))
+      if (path === '/matches/' && params?.status === 'IN_PLAY') return Promise.resolve(inPlayResponse)
+      if (path === '/matches/' && params?.status === 'FINISHED') return Promise.resolve(finishedResponse)
+      if (path.startsWith('/matches/')) return Promise.resolve(matchDetailResponse)
+      return Promise.reject(new Error(`unexpected apiClient call: ${path}`))
+    })
+
+    renderHomePage()
+
+    expect(await screen.findByText(/no se pudo cargar la tabla/i)).toBeInTheDocument()
+  })
+
+  it('shows an explicit message instead of a blank panel when standings has no rows yet', async () => {
+    mockedApiClient.mockImplementation((path: string, params?: Record<string, unknown>) => {
+      if (path === '/leagues/') return Promise.resolve(leaguesResponse)
+      if (path.includes('/standings/')) return Promise.resolve([])
+      if (path === '/matches/' && params?.status === 'IN_PLAY') return Promise.resolve(inPlayResponse)
+      if (path === '/matches/' && params?.status === 'FINISHED') return Promise.resolve(finishedResponse)
+      if (path.startsWith('/matches/')) return Promise.resolve(matchDetailResponse)
+      return Promise.reject(new Error(`unexpected apiClient call: ${path}`))
+    })
+
+    renderHomePage()
+
+    expect(await screen.findByText(/todavía no hay tabla de posiciones/i)).toBeInTheDocument()
   })
 
   it('navigates to the match detail when the featured match hero is clicked', async () => {

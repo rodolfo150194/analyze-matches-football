@@ -235,7 +235,10 @@ export function HomePage() {
           {standingsQuery.isError && (
             <p className="text-sm text-loss">No se pudo cargar la tabla.</p>
           )}
-          {standingsQuery.data && (
+          {standingsQuery.data && standingsQuery.data.length === 0 && (
+            <p className="text-sm text-text-secondary">Todavía no hay tabla de posiciones.</p>
+          )}
+          {standingsQuery.data && standingsQuery.data.length > 0 && (
             <div className="overflow-hidden rounded-card border border-border-subtle">
               {topStandingsRows(standingsQuery.data).map((row) => (
                 <button
