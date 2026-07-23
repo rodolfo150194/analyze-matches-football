@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { apiClient } from '../../api/client'
 import type { Paginated } from '../../api/types'
-import type { MatchDetail, MatchListItem, MatchStatus, StandingRow } from './types'
+import type { MatchDetail, MatchListItem, MatchStatus } from './types'
 
 /**
  * `status` filter is required for Home's use case: `/matches/` only orders
@@ -22,13 +22,5 @@ export function useMatchDetailQuery(matchId: number | null) {
     queryKey: ['match', matchId],
     queryFn: () => apiClient<MatchDetail>(`/matches/${matchId}/`),
     enabled: matchId !== null,
-  })
-}
-
-export function useStandingsQuery(leagueId: number | null, season: number | null) {
-  return useQuery({
-    queryKey: ['standings', leagueId, season],
-    queryFn: () => apiClient<StandingRow[]>(`/leagues/${leagueId}/standings/`, { season: season as number }),
-    enabled: leagueId !== null && season !== null,
   })
 }

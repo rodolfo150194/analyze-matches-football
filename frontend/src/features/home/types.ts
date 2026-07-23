@@ -28,24 +28,7 @@ export interface MatchDetail extends MatchListItem {
   xg_difference: number | null
 }
 
-export interface StandingTeam {
-  name: string
-  short_name: string
-  tla: string
-  crest_url: string | null
-}
-
-export interface StandingRow {
-  position: number
-  team_id: number
-  team: StandingTeam
-  played: number
-  won: number
-  drawn: number
-  lost: number
-  goals_for: number
-  goals_against: number
-  goal_difference: number
-  points: number
-  team_stats: unknown | null
-}
+// StandingRow/StandingTeam moved to `src/api/types.ts` (re-exported here for
+// backward compatibility) since Tabla (Batch C2) needs the same shape —
+// mirrors the same move already done for `Competition`/`useLeaguesQuery`.
+export type { StandingRow, StandingTeam } from '../../api/types'
