@@ -161,9 +161,11 @@ describe('TablaPage', () => {
     renderTablaPage()
 
     const firstRow = await screen.findByRole('button', { name: /ver equipo liverpool/i })
+    const fourthRow = screen.getByRole('button', { name: /ver equipo chelsea/i })
     const fifthRow = screen.getByRole('button', { name: /ver equipo newcastle united/i })
 
     expect(firstRow.className).toMatch(/border-l-accent/)
+    expect(fourthRow.className).toMatch(/border-l-accent/)
     expect(fifthRow.className).not.toMatch(/border-l-accent/)
   })
 
