@@ -8,7 +8,7 @@ so the computed queries stay thin and independently testable.
 
 from django.db.models import Q
 
-from predictions.models import Match, Standing, TeamStats
+from predictions.models import Match, TeamStats
 
 
 def team_xg_trend(team, limit=6):
@@ -35,14 +35,15 @@ def team_xg_trend(team, limit=6):
 
 
 def upcoming_fixtures(team, limit=2):
-    """Next `limit` SCHEDULED/IN_PLAY matches for `team`, soonest first.
+    """Next `limit` SCHEDULED matches for `team`, soonest first.
 
     Returns `[]` (never an error) when the team has no upcoming matches.
+    A currently live (IN_PLAY) match is not "upcoming" and is excluded.
     """
     return list(
         Match.objects.filter(
             Q(home_team=team) | Q(away_team=team),
-            status__in=['SCHEDULED', 'IN_PLAY'],
+            status='SCHEDULED',
         ).select_related(
             'competition', 'home_team', 'away_team',
         ).order_by('utc_date', 'id')[:limit]
@@ -52,20 +53,10 @@ def upcoming_fixtures(team, limit=2):
 def team_form(team, limit=5):
     """Recent form string, e.g. "WWDLW" (oldest -> most recent).
 
-    Prefers the official `Standing.form` for the team's current
-    competition+season when available and non-empty; otherwise derives it
-    from the team's last `limit` FINISHED matches.
+    Derived from the team's last `limit` FINISHED matches, from `team`'s
+    own perspective (not `Standing.form`, which nothing in this codebase
+    currently populates).
     """
-    competition = team.competition
-    season = competition.current_season if competition else None
-
-    if competition is not None and season is not None:
-        standing = Standing.objects.filter(
-            team=team, competition=competition, season=season,
-        ).order_by('-id').first()
-        if standing and standing.form:
-            return standing.form
-
     matches = list(
         Match.objects.filter(
             Q(home_team=team) | Q(away_team=team),
