@@ -59,7 +59,7 @@ export function AppHeader() {
         <button
           type="button"
           onClick={() => navigate('/calendario')}
-          className="whitespace-nowrap rounded-pill border border-border-strong bg-transparent px-4.5 py-2.5 text-xs font-bold uppercase tracking-[0.03em] text-text-primary"
+          className="whitespace-nowrap rounded-pill border border-border-strong bg-transparent px-[18px] py-2.5 text-xs font-bold uppercase tracking-[0.03em] text-text-primary"
         >
           Calendario
         </button>
@@ -67,7 +67,7 @@ export function AppHeader() {
           type="button"
           onClick={() => effectiveLeagueId !== null && navigate(`/tabla/${effectiveLeagueId}`)}
           disabled={effectiveLeagueId === null}
-          className="whitespace-nowrap rounded-pill bg-accent px-4.5 py-2.5 text-xs font-bold uppercase tracking-[0.03em] text-bg disabled:opacity-50"
+          className="whitespace-nowrap rounded-pill bg-accent px-[18px] py-2.5 text-xs font-bold uppercase tracking-[0.03em] text-bg disabled:opacity-50"
         >
           Ver tabla
         </button>
