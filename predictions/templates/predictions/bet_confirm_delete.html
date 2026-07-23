@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Delete Bet - Football Betting</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700;800&family=Outfit:wght@300;400;500;600&display=swap" rel="stylesheet">
+    <style>
+        :root { --night-sky: #0A1628; --electric-green: #00FF87; --gray-text: #94A3B8; --white: #FFFFFF; --card-bg: rgba(18, 24, 38, 0.85); --danger-red: #EF4444; }
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Outfit', sans-serif; background: var(--night-sky); color: var(--white); min-height: 100vh; padding: 80px 0; }
+        .delete-card { max-width: 500px; margin: 0 auto; background: var(--card-bg); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 16px; padding: 40px; text-align: center; }
+        h1 { font-family: 'Sora', sans-serif; font-size: 28px; font-weight: 800; margin-bottom: 20px; color: var(--danger-red); }
+        p { color: var(--gray-text); margin-bottom: 30px; line-height: 1.6; }
+        .btn-danger { background: var(--danger-red); border: none; color: var(--white); font-weight: 600; padding: 14px 32px; border-radius: 8px; width: 100%; margin-bottom: 12px; }
+        .btn-secondary { background: rgba(255, 255, 255, 0.1); border: 1px solid rgba(255, 255, 255, 0.2); color: var(--gray-text); padding: 14px 32px; border-radius: 8px; width: 100%; text-decoration: none; display: block; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="delete-card">
+            <h1>⚠️ Delete Bet?</h1>
+            <p>Are you sure you want to delete this bet?</p>
+            <p><strong>{{ bet.match.home_team.name }} vs {{ bet.match.away_team.name }}</strong><br>
+            {{ bet.get_bet_type_display }} @ {{ bet.odds }}<br>
+            Stake: €{{ bet.stake|floatformat:2 }}</p>
+            <p style="color: var(--danger-red); font-size: 14px;">This action cannot be undone.</p>
+
+            <form method="post">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-danger">Yes, Delete Bet</button>
+            </form>
+            <a href="{% url 'predictions:bet_detail' bet.pk %}" class="btn-secondary">Cancel</a>
+        </div>
+    </div>
+</body>
+</html>

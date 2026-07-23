@@ -19,16 +19,28 @@ from typing import Optional
 
 
 # ============================================================================
-# FUNCIONES DE VALUE BET ANALYSIS (desde betting-analyst skill)
+# FUNCIONES DE VALUE BET ANALYSIS
+# Uses odds_utils for proper de-vig (fair probability) instead of raw 1/odds.
 # ============================================================================
+
+from predictions.ml.odds_utils import (
+    devig_proportional,
+    edge as _calc_edge,
+    overround as _overround,
+    fair_odds as _fair_odds,
+)
+# devig_proportional also used directly in handle() for O/U de-vig
+
+
 
 @dataclass
 class ValueBet:
     outcome: str
     model_prob: float
     odds: float
-    implied_prob: float
-    edge: float
+    fair_market_prob: float   # de-vigged — margin removed
+    implied_prob: float       # raw 1/odds (kept for display purposes)
+    edge: float               # model_prob - fair_market_prob (correct)
     grade: str
     kelly_fraction: float
     stake: float
@@ -37,19 +49,9 @@ class ValueBet:
     is_value: bool
 
 
-def calculate_implied_probability(odds: float) -> float:
-    """Convert decimal odds to implied probability."""
-    return 1 / odds
-
-
 def calculate_margin(home_odds: float, draw_odds: float, away_odds: float) -> float:
-    """Calculate bookmaker margin (overround)."""
-    return (1/home_odds + 1/draw_odds + 1/away_odds - 1) * 100
-
-
-def calculate_edge(model_prob: float, implied_prob: float) -> float:
-    """Calculate edge (model vs market)."""
-    return model_prob - implied_prob
+    """Calculate bookmaker margin (overround) as a percentage."""
+    return _overround([home_odds, draw_odds, away_odds])
 
 
 def grade_bet(edge: float) -> str:
@@ -71,11 +73,11 @@ def grade_bet(edge: float) -> str:
 def kelly_stake(probability: float, odds: float, bankroll: float,
                 fraction: float = 0.25, max_stake_pct: float = 0.05) -> tuple:
     """Calculate Kelly criterion stake."""
-    edge = probability * odds - 1
-    if edge <= 0:
+    net_edge = probability * odds - 1
+    if net_edge <= 0:
         return 0, 0
 
-    kelly_fraction = edge / (odds - 1)
+    kelly_fraction = net_edge / (odds - 1)
     stake = bankroll * kelly_fraction * fraction
 
     # Cap at max stake
@@ -97,10 +99,18 @@ def calculate_ev(probability: float, odds: float, stake: float) -> tuple:
 
 def analyze_bet(model_prob: float, odds: float, bankroll: float,
                 outcome: str = "unknown", kelly_fraction: float = 0.25,
-                min_edge: float = 0.03) -> ValueBet:
-    """Complete value bet analysis."""
-    implied_prob = calculate_implied_probability(odds)
-    edge = calculate_edge(model_prob, implied_prob)
+                min_edge: float = 0.03,
+                fair_market_prob: float = None) -> ValueBet:
+    """
+    Complete value bet analysis.
+
+    Edge is calculated against the fair (de-vigged) market probability.
+    If fair_market_prob is not provided, falls back to raw 1/odds (less accurate).
+    """
+    raw_implied = 1.0 / odds if odds > 0 else 0.0
+    # Use proper de-vigged prob when available; raw as fallback for single-market calls
+    fair_p = fair_market_prob if fair_market_prob is not None else raw_implied
+    edge = _calc_edge(model_prob, fair_p)
     grade = grade_bet(edge)
     stake, kelly = kelly_stake(model_prob, odds, bankroll, kelly_fraction)
     ev, roi = calculate_ev(model_prob, odds, stake) if stake > 0 else (0, 0)
@@ -110,7 +120,8 @@ def analyze_bet(model_prob: float, odds: float, bankroll: float,
         outcome=outcome,
         model_prob=model_prob,
         odds=odds,
-        implied_prob=implied_prob,
+        fair_market_prob=fair_p,
+        implied_prob=raw_implied,
         edge=edge,
         grade=grade,
         kelly_fraction=kelly,
@@ -125,16 +136,28 @@ def analyze_match(home_prob: float, draw_prob: float, away_prob: float,
                   home_odds: float, draw_odds: float, away_odds: float,
                   bankroll: float = 1000, kelly_fraction: float = 0.25,
                   min_edge: float = 0.03) -> dict:
-    """Analyze all outcomes for a match."""
+    """
+    Analyze all 1X2 outcomes for a match.
+
+    De-vigs the three odds together before calculating edge per outcome.
+    This ensures the bookmaker margin is removed proportionally, not just
+    halved by ignoring it.
+    """
     margin = calculate_margin(home_odds, draw_odds, away_odds)
+
+    # De-vig: get fair probabilities from the three outcomes together
+    fair_probs = devig_proportional([home_odds, draw_odds, away_odds])
+    fair_home = fair_probs[0] if fair_probs else None
+    fair_draw = fair_probs[1] if fair_probs else None
+    fair_away = fair_probs[2] if fair_probs else None
 
     analyses = {
         "home": analyze_bet(home_prob, home_odds, bankroll, "Home Win",
-                           kelly_fraction, min_edge),
+                            kelly_fraction, min_edge, fair_home),
         "draw": analyze_bet(draw_prob, draw_odds, bankroll, "Draw",
-                           kelly_fraction, min_edge),
+                            kelly_fraction, min_edge, fair_draw),
         "away": analyze_bet(away_prob, away_odds, bankroll, "Away Win",
-                           kelly_fraction, min_edge),
+                            kelly_fraction, min_edge, fair_away),
     }
 
     value_bets = [k for k, v in analyses.items() if v.is_value]
@@ -189,18 +212,19 @@ class Command(BaseCommand):
 
     def format_table_header(self):
         """Formato de header para la tabla de análisis"""
-        header = f"\n{'':2}{'PARTIDO':<40}{'MERCADO':<12}{'CUOTA':>7}{'MODEL':>7}{'IMPL':>7}{'EDGE':>7}{'GRADE':>7}{'STAKE':>10}{'EV':>10}{'ROI':>7}"
-        separator = "=" * 120
+        header = f"\n{'':2}{'PARTIDO':<40}{'MERCADO':<15}{'CUOTA':>7}{'MODEL':>7}{'IMPL':>7}{'EDGE':>7}{'GRADE':>7}{'STAKE':>10}{'EV':>10}{'ROI':>7}"
+        separator = "=" * 125
         return f"{separator}\n{header}\n{separator}"
 
-    def format_match_row(self, home_team, away_team, market, analysis, currency="€"):
-        """Formato de fila para cada mercado analizado"""
-        status = "✓" if analysis.is_value else "✗"
+    def format_match_row(self, home_team, away_team, market, analysis, currency="euro"):
+        """Formato de fila para cada mercado analizado - WINDOWS COMPATIBLE"""
+        status = "[OK]" if analysis.is_value else "[--]"
         match_name = f"{home_team} vs {away_team}"
 
-        return (f"{status:2}{match_name:<40}{market:<12}"
+        # Show fair_market_prob (de-vigged) in the IMPL column, not raw 1/odds
+        return (f"{status:5}{match_name:<40}{market:<15}"
                 f"{analysis.odds:>7.2f}{analysis.model_prob*100:>6.1f}%"
-                f"{analysis.implied_prob*100:>6.1f}%{analysis.edge*100:>6.1f}%"
+                f"{analysis.fair_market_prob*100:>6.1f}%{analysis.edge*100:>6.1f}%"
                 f"{analysis.grade:>7}{currency}{analysis.stake:>9.2f}"
                 f"{currency}{analysis.ev:>9.2f}{analysis.roi:>6.1f}%")
 
@@ -253,11 +277,20 @@ class Command(BaseCommand):
                 params = {
                     'apiKey': api_key,
                     'regions': 'eu,us',
-                    'markets': 'h2h,totals,spreads',
+                    'markets': 'h2h,totals',  # Only valid markets for soccer (btts may not be available)
                     'oddsFormat': 'decimal'
                 }
 
                 response = requests.get(url, params=params, timeout=30)
+
+                # Handle API errors gracefully
+                if response.status_code == 422:
+                    self.stdout.write(self.style.WARNING(
+                        f"{comp_code} [WARNING]: Invalid market parameters for this competition. "
+                        f"Skipping... (API only supports h2h and totals markets for soccer)"
+                    ))
+                    continue
+
                 response.raise_for_status()
                 events = response.json()
 
@@ -274,40 +307,12 @@ class Command(BaseCommand):
                     home_team_name = event.get('home_team')
                     away_team_name = event.get('away_team')
 
-                    # Extraer cuotas h2h (1X2)
+                    # Extraer todos los mercados disponibles
                     bookmakers = event.get('bookmakers', [])
                     if not bookmakers:
                         continue
 
                     markets = bookmakers[0].get('markets', [])
-                    h2h_market = next((m for m in markets if m['key'] == 'h2h'), None)
-
-                    if not h2h_market:
-                        continue
-
-                    outcomes = h2h_market.get('outcomes', [])
-                    if len(outcomes) < 3:
-                        continue
-
-                    # Mapear cuotas
-                    odds_map = {o['name']: o['price'] for o in outcomes}
-                    home_odds = odds_map.get(home_team_name)
-                    away_odds = odds_map.get(away_team_name)
-
-                    # Encontrar cuota de empate (puede tener nombre variable)
-                    draw_odds = None
-                    for name, odds in odds_map.items():
-                        if name.lower() in ['draw', 'tie', 'empate']:
-                            draw_odds = odds
-                            break
-
-                    # Si no se encuentra draw por nombre, usar la tercera cuota
-                    if draw_odds is None:
-                        draw_odds = [v for k, v in odds_map.items()
-                                    if k not in [home_team_name, away_team_name]][0]
-
-                    if not all([home_odds, draw_odds, away_odds]):
-                        continue
 
                     # Buscar predicción del modelo en la base de datos
                     try:
@@ -321,53 +326,195 @@ class Command(BaseCommand):
                         ).select_related('home_team', 'away_team').first()
 
                         if not match:
-                            self.stdout.write(f"  {home_team_name} vs {away_team_name} - Sin predicción en BD")
                             continue
 
                         # Buscar predicción
                         prediction = Prediction.objects.filter(match=match).first()
 
                         if not prediction:
-                            self.stdout.write(f"  {match.home_team.name} vs {match.away_team.name} - Sin predicción del modelo")
                             continue
 
-                        # Analizar value bets
-                        analysis = analyze_match(
-                            prediction.prob_home,
-                            prediction.prob_draw,
-                            prediction.prob_away,
-                            home_odds,
-                            draw_odds,
-                            away_odds,
-                            bankroll,
-                            kelly_fraction,
-                            min_edge
-                        )
+                        # 1. ANALIZAR MERCADO H2H (1X2)
+                        h2h_market = next((m for m in markets if m['key'] == 'h2h'), None)
+                        if h2h_market:
+                            outcomes = h2h_market.get('outcomes', [])
+                            if len(outcomes) >= 3:
+                                odds_map = {o['name']: o['price'] for o in outcomes}
+                                home_odds = odds_map.get(home_team_name)
+                                away_odds = odds_map.get(away_team_name)
 
-                        # Mostrar análisis para cada mercado
-                        for market_name, market_key in [('Home Win', 'home'),
-                                                         ('Draw', 'draw'),
-                                                         ('Away Win', 'away')]:
-                            bet = analysis['analyses'][market_key]
-                            row = self.format_match_row(
-                                match.home_team.short_name,
-                                match.away_team.short_name,
-                                market_name,
-                                bet
-                            )
+                                # Encontrar cuota de empate
+                                draw_odds = None
+                                for name, odds in odds_map.items():
+                                    if name.lower() in ['draw', 'tie', 'empate']:
+                                        draw_odds = odds
+                                        break
+                                if draw_odds is None and len(odds_map) == 3:
+                                    draw_odds = [v for k, v in odds_map.items()
+                                                if k not in [home_team_name, away_team_name]][0]
 
-                            # Colorear según si es value bet
-                            if bet.is_value:
-                                self.stdout.write(self.style.SUCCESS(row))
-                                total_value_bets += 1
-                                total_ev += bet.ev
-                            else:
-                                self.stdout.write(row)
+                                if all([home_odds, draw_odds, away_odds]):
+                                    # analyze_match handles de-vig internally
+                                    analysis = analyze_match(
+                                        prediction.prob_home,
+                                        prediction.prob_draw,
+                                        prediction.prob_away,
+                                        home_odds,
+                                        draw_odds,
+                                        away_odds,
+                                        bankroll,
+                                        kelly_fraction,
+                                        min_edge
+                                    )
+
+                                    for market_name, market_key in [('Home Win', 'home'),
+                                                                     ('Draw', 'draw'),
+                                                                     ('Away Win', 'away')]:
+                                        bet = analysis['analyses'][market_key]
+                                        row = self.format_match_row(
+                                            match.home_team.short_name,
+                                            match.away_team.short_name,
+                                            market_name,
+                                            bet
+                                        )
+
+                                        if bet.is_value:
+                                            self.stdout.write(self.style.SUCCESS(row))
+                                            total_value_bets += 1
+                                            total_ev += bet.ev
+                                        else:
+                                            self.stdout.write(row)
+
+                        # 2. ANALIZAR MERCADO TOTALS (Over/Under 2.5)
+                        totals_market = next((m for m in markets if m['key'] == 'totals'), None)
+                        if totals_market and prediction.prob_over_25:
+                            outcomes = totals_market.get('outcomes', [])
+                            # Collect both sides for proper de-vig
+                            over_odds = None
+                            under_odds = None
+                            for outcome in outcomes:
+                                if outcome.get('point') == 2.5:
+                                    if outcome['name'] == 'Over':
+                                        over_odds = outcome['price']
+                                    elif outcome['name'] == 'Under':
+                                        under_odds = outcome['price']
+
+                            if over_odds and under_odds:
+                                # De-vig both sides together
+                                fair_ou = devig_proportional([over_odds, under_odds])
+                                fair_over = fair_ou[0] if fair_ou else None
+                                fair_under = fair_ou[1] if fair_ou else None
+
+                                bet_over = analyze_bet(
+                                    prediction.prob_over_25,
+                                    over_odds,
+                                    bankroll,
+                                    'Over 2.5',
+                                    kelly_fraction,
+                                    min_edge,
+                                    fair_over
+                                )
+                                row = self.format_match_row(
+                                    match.home_team.short_name,
+                                    match.away_team.short_name,
+                                    'Over 2.5',
+                                    bet_over
+                                )
+                                if bet_over.is_value:
+                                    self.stdout.write(self.style.SUCCESS(row))
+                                    total_value_bets += 1
+                                    total_ev += bet_over.ev
+                                else:
+                                    self.stdout.write(row)
+
+                                bet_under = analyze_bet(
+                                    1 - prediction.prob_over_25,
+                                    under_odds,
+                                    bankroll,
+                                    'Under 2.5',
+                                    kelly_fraction,
+                                    min_edge,
+                                    fair_under
+                                )
+                                row = self.format_match_row(
+                                    match.home_team.short_name,
+                                    match.away_team.short_name,
+                                    'Under 2.5',
+                                    bet_under
+                                )
+                                if bet_under.is_value:
+                                    self.stdout.write(self.style.SUCCESS(row))
+                                    total_value_bets += 1
+                                    total_ev += bet_under.ev
+                                else:
+                                    self.stdout.write(row)
+
+                        # 3. ANALIZAR MERCADO BTTS (Both Teams To Score)
+                        btts_market = next((m for m in markets if m['key'] == 'btts'), None)
+                        if btts_market and prediction.prob_btts:
+                            outcomes = btts_market.get('outcomes', [])
+                            for outcome in outcomes:
+                                if outcome['name'].lower() in ['yes', 'both teams to score']:
+                                    btts_yes_odds = outcome['price']
+                                    bet = analyze_bet(
+                                        prediction.prob_btts,
+                                        btts_yes_odds,
+                                        bankroll,
+                                        'BTTS Yes',
+                                        kelly_fraction,
+                                        min_edge
+                                    )
+                                    row = self.format_match_row(
+                                        match.home_team.short_name,
+                                        match.away_team.short_name,
+                                        'BTTS Yes',
+                                        bet
+                                    )
+                                    if bet.is_value:
+                                        self.stdout.write(self.style.SUCCESS(row))
+                                        total_value_bets += 1
+                                        total_ev += bet.ev
+                                    else:
+                                        self.stdout.write(row)
+
+                                elif outcome['name'].lower() in ['no', 'neither team to score']:
+                                    btts_no_odds = outcome['price']
+                                    bet = analyze_bet(
+                                        1 - prediction.prob_btts,
+                                        btts_no_odds,
+                                        bankroll,
+                                        'BTTS No',
+                                        kelly_fraction,
+                                        min_edge
+                                    )
+                                    row = self.format_match_row(
+                                        match.home_team.short_name,
+                                        match.away_team.short_name,
+                                        'BTTS No',
+                                        bet
+                                    )
+                                    if bet.is_value:
+                                        self.stdout.write(self.style.SUCCESS(row))
+                                        total_value_bets += 1
+                                        total_ev += bet.ev
+                                    else:
+                                        self.stdout.write(row)
+
+                        # 4. ANALIZAR MERCADO CORNERS (si disponibles en predicción)
+                        # Nota: The Odds API no suele tener corners, pero si los tuviera:
+                        if prediction.prob_over_105_corners:
+                            # Buscar mercado de corners en la API si existe
+                            corners_market = next((m for m in markets if 'corner' in m['key'].lower()), None)
+                            if corners_market:
+                                # Procesar si existe
+                                pass
 
                         total_matches += 1
 
                     except Exception as e:
                         self.stdout.write(f"  Error analizando {home_team_name} vs {away_team_name}: {e}")
+                        import traceback
+                        traceback.print_exc()
                         continue
 
                 # Mostrar uso de API

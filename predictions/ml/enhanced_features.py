@@ -573,6 +573,12 @@ class EnhancedFeatureEngineer(FeatureEngineer):
         features['h2h_over25_rate'] = h2h_advanced['h2h_over25_rate']
         features['h2h_high_scoring_rate'] = h2h_advanced['h2h_high_scoring']
 
+        # ELO RATINGS (CRITICAL - 25% feature importance)
+        elo_features = self.get_elo_features(
+            home_id, away_id, match.competition_id, match.season, match_date
+        )
+        features.update(elo_features)
+
         # FEATURES DERIVADOS ADICIONALES
         # Comparar rendimiento en casa del local vs fuera del visitante
         features['venue_ppg_diff'] = home_season_split['home_ppg'] - away_season_split['away_ppg']

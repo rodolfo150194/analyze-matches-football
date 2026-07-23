@@ -1,0 +1,1108 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Matchday Analysis - Football Betting</title>
+
+    <!-- Bootstrap 5 -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+
+    <!-- Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700;800&family=Outfit:wght@300;400;500;600&display=swap" rel="stylesheet">
+
+    <style>
+        :root {
+            --night-sky: #0A1628;
+            --pitch-black: #121826;
+            --electric-green: #00FF87;
+            --floodlight-glow: rgba(0, 255, 135, 0.15);
+            --gray-text: #94A3B8;
+            --white: #FFFFFF;
+            --card-bg: rgba(18, 24, 38, 0.85);
+            --accent-blue: #3B82F6;
+            --warning-amber: #F59E0B;
+            --danger-red: #EF4444;
+            --success-green: #10B981;
+            --grid-size: 40px;
+            --grid-color: rgba(255, 255, 255, 0.02);
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif;
+            background: var(--night-sky);
+            color: var(--white);
+            min-height: 100vh;
+            position: relative;
+        }
+
+        body::before {
+            content: '';
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background-image:
+                repeating-linear-gradient(0deg, var(--grid-color) 0px, transparent 1px, transparent var(--grid-size)),
+                repeating-linear-gradient(90deg, var(--grid-color) 0px, transparent 1px, transparent var(--grid-size));
+            pointer-events: none;
+            z-index: 0;
+        }
+
+        body::after {
+            content: '';
+            position: fixed;
+            width: 800px;
+            height: 800px;
+            background: radial-gradient(circle, var(--floodlight-glow) 0%, transparent 70%);
+            top: -400px;
+            right: -400px;
+            pointer-events: none;
+            animation: floodlightPulse 8s ease-in-out infinite;
+            z-index: 0;
+        }
+
+        @keyframes floodlightPulse {
+            0%, 100% { opacity: 0.3; transform: scale(1); }
+            50% { opacity: 0.6; transform: scale(1.1); }
+        }
+
+        .main-container {
+            position: relative;
+            z-index: 1;
+            padding: 0;
+        }
+
+        .app-header {
+            background: rgba(18, 24, 38, 0.95);
+            backdrop-filter: blur(20px);
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+            padding: 24px 0;
+            position: sticky;
+            top: 0;
+            z-index: 100;
+        }
+
+        .header-content {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .logo {
+            font-family: 'Sora', sans-serif;
+            font-size: 28px;
+            font-weight: 800;
+            background: linear-gradient(135deg, var(--electric-green), var(--accent-blue));
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }
+
+        .nav-links {
+            display: flex;
+            gap: 24px;
+        }
+
+        .nav-links a {
+            color: var(--gray-text);
+            text-decoration: none;
+            font-weight: 500;
+            transition: color 0.3s;
+            padding: 8px 16px;
+            border-radius: 8px;
+        }
+
+        .nav-links a:hover,
+        .nav-links a.active {
+            color: var(--electric-green);
+            background: rgba(0, 255, 135, 0.1);
+        }
+
+        h1, h2, h3 {
+            font-family: 'Sora', sans-serif;
+        }
+
+        .page-title {
+            font-size: 48px;
+            font-weight: 800;
+            margin-bottom: 12px;
+            background: linear-gradient(135deg, var(--white), var(--electric-green));
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }
+
+        .page-subtitle {
+            color: var(--gray-text);
+            font-size: 18px;
+            margin-bottom: 40px;
+        }
+
+        .stats-card {
+            background: var(--card-bg);
+            backdrop-filter: blur(20px);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 16px;
+            padding: 24px;
+            margin-bottom: 24px;
+            transition: transform 0.3s, border-color 0.3s;
+        }
+
+        .stats-card:hover {
+            transform: translateY(-4px);
+            border-color: var(--electric-green);
+        }
+
+        .form-control, .form-select {
+            background: rgba(18, 24, 38, 0.6);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            color: var(--white);
+            border-radius: 8px;
+            padding: 12px 16px;
+            font-family: 'Outfit', sans-serif;
+        }
+
+        .form-control:focus, .form-select:focus {
+            background: rgba(18, 24, 38, 0.8);
+            border-color: var(--electric-green);
+            box-shadow: 0 0 0 3px var(--floodlight-glow);
+            color: var(--white);
+        }
+
+        .form-select option {
+            background: var(--pitch-black);
+            color: var(--white);
+        }
+
+        .form-label {
+            color: var(--gray-text);
+            font-weight: 500;
+            font-size: 14px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            margin-bottom: 8px;
+        }
+
+        .btn-primary {
+            background: linear-gradient(135deg, var(--electric-green), var(--success-green));
+            border: none;
+            color: var(--night-sky);
+            font-weight: 600;
+            padding: 14px 32px;
+            border-radius: 12px;
+            font-size: 16px;
+            transition: all 0.3s;
+            box-shadow: 0 8px 24px rgba(0, 255, 135, 0.3);
+        }
+
+        .btn-primary:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 12px 32px rgba(0, 255, 135, 0.4);
+            background: linear-gradient(135deg, #00ff99, #00cc6a);
+        }
+
+        .btn-primary:disabled {
+            background: rgba(148, 163, 184, 0.3);
+            box-shadow: none;
+            transform: none;
+            cursor: not-allowed;
+        }
+
+        .loading-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: rgba(10, 22, 40, 0.95);
+            display: none;
+            align-items: center;
+            justify-content: center;
+            z-index: 1000;
+            backdrop-filter: blur(10px);
+        }
+
+        .loading-overlay.active {
+            display: flex;
+        }
+
+        .loading-content {
+            text-align: center;
+        }
+
+        .spinner {
+            width: 80px;
+            height: 80px;
+            border: 4px solid rgba(255, 255, 255, 0.1);
+            border-top-color: var(--electric-green);
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+            margin: 0 auto 24px;
+        }
+
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+
+        .loading-text {
+            font-size: 20px;
+            font-weight: 600;
+            color: var(--white);
+            margin-bottom: 8px;
+        }
+
+        .loading-subtext {
+            color: var(--gray-text);
+            font-size: 14px;
+        }
+
+        .results-section {
+            display: none;
+        }
+
+        .results-section.active {
+            display: block;
+        }
+
+        .match-card {
+            background: var(--card-bg);
+            backdrop-filter: blur(20px);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 16px;
+            padding: 24px;
+            margin-bottom: 24px;
+        }
+
+        .match-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 20px;
+            padding-bottom: 16px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        }
+
+        .match-title {
+            font-family: 'Sora', sans-serif;
+            font-size: 24px;
+            font-weight: 700;
+        }
+
+        .confidence-badge {
+            padding: 6px 16px;
+            border-radius: 20px;
+            font-size: 14px;
+            font-weight: 600;
+        }
+
+        .confidence-high {
+            background: rgba(16, 185, 129, 0.2);
+            color: var(--success-green);
+            border: 1px solid var(--success-green);
+        }
+
+        .confidence-medium {
+            background: rgba(245, 158, 11, 0.2);
+            color: var(--warning-amber);
+            border: 1px solid var(--warning-amber);
+        }
+
+        .confidence-low {
+            background: rgba(239, 68, 68, 0.2);
+            color: var(--danger-red);
+            border: 1px solid var(--danger-red);
+        }
+
+        .prediction-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 16px;
+            margin-bottom: 20px;
+        }
+
+        .prediction-item {
+            background: rgba(255, 255, 255, 0.03);
+            border-radius: 12px;
+            padding: 16px;
+        }
+
+        .prediction-label {
+            color: var(--gray-text);
+            font-size: 12px;
+            font-weight: 500;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            margin-bottom: 8px;
+        }
+
+        .prediction-value {
+            font-family: 'Sora', sans-serif;
+            font-size: 24px;
+            font-weight: 700;
+            color: var(--electric-green);
+        }
+
+        .factors-list {
+            margin-top: 16px;
+        }
+
+        .factor-item {
+            padding: 8px 12px;
+            background: rgba(0, 255, 135, 0.05);
+            border-left: 3px solid var(--electric-green);
+            border-radius: 4px;
+            margin-bottom: 8px;
+            font-size: 14px;
+            color: var(--gray-text);
+        }
+
+        .value-bet-card {
+            background: linear-gradient(135deg, rgba(0, 255, 135, 0.1), rgba(59, 130, 246, 0.1));
+            border: 2px solid var(--electric-green);
+            border-radius: 16px;
+            padding: 24px;
+            margin-bottom: 24px;
+            position: relative;
+            overflow: hidden;
+        }
+
+        .value-bet-card::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            right: 0;
+            width: 200px;
+            height: 200px;
+            background: radial-gradient(circle, var(--floodlight-glow), transparent);
+            pointer-events: none;
+        }
+
+        .value-bet-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            margin-bottom: 16px;
+        }
+
+        .bet-rank {
+            width: 48px;
+            height: 48px;
+            background: var(--electric-green);
+            color: var(--night-sky);
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-family: 'Sora', sans-serif;
+            font-size: 24px;
+            font-weight: 800;
+        }
+
+        .risk-badge {
+            padding: 6px 16px;
+            border-radius: 20px;
+            font-size: 12px;
+            font-weight: 600;
+            text-transform: uppercase;
+        }
+
+        .risk-low {
+            background: rgba(16, 185, 129, 0.2);
+            color: var(--success-green);
+        }
+
+        .risk-medium {
+            background: rgba(245, 158, 11, 0.2);
+            color: var(--warning-amber);
+        }
+
+        .risk-high {
+            background: rgba(239, 68, 68, 0.2);
+            color: var(--danger-red);
+        }
+
+        .bet-details {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+            gap: 16px;
+            margin-top: 16px;
+        }
+
+        .bet-detail-item {
+            text-align: center;
+        }
+
+        .bet-detail-label {
+            color: var(--gray-text);
+            font-size: 12px;
+            margin-bottom: 4px;
+        }
+
+        .bet-detail-value {
+            font-family: 'Sora', sans-serif;
+            font-size: 20px;
+            font-weight: 700;
+        }
+
+        .edge-positive {
+            color: var(--success-green);
+        }
+
+        .strategy-card {
+            background: var(--card-bg);
+            backdrop-filter: blur(20px);
+            border: 1px solid rgba(59, 130, 246, 0.3);
+            border-radius: 16px;
+            padding: 24px;
+            margin-top: 32px;
+        }
+
+        .strategy-title {
+            font-family: 'Sora', sans-serif;
+            font-size: 24px;
+            font-weight: 700;
+            color: var(--accent-blue);
+            margin-bottom: 16px;
+        }
+
+        .strategy-section {
+            margin-bottom: 20px;
+        }
+
+        .strategy-section h4 {
+            font-size: 16px;
+            font-weight: 600;
+            color: var(--electric-green);
+            margin-bottom: 8px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        .strategy-section p {
+            color: var(--gray-text);
+            line-height: 1.6;
+        }
+
+        .form-check-input {
+            background-color: rgba(18, 24, 38, 0.6);
+            border-color: rgba(255, 255, 255, 0.3);
+        }
+
+        .form-check-input:checked {
+            background-color: var(--electric-green);
+            border-color: var(--electric-green);
+        }
+
+        .form-check-label {
+            color: var(--gray-text);
+        }
+
+        .alert {
+            border-radius: 12px;
+            border: 1px solid;
+        }
+
+        .alert-info {
+            background: rgba(59, 130, 246, 0.1);
+            border-color: var(--accent-blue);
+            color: var(--accent-blue);
+        }
+
+        .alert-danger {
+            background: rgba(239, 68, 68, 0.1);
+            border-color: var(--danger-red);
+            color: var(--danger-red);
+        }
+    </style>
+</head>
+<body>
+    <div class="main-container">
+        <!-- Header -->
+        <header class="app-header">
+            <div class="container">
+                <div class="header-content">
+                    <div class="logo">Football AI</div>
+                    <nav class="nav-links">
+                        <a href="{% url 'predictions:matches_list' %}">Matches</a>
+                        <a href="{% url 'predictions:predictions' %}">Predictions</a>
+                        <a href="{% url 'predictions:bet_list' %}">My Bets</a>
+                        <a href="{% url 'predictions:dashboard' %}">Dashboard</a>
+                        <a href="{% url 'predictions:llm_analysis' %}" class="active">AI Analysis</a>
+                    </nav>
+                </div>
+            </div>
+        </header>
+
+        <!-- Main Content -->
+        <div class="container py-5">
+            <h1 class="page-title">AI Matchday Analysis</h1>
+            <p class="page-subtitle">Powered by Groq LLM + Live SofaScore Data</p>
+
+            <!-- Configuration Form -->
+            <div class="stats-card">
+                <h3 class="mb-4" style="color: var(--electric-green);">Analysis Configuration</h3>
+
+                <form id="analysisForm">
+                    <div class="row">
+                        <div class="col-md-4 mb-3">
+                            <label for="competition" class="form-label">Competition</label>
+                            <select class="form-select" id="competition" name="competition" required>
+                                {% for comp in competitions %}
+                                <option value="{{ comp.code }}">{{ comp.name }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+
+                        <div class="col-md-4 mb-3">
+                            <label for="round" class="form-label">Matchday</label>
+                            <input type="number" class="form-control" id="round" name="round" value="20" min="1" max="38" required>
+                        </div>
+
+                        <div class="col-md-4 mb-3">
+                            <label for="season" class="form-label">Season</label>
+                            <input type="number" class="form-control" id="season" name="season" value="2025" min="2020" max="2030" required>
+                        </div>
+                    </div>
+
+                    <div class="row">
+                        <div class="col-md-4 mb-3">
+                            <label for="bankroll" class="form-label">Bankroll (EUR)</label>
+                            <input type="number" class="form-control" id="bankroll" name="bankroll" value="1000" min="100" step="100" required>
+                        </div>
+
+                        <div class="col-md-4 mb-3">
+                            <label for="temperature" class="form-label">AI Temperature</label>
+                            <input type="number" class="form-control" id="temperature" name="temperature" value="0.2" min="0.1" max="0.5" step="0.1" required>
+                            <small class="text-muted">Lower = more deterministic</small>
+                        </div>
+
+                        <div class="col-md-4 mb-3">
+                            <label for="model" class="form-label">AI Model</label>
+                            <select class="form-select" id="model" name="model" required>
+                                {% for model_name in models %}
+                                <option value="{{ model_name }}">{{ model_name }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="row">
+                        <div class="col-md-6 mb-3">
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="fetch_odds" name="fetch_odds" checked>
+                                <label class="form-check-label" for="fetch_odds">
+                                    Fetch Live Bookmaker Odds (Recommended)
+                                </label>
+                            </div>
+                        </div>
+                        <div class="col-md-6 mb-3">
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="only_upcoming" name="only_upcoming" checked>
+                                <label class="form-check-label" for="only_upcoming">
+                                    Only Upcoming Matches (Not Started)
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="row">
+                        <div class="col-12 mb-3">
+                            <label class="form-label">Markets to Analyze</label>
+                            <div class="row">
+                                <div class="col-md-3">
+                                    <div class="form-check">
+                                        <input class="form-check-input" type="checkbox" id="market_1x2" name="markets" value="1X2" checked>
+                                        <label class="form-check-label" for="market_1x2">
+                                            1X2 (Match Result)
+                                        </label>
+                                    </div>
+                                </div>
+                                <div class="col-md-3">
+                                    <div class="form-check">
+                                        <input class="form-check-input" type="checkbox" id="market_goals" name="markets" value="GOALS" checked>
+                                        <label class="form-check-label" for="market_goals">
+                                            Goals (O/U, BTTS)
+                                        </label>
+                                    </div>
+                                </div>
+                                <div class="col-md-3">
+                                    <div class="form-check">
+                                        <input class="form-check-input" type="checkbox" id="market_corners" name="markets" value="CORNERS">
+                                        <label class="form-check-label" for="market_corners">
+                                            Corners
+                                        </label>
+                                    </div>
+                                </div>
+                                <div class="col-md-3">
+                                    <div class="form-check">
+                                        <input class="form-check-input" type="checkbox" id="market_shots" name="markets" value="SHOTS">
+                                        <label class="form-check-label" for="market_shots">
+                                            Shots
+                                        </label>
+                                    </div>
+                                </div>
+                            </div>
+                            <small class="text-muted">Select at least one market. Fewer markets = more focused analysis.</small>
+                        </div>
+                    </div>
+
+                    <div class="alert alert-info">
+                        <strong>Note:</strong> Analysis takes 60-90 seconds. Fresh data is fetched from SofaScore including injuries, form, fixture congestion, and bookmaker odds.
+                    </div>
+
+                    <button type="submit" class="btn btn-primary btn-lg w-100" id="analyzeBtn">
+                        <span id="btnText">Run AI Analysis</span>
+                        <span id="btnLoader" style="display: none;">Analyzing...</span>
+                    </button>
+                </form>
+            </div>
+
+            <!-- Recent Analyses Section -->
+            {% if recent_analyses %}
+            <div class="stats-card mt-5">
+                <h3 class="mb-4" style="color: var(--electric-green);">Recent Analyses (Last 20)</h3>
+
+                <div class="table-responsive">
+                    <table class="table table-dark table-hover">
+                        <thead>
+                            <tr>
+                                <th>Date</th>
+                                <th>Competition</th>
+                                <th>Season</th>
+                                <th>Matchday</th>
+                                <th>Match</th>
+                                <th>Predictions</th>
+                                <th>Markets</th>
+                                <th>Value Bets</th>
+                                <th>Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for analysis in recent_analyses %}
+                            <tr style="cursor: pointer;" onclick="window.location='{% url 'predictions:llm_analysis_detail' analysis.id %}'">
+                                <td>{{ analysis.analyzed_at|date:"M d, H:i" }}</td>
+                                <td><span class="badge bg-primary">{{ analysis.competition.code }}</span></td>
+                                <td>{{ analysis.season }}/{{ analysis.season|add:1 }}</td>
+                                <td>{{ analysis.matchday }}</td>
+                                <td>
+                                    <small><strong>{{ analysis.match.home_team.name }}</strong> vs <strong>{{ analysis.match.away_team.name }}</strong></small>
+                                </td>
+                                <td>
+                                    {% if analysis.predicted_result %}
+                                        <span class="badge bg-info">{{ analysis.predicted_result }}</span>
+                                    {% endif %}
+                                    {% if analysis.total_corners_prediction %}
+                                        <span class="badge bg-warning text-dark">Corners: {{ analysis.total_corners_prediction|floatformat:1 }}</span>
+                                    {% endif %}
+                                    {% if analysis.prob_over_25_ft %}
+                                        <span class="badge bg-success">O2.5: {{ analysis.prob_over_25_ft|floatformat:0 }}%</span>
+                                    {% endif %}
+                                    {% if analysis.prob_btts %}
+                                        <span class="badge bg-danger">BTTS: {{ analysis.prob_btts|floatformat:0 }}%</span>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    {% if analysis.prob_home %}
+                                        <span class="badge bg-info">1X2</span>
+                                    {% endif %}
+                                    {% if analysis.prob_over_25_ft %}
+                                        <span class="badge bg-success">Goals</span>
+                                    {% endif %}
+                                    {% if analysis.total_corners_prediction %}
+                                        <span class="badge bg-warning text-dark">Corners</span>
+                                    {% endif %}
+                                    {% if analysis.total_shots_prediction %}
+                                        <span class="badge bg-danger">Shots</span>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    <span class="badge bg-secondary">{{ analysis.value_bets.count }}</span>
+                                </td>
+                                <td onclick="event.stopPropagation();">
+                                    <a href="{% url 'predictions:llm_analysis_detail' analysis.id %}" class="btn btn-sm" style="background: var(--electric-green); color: var(--night-sky); font-weight: 600;">
+                                        View Details
+                                    </a>
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+
+                <style>
+                    .table-dark {
+                        background: rgba(18, 24, 38, 0.6);
+                        color: var(--white);
+                    }
+                    .table-dark th {
+                        border-color: rgba(255, 255, 255, 0.1);
+                        color: var(--electric-green);
+                        font-weight: 600;
+                        text-transform: uppercase;
+                        font-size: 12px;
+                        letter-spacing: 0.5px;
+                    }
+                    .table-dark td {
+                        border-color: rgba(255, 255, 255, 0.05);
+                        vertical-align: middle;
+                    }
+                    .table-hover tbody tr:hover {
+                        background: rgba(0, 255, 135, 0.05);
+                    }
+                    .badge {
+                        font-size: 11px;
+                        padding: 4px 8px;
+                        margin-right: 4px;
+                    }
+                </style>
+            </div>
+            {% endif %}
+
+            <!-- Results Section -->
+            <div class="results-section" id="resultsSection">
+                <!-- Match Predictions -->
+                <h2 class="mt-5 mb-4" style="color: var(--electric-green);">Match Predictions</h2>
+                <div id="matchPredictions"></div>
+
+                <!-- Top Value Bets -->
+                <h2 class="mt-5 mb-4" style="color: var(--electric-green);">Top 5 Value Bets</h2>
+                <div id="valueBets"></div>
+
+                <!-- Strategy -->
+                <div class="strategy-card" id="strategySection"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Loading Overlay -->
+    <div class="loading-overlay" id="loadingOverlay">
+        <div class="loading-content">
+            <div class="spinner"></div>
+            <div class="loading-text">Analyzing Matchday...</div>
+            <div class="loading-subtext" id="loadingStatus">Fetching live data from SofaScore...</div>
+        </div>
+    </div>
+
+    <!-- Bootstrap JS -->
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+
+    <script>
+        document.getElementById('analysisForm').addEventListener('submit', async function(e) {
+            e.preventDefault();
+
+            const formData = new FormData(e.target);
+
+            // Get selected markets
+            const selectedMarkets = Array.from(document.querySelectorAll('input[name="markets"]:checked'))
+                .map(checkbox => checkbox.value);
+
+            if (selectedMarkets.length === 0) {
+                alert('Please select at least one market to analyze');
+                return;
+            }
+
+            const data = {
+                competition: formData.get('competition'),
+                round: formData.get('round'),
+                season: formData.get('season'),
+                bankroll: formData.get('bankroll'),
+                temperature: formData.get('temperature'),
+                model: formData.get('model'),
+                fetch_odds: document.getElementById('fetch_odds').checked,
+                only_upcoming: document.getElementById('only_upcoming').checked,
+                markets: selectedMarkets.join(',')
+            };
+
+            // Show loading overlay
+            document.getElementById('loadingOverlay').classList.add('active');
+            document.getElementById('analyzeBtn').disabled = true;
+            document.getElementById('btnText').style.display = 'none';
+            document.getElementById('btnLoader').style.display = 'inline';
+
+            // Simulate status updates
+            const statuses = [
+                'Fetching live data from SofaScore...',
+                'Getting team statistics and form...',
+                'Checking injuries and suspensions...',
+                'Fetching bookmaker odds...',
+                'Building comprehensive prompt...',
+                'Running AI analysis...',
+                'Processing predictions...',
+                'Identifying value bets...'
+            ];
+
+            let statusIndex = 0;
+            const statusInterval = setInterval(() => {
+                if (statusIndex < statuses.length) {
+                    document.getElementById('loadingStatus').textContent = statuses[statusIndex];
+                    statusIndex++;
+                }
+            }, 8000);
+
+            try {
+                const response = await fetch('{% url "predictions:llm_analysis_run" %}', {
+                    method: 'POST',
+                    headers: {
+                        'X-CSRFToken': '{{ csrf_token }}',
+                        'Content-Type': 'application/x-www-form-urlencoded',
+                    },
+                    body: new URLSearchParams(data)
+                });
+
+                clearInterval(statusInterval);
+
+                if (!response.ok) {
+                    throw new Error('Analysis failed');
+                }
+
+                const result = await response.json();
+
+                if (result.status === 'success') {
+                    displayResults(result.analysis);
+                } else {
+                    alert('Error: ' + (result.message || 'Analysis failed'));
+                    console.error(result);
+                }
+
+            } catch (error) {
+                clearInterval(statusInterval);
+                alert('Error: ' + error.message);
+                console.error(error);
+            } finally {
+                document.getElementById('loadingOverlay').classList.remove('active');
+                document.getElementById('analyzeBtn').disabled = false;
+                document.getElementById('btnText').style.display = 'inline';
+                document.getElementById('btnLoader').style.display = 'none';
+            }
+        });
+
+        function displayResults(analysis) {
+            // Show results section
+            document.getElementById('resultsSection').classList.add('active');
+
+            // Display match predictions
+            const matchesHTML = analysis.matches.map((match, index) => {
+                const confidence = match.predictions.result.confidence || 5;
+                const confidenceClass = confidence >= 7 ? 'confidence-high' : confidence >= 5 ? 'confidence-medium' : 'confidence-low';
+                const confidenceText = confidence >= 7 ? 'High' : confidence >= 5 ? 'Medium' : 'Low';
+
+                return `
+                    <div class="match-card">
+                        <div class="match-header">
+                            <div class="match-title">Match ${match.match_number}: ${match.teams}</div>
+                            <div class="confidence-badge ${confidenceClass}">
+                                Confidence: ${confidenceText} (${confidence}/10)
+                            </div>
+                        </div>
+
+                        <div class="prediction-grid">
+                            <div class="prediction-item">
+                                <div class="prediction-label">Home Win</div>
+                                <div class="prediction-value">${(match.predictions.result.home * 100).toFixed(1)}%</div>
+                            </div>
+                            <div class="prediction-item">
+                                <div class="prediction-label">Draw</div>
+                                <div class="prediction-value">${(match.predictions.result.draw * 100).toFixed(1)}%</div>
+                            </div>
+                            <div class="prediction-item">
+                                <div class="prediction-label">Away Win</div>
+                                <div class="prediction-value">${(match.predictions.result.away * 100).toFixed(1)}%</div>
+                            </div>
+                            <div class="prediction-item">
+                                <div class="prediction-label">Over 2.5 FT</div>
+                                <div class="prediction-value">${(match.predictions.goals_ft.over_25 * 100).toFixed(1)}%</div>
+                            </div>
+                            <div class="prediction-item">
+                                <div class="prediction-label">BTTS</div>
+                                <div class="prediction-value">${(match.predictions.goals_ft.btts * 100).toFixed(1)}%</div>
+                            </div>
+                            <div class="prediction-item">
+                                <div class="prediction-label">Total Corners</div>
+                                <div class="prediction-value">${match.predictions.corners.total.toFixed(1)}</div>
+                            </div>
+                        </div>
+
+                        <div class="factors-list">
+                            <strong style="color: var(--gray-text); font-size: 14px;">Critical Factors:</strong>
+                            ${match.critical_factors.map(factor => `
+                                <div class="factor-item">${factor}</div>
+                            `).join('')}
+                        </div>
+
+                        <div class="mt-3">
+                            <small class="text-muted">
+                                <strong>Injury Impact:</strong> ${match.injury_impact} |
+                                <strong>Fatigue Impact:</strong> ${match.fatigue_impact}
+                            </small>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            document.getElementById('matchPredictions').innerHTML = matchesHTML;
+
+            // Display top value bets
+            const valueBetsHTML = analysis.top_value_bets.map(bet => {
+                const riskClass = bet.risk_level.toLowerCase().replace(' ', '-');
+                return `
+                    <div class="value-bet-card">
+                        <div class="value-bet-header">
+                            <div class="bet-rank">${bet.rank}</div>
+                            <div class="risk-badge risk-${riskClass}">
+                                ${bet.risk_level} Risk | ${bet.confidence}/10
+                            </div>
+                        </div>
+
+                        <h4 style="color: var(--white); margin-bottom: 8px;">${bet.match} - ${bet.market}</h4>
+                        <p style="color: var(--gray-text); margin-bottom: 16px;">${bet.reasoning}</p>
+
+                        <div class="bet-details">
+                            <div class="bet-detail-item">
+                                <div class="bet-detail-label">Your Probability</div>
+                                <div class="bet-detail-value">${(bet.your_probability * 100).toFixed(1)}%</div>
+                            </div>
+                            <div class="bet-detail-item">
+                                <div class="bet-detail-label">Bookmaker Odds</div>
+                                <div class="bet-detail-value">${bet.bookmaker_odds.toFixed(2)}</div>
+                            </div>
+                            <div class="bet-detail-item">
+                                <div class="bet-detail-label">Edge</div>
+                                <div class="bet-detail-value edge-positive">+${(bet.edge * 100).toFixed(1)}%</div>
+                            </div>
+                            <div class="bet-detail-item">
+                                <div class="bet-detail-label">Fair Odds</div>
+                                <div class="bet-detail-value">${bet.fair_odds.toFixed(2)}</div>
+                            </div>
+                            <div class="bet-detail-item">
+                                <div class="bet-detail-label">Stake</div>
+                                <div class="bet-detail-value" style="color: var(--electric-green);">${bet.stake_percentage.toFixed(1)}%</div>
+                            </div>
+                        </div>
+
+                        <div class="mt-3" style="position: relative; z-index: 10;">
+                            <button
+                                class="btn btn-primary w-100"
+                                onclick="saveBetFromLLM(${bet.rank}, '${bet.match}', '${bet.market}', ${bet.bookmaker_odds}, ${bet.stake_percentage}, ${bet.match_number || 0})"
+                                style="font-size: 14px; padding: 12px;">
+                                [+] Save as Bet
+                            </button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            document.getElementById('valueBets').innerHTML = valueBetsHTML;
+
+            // Display strategy
+            const strategy = analysis.strategy;
+            document.getElementById('strategySection').innerHTML = `
+                <h3 class="strategy-title">Professional Betting Strategy</h3>
+
+                <div class="strategy-section">
+                    <h4>Recommended Approach</h4>
+                    <p>${strategy.recommended_approach}</p>
+                </div>
+
+                <div class="strategy-section">
+                    <h4>Risk Management</h4>
+                    <p>${strategy.risk_management}</p>
+                </div>
+
+                <div class="strategy-section">
+                    <h4>Bankroll Allocation</h4>
+                    <p>${strategy.bankroll_allocation}</p>
+                </div>
+
+                <div class="strategy-section">
+                    <h4>Markets to Avoid</h4>
+                    <p>${strategy.markets_to_avoid}</p>
+                </div>
+
+                <div class="strategy-section">
+                    <h4>Timing Advice</h4>
+                    <p>${strategy.timing_advice}</p>
+                </div>
+            `;
+
+            // Scroll to results
+            document.getElementById('resultsSection').scrollIntoView({ behavior: 'smooth' });
+        }
+
+        // Store current analysis data globally
+        let currentAnalysis = null;
+        let currentBankroll = 1000;
+
+        function saveBetFromLLM(rank, matchStr, market, odds, stakePercentage, matchNumber) {
+            // Calculate stake amount
+            const stakeAmount = (currentBankroll * stakePercentage / 100).toFixed(2);
+
+            // Extract team names from match string (e.g., "Match 7: Manchester City vs Brighton & Hove Albion")
+            const matchParts = matchStr.split(':');
+            const teams = matchParts.length > 1 ? matchParts[1].trim() : matchStr;
+
+            // Confirm with user
+            if (!confirm(`Save bet?\n\nMatch: ${teams}\nMarket: ${market}\nOdds: ${odds}\nStake: EUR${stakeAmount} (${stakePercentage.toFixed(1)}%)`)) {
+                return;
+            }
+
+            // Get current form data
+            const competition = document.getElementById('competition').value;
+            const season = document.getElementById('season').value;
+            const round = document.getElementById('round').value;
+
+            // Prepare data
+            const betData = {
+                match_number: matchNumber,
+                match_str: teams,
+                market: market,
+                odds: odds,
+                stake_percentage: stakePercentage,
+                stake_amount: stakeAmount,
+                competition: competition,
+                season: season,
+                round: round
+            };
+
+            // Send to server
+            fetch('{% url "predictions:save_llm_bet" %}', {
+                method: 'POST',
+                headers: {
+                    'X-CSRFToken': '{{ csrf_token }}',
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify(betData)
+            })
+            .then(response => response.json())
+            .then(result => {
+                if (result.status === 'success') {
+                    alert('[OK] Bet saved successfully!\n\nYou can view it in "My Bets" section.');
+                } else {
+                    alert('[ERROR] Failed to save bet: ' + (result.message || 'Unknown error'));
+                }
+            })
+            .catch(error => {
+                alert('[ERROR] Failed to save bet: ' + error.message);
+                console.error('Error:', error);
+            });
+        }
+
+        // Update displayResults to store analysis data
+        const originalDisplayResults = displayResults;
+        displayResults = function(analysis) {
+            currentAnalysis = analysis;
+            currentBankroll = parseFloat(document.getElementById('bankroll').value) || 1000;
+            originalDisplayResults(analysis);
+        };
+    </script>
+</body>
+</html>

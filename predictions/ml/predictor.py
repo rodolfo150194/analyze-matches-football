@@ -10,7 +10,7 @@ from datetime import datetime
 import pickle
 
 from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
-from sklearn.model_selection import train_test_split, cross_val_score
+from sklearn.model_selection import cross_val_score
 from sklearn.metrics import accuracy_score, log_loss, brier_score_loss, mean_absolute_error, r2_score
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.preprocessing import StandardScaler
@@ -32,14 +32,69 @@ except ImportError:
 
 from predictions.models import Match
 from predictions.ml.enhanced_features import EnhancedFeatureEngineer
+from predictions.ml.poisson import DixonColesModel
+from scipy.stats import norm
+
+
+def ranked_probability_score(y_true, y_pred_probs):
+    """
+    Ranked Probability Score (RPS) for ordinal outcomes (H/D/A)
+    Better than Brier Score for match result predictions.
+
+    Lower is better. Range: 0-1
+
+    References:
+        - Constantinou & Fenton (2012): "Solving the problem of inadequate scoring rules"
+        - Used in football forecasting research
+
+    Args:
+        y_true: True class labels (0=H, 1=D, 2=A)
+        y_pred_probs: Predicted probabilities array shape (n_samples, 3)
+
+    Returns:
+        Mean RPS score
+    """
+    n_samples = len(y_true)
+    rps_scores = []
+
+    for i in range(n_samples):
+        # Convert true label to one-hot
+        true_one_hot = np.zeros(3)
+        true_one_hot[int(y_true[i])] = 1
+
+        # Cumulative probabilities
+        cumulative_pred = np.cumsum(y_pred_probs[i])
+        cumulative_true = np.cumsum(true_one_hot)
+
+        # RPS = sum of squared differences of cumulative distributions
+        rps = np.sum((cumulative_pred - cumulative_true) ** 2)
+        rps_scores.append(rps)
+
+    return np.mean(rps_scores)
 
 
 class EnhancedPredictor:
     """Predictor mejorado con modelos potentes y calibración"""
 
-    # Features OPTIMIZADOS - Reducidos a 33 para evitar overfitting (sin Elo)
-    # Ratio: 6,500 partidos / 33 features = 197 partidos por feature
+    # Features OPTIMIZADOS - 45 features totales (33 originales + 12 ELO)
+    # Ratio: 8,637 partidos / 45 features = 192 partidos por feature (OPTIMAL)
     ENHANCED_FEATURE_COLUMNS = [
+        # === GRUPO 0: ELO RATINGS - CRITICAL (12 features, ~25% importance) ===
+        # Sistema dual: Persistente (evoluciona año tras año) + Temporada (resetea cada año)
+        'home_elo_persistent',           # Rating Elo global del local
+        'away_elo_persistent',           # Rating Elo global del visitante
+        'elo_diff_persistent',           # Diferencia Elo global (home - away)
+        'elo_expected_home_persistent',  # Probabilidad victoria local (Elo global)
+        'elo_momentum_home_persistent',  # Momentum Elo global del local
+        'elo_momentum_away_persistent',  # Momentum Elo global del visitante
+
+        'home_elo_season',               # Rating Elo de temporada del local
+        'away_elo_season',               # Rating Elo de temporada del visitante
+        'elo_diff_season',               # Diferencia Elo de temporada (home - away)
+        'elo_expected_home_season',      # Probabilidad victoria local (Elo temporada)
+        'elo_momentum_home_season',      # Momentum Elo temporada del local
+        'elo_momentum_away_season',      # Momentum Elo temporada del visitante
+
         # === GRUPO 1: FORMA RECIENTE - Últimos 5 partidos (8 features) ===
         # Captura momentum actual sin importar venue
         'home_form_points',         # Puntos promedio últimos 5
@@ -96,11 +151,23 @@ class EnhancedPredictor:
     def __init__(self):
         self.fe = EnhancedFeatureEngineer()
 
+        # Poisson baseline model for ensemble
+        self.poisson_model = DixonColesModel(home_advantage=1.3, rho=-0.13)
+
+        # Ensemble weights (can be tuned)
+        self.ensemble_weights = {
+            'result': {'ml': 0.70, 'poisson': 0.30},  # 70% ML, 30% Poisson for match winner
+            'over_25': {'ml': 0.70, 'poisson': 0.30},  # 70% ML, 30% Poisson for O/U
+            'btts': {'ml': 0.40, 'poisson': 0.60},     # 60% Poisson for BTTS (more reliable)
+        }
+
         # Modelos principales
         self.models = {
             'result': None,  # H/D/A
             'over_25': None,  # Over 2.5
             'btts': None,  # Both teams to score
+            # Asian Handicap (NEW)
+            'goal_difference': None,  # Regression: home_goals - away_goals
             # Corners
             'total_corners': None,  # Total de corners (regresión)
             'over_95_corners': None,  # Over 9.5 corners
@@ -116,9 +183,16 @@ class EnhancedPredictor:
         }
 
     def prepare_data(self, training_data: List[Dict]) -> Tuple:
-        """Preparar datos para entrenamiento"""
+        """Preparar datos para entrenamiento con TIME-BASED ORDERING"""
         df = pd.DataFrame(training_data)
         df = df[df['result'].notna()]
+
+        # CRITICAL: Sort by date to preserve temporal ordering
+        # This prevents data leakage (training on future, testing on past)
+        if 'utc_date' in df.columns:
+            df = df.sort_values('utc_date').reset_index(drop=True)
+        elif 'match_date' in df.columns:
+            df = df.sort_values('match_date').reset_index(drop=True)
 
         # Features
         X = df[self.ENHANCED_FEATURE_COLUMNS].fillna(0).values
@@ -128,6 +202,10 @@ class EnhancedPredictor:
         y_result = df['result'].map(result_map).values
         y_over25 = (df['total_goals'] > 2.5).astype(int).values
         y_btts = df['btts'].values
+
+        # Goal difference for Asian Handicap
+        df['goal_difference'] = df['home_goals'].fillna(0) - df['away_goals'].fillna(0)
+        y_goal_diff = df['goal_difference'].values
 
         # Corners (calcular total de corners)
         df['total_corners'] = df['corners_home'].fillna(0) + df['corners_away'].fillna(0)
@@ -143,7 +221,7 @@ class EnhancedPredictor:
         df['total_shots_on_target'] = df['shots_on_target_home'].fillna(0) + df['shots_on_target_away'].fillna(0)
         y_total_shots_on_target = df['total_shots_on_target'].values
 
-        return (X, y_result, y_over25, y_btts,
+        return (X, y_result, y_over25, y_btts, y_goal_diff,
                 y_total_corners, y_over_95_corners, y_over_105_corners,
                 y_total_shots, y_total_shots_on_target, df)
 
@@ -244,17 +322,26 @@ class EnhancedPredictor:
         )
         calibrated_model.fit(X_train, y_train)
 
-        # Evaluar calibración
+        # Evaluar calibración con MÚLTIPLES MÉTRICAS
         y_pred_proba = calibrated_model.predict_proba(X_test)
         y_pred = calibrated_model.predict(X_test)
 
         cal_acc = accuracy_score(y_test, y_pred)
         cal_logloss = log_loss(y_test, y_pred_proba)
+        cal_rps = ranked_probability_score(y_test, y_pred_proba)
 
-        print(f"   Calibrated Accuracy: {cal_acc:.4f}")
-        print(f"   Log Loss: {cal_logloss:.4f}")
+        # Brier score (multi-class)
+        from sklearn.preprocessing import label_binarize
+        y_test_binarized = label_binarize(y_test, classes=[0, 1, 2])
+        cal_brier = np.mean([brier_score_loss(y_test_binarized[:, i], y_pred_proba[:, i])
+                            for i in range(3)])
 
-        return calibrated_model, cal_acc
+        print(f"   Calibrated Accuracy: {cal_acc:.4f} ({cal_acc*100:.1f}%)")
+        print(f"   Log Loss: {cal_logloss:.4f} (lower is better)")
+        print(f"   RPS (Ranked Probability): {cal_rps:.4f} (lower is better, <0.20 is good)")
+        print(f"   Brier Score: {cal_brier:.4f} (lower is better)")
+
+        return calibrated_model, {'accuracy': cal_acc, 'log_loss': cal_logloss, 'rps': cal_rps, 'brier': cal_brier}
 
     def train_binary_model(self, X_train, y_train, X_test, y_test, model_name: str):
         """Entrenar modelo binario (Over/Under, BTTS) con ensemble"""
@@ -327,10 +414,18 @@ class EnhancedPredictor:
         calibrated_model = CalibratedClassifierCV(best_model, method='isotonic', cv=3)
         calibrated_model.fit(X_train, y_train)
 
-        cal_acc = accuracy_score(y_test, calibrated_model.predict(X_test))
-        print(f"   Calibrated: {cal_acc:.4f}")
+        y_pred = calibrated_model.predict(X_test)
+        y_pred_proba = calibrated_model.predict_proba(X_test)
 
-        return calibrated_model, cal_acc
+        cal_acc = accuracy_score(y_test, y_pred)
+        cal_logloss = log_loss(y_test, y_pred_proba)
+        cal_brier = brier_score_loss(y_test, y_pred_proba[:, 1])
+
+        print(f"   Calibrated Accuracy: {cal_acc:.4f} ({cal_acc*100:.1f}%)")
+        print(f"   Log Loss: {cal_logloss:.4f}")
+        print(f"   Brier Score: {cal_brier:.4f} (lower is better, <0.22 is good)")
+
+        return calibrated_model, {'accuracy': cal_acc, 'log_loss': cal_logloss, 'brier': cal_brier}
 
     def train_regression_model(self, X_train, y_train, X_test, y_test, model_name: str):
         """Entrenar modelo de regresión para predecir totales"""
@@ -426,27 +521,36 @@ class EnhancedPredictor:
         print(f"\nTotal partidos: {len(all_data)}")
 
         # Preparar
-        (X, y_result, y_over25, y_btts,
+        (X, y_result, y_over25, y_btts, y_goal_diff,
          y_total_corners, y_over_95_corners, y_over_105_corners,
          y_total_shots, y_total_shots_on_target, df) = self.prepare_data(all_data)
 
-        # Split
-        indices = np.arange(len(X))
-        train_idx, test_idx = train_test_split(indices, test_size=test_size, random_state=42)
+        # TIME-BASED SPLIT (CRITICAL FIX)
+        # Train on first 80%, test on last 20% (chronologically)
+        # This simulates real trading: can't train on future data
+        split_idx = int(len(X) * (1 - test_size))
 
-        X_train, X_test = X[train_idx], X[test_idx]
-        y_result_train, y_result_test = y_result[train_idx], y_result[test_idx]
-        y_over25_train, y_over25_test = y_over25[train_idx], y_over25[test_idx]
-        y_btts_train, y_btts_test = y_btts[train_idx], y_btts[test_idx]
+        X_train, X_test = X[:split_idx], X[split_idx:]
+        y_result_train, y_result_test = y_result[:split_idx], y_result[split_idx:]
+        y_over25_train, y_over25_test = y_over25[:split_idx], y_over25[split_idx:]
+        y_btts_train, y_btts_test = y_btts[:split_idx], y_btts[split_idx:]
+        y_goal_diff_train, y_goal_diff_test = y_goal_diff[:split_idx], y_goal_diff[split_idx:]
 
         # Corners
-        y_total_corners_train, y_total_corners_test = y_total_corners[train_idx], y_total_corners[test_idx]
-        y_over_95_corners_train, y_over_95_corners_test = y_over_95_corners[train_idx], y_over_95_corners[test_idx]
-        y_over_105_corners_train, y_over_105_corners_test = y_over_105_corners[train_idx], y_over_105_corners[test_idx]
+        y_total_corners_train, y_total_corners_test = y_total_corners[:split_idx], y_total_corners[split_idx:]
+        y_over_95_corners_train, y_over_95_corners_test = y_over_95_corners[:split_idx], y_over_95_corners[split_idx:]
+        y_over_105_corners_train, y_over_105_corners_test = y_over_105_corners[:split_idx], y_over_105_corners[split_idx:]
 
         # Tiros
-        y_total_shots_train, y_total_shots_test = y_total_shots[train_idx], y_total_shots[test_idx]
-        y_total_shots_on_target_train, y_total_shots_on_target_test = y_total_shots_on_target[train_idx], y_total_shots_on_target[test_idx]
+        y_total_shots_train, y_total_shots_test = y_total_shots[:split_idx], y_total_shots[split_idx:]
+        y_total_shots_on_target_train, y_total_shots_on_target_test = y_total_shots_on_target[:split_idx], y_total_shots_on_target[split_idx:]
+
+        # Show date ranges for transparency
+        if len(df) > 0 and 'utc_date' in df.columns:
+            train_dates = df.iloc[:split_idx]['utc_date']
+            test_dates = df.iloc[split_idx:]['utc_date']
+            print(f"Train period: {train_dates.min()} to {train_dates.max()}")
+            print(f"Test period: {test_dates.min()} to {test_dates.max()}")
 
         print(f"Train: {len(X_train)}, Test: {len(X_test)}")
 
@@ -454,48 +558,54 @@ class EnhancedPredictor:
         results = {}
 
         # 1. RESULTADO
-        self.models['result'], acc = self.train_ensemble_result_model(
+        self.models['result'], result_metrics = self.train_ensemble_result_model(
             X_train, y_result_train, X_test, y_result_test
         )
-        results['result'] = acc
+        results['result'] = result_metrics
 
         # 2. OVER 2.5
-        self.models['over_25'], acc = self.train_binary_model(
+        self.models['over_25'], over25_metrics = self.train_binary_model(
             X_train, y_over25_train, X_test, y_over25_test, 'Over 2.5'
         )
-        results['over_25'] = acc
+        results['over_25'] = over25_metrics
 
         # 3. BTTS
-        self.models['btts'], acc = self.train_binary_model(
+        self.models['btts'], btts_metrics = self.train_binary_model(
             X_train, y_btts_train, X_test, y_btts_test, 'BTTS'
         )
-        results['btts'] = acc
+        results['btts'] = btts_metrics
 
-        # 4. TOTAL CORNERS (Regresión)
+        # 4. GOAL DIFFERENCE (Asian Handicap - Regression)
+        self.models['goal_difference'], mae_gd = self.train_regression_model(
+            X_train, y_goal_diff_train, X_test, y_goal_diff_test, 'Goal Difference (Handicap)'
+        )
+        results['goal_difference'] = mae_gd
+
+        # 5. TOTAL CORNERS (Regresión)
         self.models['total_corners'], mae = self.train_regression_model(
             X_train, y_total_corners_train, X_test, y_total_corners_test, 'Total Corners'
         )
         results['total_corners'] = mae
 
-        # 5. OVER 9.5 CORNERS
-        self.models['over_95_corners'], acc = self.train_binary_model(
+        # 6. OVER 9.5 CORNERS
+        self.models['over_95_corners'], over95_metrics = self.train_binary_model(
             X_train, y_over_95_corners_train, X_test, y_over_95_corners_test, 'Over 9.5 Corners'
         )
-        results['over_95_corners'] = acc
+        results['over_95_corners'] = over95_metrics
 
-        # 6. OVER 10.5 CORNERS
-        self.models['over_105_corners'], acc = self.train_binary_model(
+        # 7. OVER 10.5 CORNERS
+        self.models['over_105_corners'], over105_metrics = self.train_binary_model(
             X_train, y_over_105_corners_train, X_test, y_over_105_corners_test, 'Over 10.5 Corners'
         )
-        results['over_105_corners'] = acc
+        results['over_105_corners'] = over105_metrics
 
-        # 7. TOTAL TIROS (Regresión)
+        # 8. TOTAL TIROS (Regresión)
         self.models['total_shots'], mae = self.train_regression_model(
             X_train, y_total_shots_train, X_test, y_total_shots_test, 'Total Shots'
         )
         results['total_shots'] = mae
 
-        # 8. TOTAL TIROS A PUERTA (Regresión)
+        # 9. TOTAL TIROS A PUERTA (Regresión)
         self.models['total_shots_on_target'], mae = self.train_regression_model(
             X_train, y_total_shots_on_target_train, X_test, y_total_shots_on_target_test, 'Total Shots on Target'
         )
@@ -508,23 +618,51 @@ class EnhancedPredictor:
         self.stats['avg_total_shots_on_target'] = df['total_shots_on_target'].mean()
 
         # Resumen
-        print("\n" + "="*70)
-        print("RESUMEN DE ENTRENAMIENTO")
-        print("="*70)
+        print("\n" + "="*80)
+        print("RESUMEN DE ENTRENAMIENTO - MÉTRICAS COMPLETAS")
+        print("="*80)
 
-        # Modelos de clasificación (Accuracy)
+        # Modelos de clasificación - Mostrar todas las métricas
         classification_models = ['result', 'over_25', 'btts', 'over_95_corners', 'over_105_corners']
-        print("\nCLASIFICACION (Accuracy):")
-        for model_name, metric in results.items():
-            if model_name in classification_models:
-                print(f"  {model_name:25s} {metric:.4f} ({metric*100:.1f}%)")
+        print("\nCLASIFICACIÓN:")
+        print(f"{'Model':<25} {'Accuracy':<12} {'Log Loss':<12} {'Brier':<12} {'RPS':<12}")
+        print("-" * 80)
+
+        for model_name in classification_models:
+            if model_name in results:
+                metric = results[model_name]
+                if isinstance(metric, dict):
+                    acc = metric.get('accuracy', 0)
+                    logloss = metric.get('log_loss', 0)
+                    brier = metric.get('brier', 0)
+                    rps = metric.get('rps', 0) if 'rps' in metric else 0
+                    print(f"{model_name:<25} {acc:.4f} ({acc*100:4.1f}%)  {logloss:<12.4f} {brier:<12.4f} {rps:<12.4f}")
+                else:
+                    # Legacy format (just accuracy)
+                    print(f"{model_name:<25} {metric:.4f} ({metric*100:4.1f}%)")
+
+        print("\n📊 Interpretación de métricas:")
+        print("  • Accuracy: % de predicciones correctas (mayor es mejor)")
+        print("  • Log Loss: Penaliza predicciones confiadas incorrectas (menor es mejor, <0.95 excelente)")
+        print("  • Brier: Calibración de probabilidades (menor es mejor, <0.22 bueno)")
+        print("  • RPS: Para resultados ordinales H/D/A (menor es mejor, <0.20 excelente)")
 
         # Modelos de regresión (MAE)
-        regression_models = ['total_corners', 'total_shots', 'total_shots_on_target']
-        print("\nREGRESION (MAE - Error Absoluto Medio):")
-        for model_name, metric in results.items():
-            if model_name in regression_models:
-                print(f"  {model_name:25s} {metric:.2f}")
+        regression_models = ['goal_difference', 'total_corners', 'total_shots', 'total_shots_on_target']
+        print("\n\nREGRESIÓN (MAE - Error Absoluto Medio):")
+        print(f"{'Model':<35} {'MAE':<10} {'Purpose':<30}")
+        print("-" * 80)
+        purposes = {
+            'goal_difference': 'Asian Handicap betting',
+            'total_corners': 'Corners O/U markets',
+            'total_shots': 'Shots totals',
+            'total_shots_on_target': 'Shots on target totals'
+        }
+        for model_name in regression_models:
+            if model_name in results:
+                metric = results[model_name]
+                purpose = purposes.get(model_name, '')
+                print(f"{model_name:<35} {metric:.2f}      {purpose}")
 
         # Estadísticas
         print("\nESTADISTICAS PROMEDIO:")
@@ -537,10 +675,191 @@ class EnhancedPredictor:
 
         return results
 
-    def predict_match(self, home_team_id: int, away_team_id: int,
-                     match_date: datetime, competition_id: int, season: int) -> Dict:
-        """Hacer predicción para un partido"""
+    def goal_diff_to_handicap_probs(self, predicted_goal_diff: float,
+                                    std_dev: float = 1.4) -> Dict[str, Dict[str, float]]:
+        """
+        Convert predicted goal difference to Asian Handicap probabilities.
 
+        Uses normal distribution assumption for goal difference.
+        Historical data shows std_dev ~1.4 goals for football matches.
+
+        Args:
+            predicted_goal_diff: Predicted home_goals - away_goals (e.g., 0.8)
+            std_dev: Standard deviation of goal difference (default: 1.4)
+
+        Returns:
+            Dictionary with handicap probabilities for common lines:
+            {
+                'home_minus_05': {'home': 0.72, 'away': 0.28},  # Home -0.5
+                'home_minus_15': {'home': 0.52, 'away': 0.48},  # Home -1.5
+                'away_plus_05': {'home': 0.72, 'away': 0.28},  # Away +0.5 (same as Home -0.5)
+                ...
+            }
+
+        Example:
+            >>> probs = goal_diff_to_handicap_probs(0.8)
+            >>> print(f"Home -0.5: {probs['home_minus_05']['home']:.1%}")
+            Home -0.5: 72.0%  # Home team wins with 0.5 handicap
+        """
+        # Calculate probabilities using cumulative distribution function
+        handicaps = {}
+
+        # Home handicaps (negative means home must win by more)
+        # Home -0.5: Home must win
+        handicaps['home_minus_05'] = {
+            'home': float(1 - norm.cdf(0, predicted_goal_diff, std_dev)),
+            'away': float(norm.cdf(0, predicted_goal_diff, std_dev))
+        }
+
+        # Home -1.5: Home must win by 2+
+        handicaps['home_minus_15'] = {
+            'home': float(1 - norm.cdf(1, predicted_goal_diff, std_dev)),
+            'away': float(norm.cdf(1, predicted_goal_diff, std_dev))
+        }
+
+        # Home -2.5: Home must win by 3+
+        handicaps['home_minus_25'] = {
+            'home': float(1 - norm.cdf(2, predicted_goal_diff, std_dev)),
+            'away': float(norm.cdf(2, predicted_goal_diff, std_dev))
+        }
+
+        # Away handicaps (positive means away gets advantage)
+        # Away +0.5: Away wins or draws
+        handicaps['away_plus_05'] = {
+            'home': float(norm.cdf(0, predicted_goal_diff, std_dev)),
+            'away': float(1 - norm.cdf(0, predicted_goal_diff, std_dev))
+        }
+
+        # Away +1.5: Away loses by 1 or less (includes wins and draws)
+        handicaps['away_plus_15'] = {
+            'home': float(norm.cdf(1, predicted_goal_diff, std_dev)),
+            'away': float(1 - norm.cdf(1, predicted_goal_diff, std_dev))
+        }
+
+        # Away +2.5: Away loses by 2 or less
+        handicaps['away_plus_25'] = {
+            'home': float(norm.cdf(2, predicted_goal_diff, std_dev)),
+            'away': float(1 - norm.cdf(2, predicted_goal_diff, std_dev))
+        }
+
+        # European Handicap: Home -1 (half stake refund on draw)
+        # P(home wins by 2+) + 0.5 * P(home wins by 1)
+        prob_win_by_2_plus = 1 - norm.cdf(1.5, predicted_goal_diff, std_dev)
+        prob_win_by_1 = norm.cdf(1.5, predicted_goal_diff, std_dev) - norm.cdf(0.5, predicted_goal_diff, std_dev)
+        handicaps['euro_home_minus_1'] = {
+            'home': float(prob_win_by_2_plus + 0.5 * prob_win_by_1),
+            'push': float(prob_win_by_1),  # Stake returned
+            'away': float(norm.cdf(0.5, predicted_goal_diff, std_dev))
+        }
+
+        return handicaps
+
+    def estimate_match_xg(self, home_team_id: int, away_team_id: int,
+                          competition_id: int, season: int, match_date: datetime,
+                          features: Dict = None) -> tuple:
+        """
+        Estimate expected goals (xG) for both teams.
+
+        Uses recent match statistics preferring xG when available,
+        falling back to actual goals. Adjusts for venue (home/away).
+
+        Args:
+            home_team_id: Home team ID
+            away_team_id: Away team ID
+            competition_id: Competition ID
+            season: Season year
+            match_date: Match date (to prevent data leakage)
+            features: Optional pre-calculated features dict
+
+        Returns:
+            Tuple (home_xg, away_xg) estimated for this match
+        """
+        # If features provided, use them for faster estimation
+        if features:
+            # Estimate from form features
+            home_gf = features.get('home_form_gf', 1.4)
+            home_ga = features.get('home_form_ga', 1.4)
+            away_gf = features.get('away_form_gf', 1.4)
+            away_ga = features.get('away_form_ga', 1.4)
+
+            # Home team xG = (home attack + away defense weakness) / 2
+            home_xg = (home_gf + away_ga) / 2.0
+
+            # Away team xG = (away attack + home defense weakness) / 2
+            away_xg = (away_gf + home_ga) / 2.0
+
+        else:
+            # Fallback: query recent matches
+            from predictions.models import Match as MatchModel
+            from django.db.models import Q
+
+            n_matches = 10
+
+            # Home team at home
+            home_matches = MatchModel.objects.filter(
+                home_team_id=home_team_id,
+                competition_id=competition_id,
+                season=season,
+                status='FINISHED',
+                utc_date__lt=match_date
+            ).order_by('-utc_date')[:n_matches]
+
+            home_gf_list = []
+            home_ga_list = []
+            for m in home_matches:
+                xg_for = m.home_xg if m.home_xg is not None else (m.home_score or 0)
+                xg_against = m.away_xg if m.away_xg is not None else (m.away_score or 0)
+                home_gf_list.append(xg_for)
+                home_ga_list.append(xg_against)
+
+            # Away team away
+            away_matches = MatchModel.objects.filter(
+                away_team_id=away_team_id,
+                competition_id=competition_id,
+                season=season,
+                status='FINISHED',
+                utc_date__lt=match_date
+            ).order_by('-utc_date')[:n_matches]
+
+            away_gf_list = []
+            away_ga_list = []
+            for m in away_matches:
+                xg_for = m.away_xg if m.away_xg is not None else (m.away_score or 0)
+                xg_against = m.home_xg if m.home_xg is not None else (m.home_score or 0)
+                away_gf_list.append(xg_for)
+                away_ga_list.append(xg_against)
+
+            home_gf = np.mean(home_gf_list) if home_gf_list else 1.4
+            home_ga = np.mean(home_ga_list) if home_ga_list else 1.4
+            away_gf = np.mean(away_gf_list) if away_gf_list else 1.4
+            away_ga = np.mean(away_ga_list) if away_ga_list else 1.4
+
+            home_xg = (home_gf + away_ga) / 2.0
+            away_xg = (away_gf + home_ga) / 2.0
+
+        # Sanity bounds (extremely rare to have xG < 0.3 or > 3.5)
+        home_xg = np.clip(home_xg, 0.3, 3.5)
+        away_xg = np.clip(away_xg, 0.3, 3.5)
+
+        return (float(home_xg), float(away_xg))
+
+    def predict_match(self, home_team_id: int, away_team_id: int,
+                     match_date: datetime, competition_id: int, season: int,
+                     use_ensemble: bool = True) -> Dict:
+        """
+        Generate predictions for a match using ML models.
+
+        Args:
+            home_team_id: Home team ID
+            away_team_id: Away team ID
+            match_date: Match date
+            competition_id: Competition ID
+            season: Season year
+            use_ensemble: If True, ensemble ML with Poisson baseline (RECOMMENDED)
+
+        Returns:
+            Dictionary with predictions for all markets
+        """
         # Crear match temporal
         temp_match = Match(
             home_team_id=home_team_id,
@@ -559,31 +878,103 @@ class EnhancedPredictor:
 
         predictions = {}
 
-        # RESULTADO
+        # Estimate xG for Poisson ensemble
+        home_xg, away_xg = self.estimate_match_xg(
+            home_team_id, away_team_id, competition_id, season, match_date, features
+        )
+
+        # Get Poisson baseline predictions (if ensemble enabled)
+        if use_ensemble:
+            poisson_probs = self.poisson_model.predict_match_outcome(home_xg, away_xg)
+
+        # RESULTADO (Match Winner)
         if self.models['result']:
-            probs = self.models['result'].predict_proba(X)[0]
-            predictions['result'] = {
-                'home_win': float(probs[0]),
-                'draw': float(probs[1]),
-                'away_win': float(probs[2]),
-                'most_likely': ['H', 'D', 'A'][np.argmax(probs)]
-            }
+            ml_probs = self.models['result'].predict_proba(X)[0]
+
+            if use_ensemble:
+                # ENSEMBLE: 70% ML + 30% Poisson
+                w = self.ensemble_weights['result']
+                home_win = w['ml'] * ml_probs[0] + w['poisson'] * poisson_probs['home_win']
+                draw = w['ml'] * ml_probs[1] + w['poisson'] * poisson_probs['draw']
+                away_win = w['ml'] * ml_probs[2] + w['poisson'] * poisson_probs['away_win']
+
+                # Normalize to ensure sum = 1.0
+                total = home_win + draw + away_win
+                home_win /= total
+                draw /= total
+                away_win /= total
+
+                predictions['result'] = {
+                    'home_win': float(home_win),
+                    'draw': float(draw),
+                    'away_win': float(away_win),
+                    'most_likely': ['H', 'D', 'A'][np.argmax([home_win, draw, away_win])],
+                    'ml_home_win': float(ml_probs[0]),  # Include raw ML for comparison
+                    'poisson_home_win': float(poisson_probs['home_win']),  # Include Poisson
+                    'ensemble': True
+                }
+            else:
+                # Pure ML (no ensemble)
+                predictions['result'] = {
+                    'home_win': float(ml_probs[0]),
+                    'draw': float(ml_probs[1]),
+                    'away_win': float(ml_probs[2]),
+                    'most_likely': ['H', 'D', 'A'][np.argmax(ml_probs)],
+                    'ensemble': False
+                }
 
         # OVER 2.5
         if self.models['over_25']:
-            prob = self.models['over_25'].predict_proba(X)[0]
-            predictions['over_25'] = {
-                'no': float(prob[0]),
-                'yes': float(prob[1])
-            }
+            ml_prob = self.models['over_25'].predict_proba(X)[0]
 
-        # BTTS
+            if use_ensemble:
+                # ENSEMBLE: 70% ML + 30% Poisson
+                w = self.ensemble_weights['over_25']
+                prob_over = w['ml'] * ml_prob[1] + w['poisson'] * poisson_probs['over_25']
+
+                predictions['over_25'] = {
+                    'no': float(1 - prob_over),
+                    'yes': float(prob_over),
+                    'ml_over': float(ml_prob[1]),
+                    'poisson_over': float(poisson_probs['over_25']),
+                    'ensemble': True
+                }
+            else:
+                predictions['over_25'] = {
+                    'no': float(ml_prob[0]),
+                    'yes': float(ml_prob[1]),
+                    'ensemble': False
+                }
+
+        # BTTS (Both Teams to Score)
         if self.models['btts']:
-            prob = self.models['btts'].predict_proba(X)[0]
-            predictions['btts'] = {
-                'no': float(prob[0]),
-                'yes': float(prob[1])
-            }
+            ml_prob = self.models['btts'].predict_proba(X)[0]
+
+            if use_ensemble:
+                # ENSEMBLE: 40% ML + 60% Poisson (Poisson more reliable for BTTS)
+                w = self.ensemble_weights['btts']
+                prob_yes = w['ml'] * ml_prob[1] + w['poisson'] * poisson_probs['btts']
+
+                predictions['btts'] = {
+                    'no': float(1 - prob_yes),
+                    'yes': float(prob_yes),
+                    'ml_btts': float(ml_prob[1]),
+                    'poisson_btts': float(poisson_probs['btts']),
+                    'ensemble': True
+                }
+            else:
+                predictions['btts'] = {
+                    'no': float(ml_prob[0]),
+                    'yes': float(ml_prob[1]),
+                    'ensemble': False
+                }
+
+        # Add estimated xG to predictions
+        predictions['xg'] = {
+            'home_xg': float(home_xg),
+            'away_xg': float(away_xg),
+            'total_xg': float(home_xg + away_xg)
+        }
 
         # CORNERS - Total predicho
         if self.models['total_corners']:
@@ -625,7 +1016,62 @@ class EnhancedPredictor:
                 'avg': float(self.stats.get('avg_total_shots_on_target', 9.0))
             }
 
+        # ASIAN HANDICAP (NEW in Phase 2)
+        if self.models['goal_difference']:
+            predicted_goal_diff = self.models['goal_difference'].predict(X)[0]
+
+            # Convert to handicap probabilities
+            handicap_probs = self.goal_diff_to_handicap_probs(predicted_goal_diff)
+
+            predictions['handicap'] = {
+                'predicted_goal_diff': float(predicted_goal_diff),
+                'probabilities': handicap_probs,
+                'recommended_lines': self._get_recommended_handicap_lines(predicted_goal_diff, handicap_probs)
+            }
+
         return predictions
+
+    def _get_recommended_handicap_lines(self, goal_diff: float, handicap_probs: Dict) -> List[str]:
+        """
+        Suggest which handicap lines to consider based on predicted goal difference.
+
+        Args:
+            goal_diff: Predicted goal difference
+            handicap_probs: Handicap probabilities from goal_diff_to_handicap_probs
+
+        Returns:
+            List of recommended handicap lines to bet
+        """
+        recommendations = []
+
+        # Strong home favorite (goal diff > 1.5)
+        if goal_diff > 1.5:
+            if handicap_probs['home_minus_15']['home'] > 0.6:
+                recommendations.append('home_minus_15')  # Home -1.5
+            else:
+                recommendations.append('home_minus_05')  # Home -0.5 (safer)
+
+        # Moderate home favorite (0.5 < goal diff <= 1.5)
+        elif goal_diff > 0.5:
+            recommendations.append('home_minus_05')  # Home -0.5
+
+        # Close match (-0.5 < goal diff <= 0.5)
+        elif abs(goal_diff) <= 0.5:
+            recommendations.append('away_plus_05')  # Away +0.5 (safer)
+            recommendations.append('home_minus_05')  # Consider both sides
+
+        # Moderate away favorite (-1.5 < goal diff <= -0.5)
+        elif goal_diff < -0.5:
+            recommendations.append('away_plus_05')  # Away +0.5
+
+        # Strong away favorite (goal diff < -1.5)
+        else:
+            if handicap_probs['away_plus_15']['away'] > 0.6:
+                recommendations.append('away_plus_15')  # Away +1.5
+            else:
+                recommendations.append('away_plus_05')  # Away +0.5 (safer)
+
+        return recommendations
 
     def save_models(self, path: str = 'enhanced_models.pkl'):
         """Guardar modelos"""

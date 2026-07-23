@@ -5,7 +5,7 @@ Uso: python manage.py import_leagues --years 2015-2024
 
 from django.core.management.base import BaseCommand
 from django.utils import timezone
-from predictions.models import Competition, Team, Match
+from predictions.models import Competition, Team, Match, MatchOdds
 import requests
 import pandas as pd
 from io import StringIO
@@ -252,148 +252,83 @@ class Command(BaseCommand):
                     if 'ABP' in row and pd.notna(row['ABP']):
                         match.booking_points_away = int(row['ABP'])
 
-                    # Betting Odds - Match Result (1X2)
-                    # Market aggregates
-                    if 'MaxH' in row and pd.notna(row['MaxH']):
-                        match.max_odds_home = float(row['MaxH'])
-                    if 'MaxD' in row and pd.notna(row['MaxD']):
-                        match.max_odds_draw = float(row['MaxD'])
-                    if 'MaxA' in row and pd.notna(row['MaxA']):
-                        match.max_odds_away = float(row['MaxA'])
-                    if 'AvgH' in row and pd.notna(row['AvgH']):
-                        match.avg_odds_home = float(row['AvgH'])
-                    if 'AvgD' in row and pd.notna(row['AvgD']):
-                        match.avg_odds_draw = float(row['AvgD'])
-                    if 'AvgA' in row and pd.notna(row['AvgA']):
-                        match.avg_odds_away = float(row['AvgA'])
+                    # --- Betting Odds: save to MatchOdds (separate model) ---
+                    # Helper: read float or None safely
+                    def _f(col):
+                        val = row.get(col)
+                        try:
+                            return float(val) if pd.notna(val) else None
+                        except (TypeError, ValueError):
+                            return None
 
-                    # Bet365 odds
-                    if 'B365H' in row and pd.notna(row['B365H']):
-                        match.b365_odds_home = float(row['B365H'])
-                    if 'B365D' in row and pd.notna(row['B365D']):
-                        match.b365_odds_draw = float(row['B365D'])
-                    if 'B365A' in row and pd.notna(row['B365A']):
-                        match.b365_odds_away = float(row['B365A'])
+                    odds_data = {}
 
-                    # Pinnacle odds (PSH/PSD/PSA or PH/PD/PA)
-                    if 'PSH' in row and pd.notna(row['PSH']):
-                        match.ps_odds_home = float(row['PSH'])
-                    elif 'PH' in row and pd.notna(row['PH']):
-                        match.ps_odds_home = float(row['PH'])
-                    if 'PSD' in row and pd.notna(row['PSD']):
-                        match.ps_odds_draw = float(row['PSD'])
-                    elif 'PD' in row and pd.notna(row['PD']):
-                        match.ps_odds_draw = float(row['PD'])
-                    if 'PSA' in row and pd.notna(row['PSA']):
-                        match.ps_odds_away = float(row['PSA'])
-                    elif 'PA' in row and pd.notna(row['PA']):
-                        match.ps_odds_away = float(row['PA'])
+                    # 1X2 pre-match — Pinnacle (column changed over seasons)
+                    odds_data['pinnacle_home'] = _f('PSH') or _f('PH')
+                    odds_data['pinnacle_draw'] = _f('PSD') or _f('PD')
+                    odds_data['pinnacle_away'] = _f('PSA') or _f('PA')
 
-                    # William Hill odds
-                    if 'WHH' in row and pd.notna(row['WHH']):
-                        match.wh_odds_home = float(row['WHH'])
-                    if 'WHD' in row and pd.notna(row['WHD']):
-                        match.wh_odds_draw = float(row['WHD'])
-                    if 'WHA' in row and pd.notna(row['WHA']):
-                        match.wh_odds_away = float(row['WHA'])
+                    # 1X2 pre-match — Bet365
+                    odds_data['b365_home'] = _f('B365H')
+                    odds_data['b365_draw'] = _f('B365D')
+                    odds_data['b365_away'] = _f('B365A')
 
-                    # Betfair odds
-                    if 'BFH' in row and pd.notna(row['BFH']):
-                        match.bf_odds_home = float(row['BFH'])
-                    if 'BFD' in row and pd.notna(row['BFD']):
-                        match.bf_odds_draw = float(row['BFD'])
-                    if 'BFA' in row and pd.notna(row['BFA']):
-                        match.bf_odds_away = float(row['BFA'])
+                    # 1X2 pre-match — market aggregates
+                    odds_data['avg_home'] = _f('AvgH') or _f('BbAvH')
+                    odds_data['avg_draw'] = _f('AvgD') or _f('BbAvD')
+                    odds_data['avg_away'] = _f('AvgA') or _f('BbAvA')
+                    odds_data['max_home'] = _f('MaxH') or _f('BbMxH')
+                    odds_data['max_draw'] = _f('MaxD') or _f('BbMxD')
+                    odds_data['max_away'] = _f('MaxA') or _f('BbMxA')
 
-                    # Betbrain aggregates
-                    if 'Bb1X2' in row and pd.notna(row['Bb1X2']):
-                        match.betbrain_num_bookmakers = int(row['Bb1X2'])
-                    if 'BbMxH' in row and pd.notna(row['BbMxH']):
-                        match.betbrain_max_odds_home = float(row['BbMxH'])
-                    if 'BbMxD' in row and pd.notna(row['BbMxD']):
-                        match.betbrain_max_odds_draw = float(row['BbMxD'])
-                    if 'BbMxA' in row and pd.notna(row['BbMxA']):
-                        match.betbrain_max_odds_away = float(row['BbMxA'])
-                    if 'BbAvH' in row and pd.notna(row['BbAvH']):
-                        match.betbrain_avg_odds_home = float(row['BbAvH'])
-                    if 'BbAvD' in row and pd.notna(row['BbAvD']):
-                        match.betbrain_avg_odds_draw = float(row['BbAvD'])
-                    if 'BbAvA' in row and pd.notna(row['BbAvA']):
-                        match.betbrain_avg_odds_away = float(row['BbAvA'])
+                    # 1X2 CLOSING (available in more recent seasons)
+                    odds_data['pinnacle_c_home'] = _f('PSCH')
+                    odds_data['pinnacle_c_draw'] = _f('PSCD')
+                    odds_data['pinnacle_c_away'] = _f('PSCA')
+                    odds_data['b365_c_home'] = _f('B365CH')
+                    odds_data['b365_c_draw'] = _f('B365CD')
+                    odds_data['b365_c_away'] = _f('B365CA')
+                    odds_data['avg_c_home'] = _f('AvgCH')
+                    odds_data['avg_c_draw'] = _f('AvgCD')
+                    odds_data['avg_c_away'] = _f('AvgCA')
+                    odds_data['max_c_home'] = _f('MaxCH')
+                    odds_data['max_c_draw'] = _f('MaxCD')
+                    odds_data['max_c_away'] = _f('MaxCA')
 
-                    # Betting Odds - Over/Under 2.5 Goals
-                    if 'Max>2.5' in row and pd.notna(row['Max>2.5']):
-                        match.max_odds_over_25 = float(row['Max>2.5'])
-                    if 'Max<2.5' in row and pd.notna(row['Max<2.5']):
-                        match.max_odds_under_25 = float(row['Max<2.5'])
-                    if 'Avg>2.5' in row and pd.notna(row['Avg>2.5']):
-                        match.avg_odds_over_25 = float(row['Avg>2.5'])
-                    if 'Avg<2.5' in row and pd.notna(row['Avg<2.5']):
-                        match.avg_odds_under_25 = float(row['Avg<2.5'])
+                    # O/U 2.5 pre-match
+                    odds_data['b365_over25'] = _f('B365>2.5')
+                    odds_data['b365_under25'] = _f('B365<2.5')
+                    odds_data['pinnacle_over25'] = _f('P>2.5')
+                    odds_data['pinnacle_under25'] = _f('P<2.5')
+                    odds_data['avg_over25'] = _f('Avg>2.5') or _f('BbAv>2.5')
+                    odds_data['avg_under25'] = _f('Avg<2.5') or _f('BbAv<2.5')
+                    odds_data['max_over25'] = _f('Max>2.5') or _f('BbMx>2.5')
+                    odds_data['max_under25'] = _f('Max<2.5') or _f('BbMx<2.5')
 
-                    # Bet365 O/U 2.5
-                    if 'B365>2.5' in row and pd.notna(row['B365>2.5']):
-                        match.b365_odds_over_25 = float(row['B365>2.5'])
-                    if 'B365<2.5' in row and pd.notna(row['B365<2.5']):
-                        match.b365_odds_under_25 = float(row['B365<2.5'])
+                    # O/U 2.5 CLOSING
+                    odds_data['pinnacle_c_over25'] = _f('PC>2.5')
+                    odds_data['pinnacle_c_under25'] = _f('PC<2.5')
+                    odds_data['b365_c_over25'] = _f('B365C>2.5')
+                    odds_data['b365_c_under25'] = _f('B365C<2.5')
+                    odds_data['avg_c_over25'] = _f('AvgC>2.5')
+                    odds_data['avg_c_under25'] = _f('AvgC<2.5')
 
-                    # Pinnacle O/U 2.5
-                    if 'P>2.5' in row and pd.notna(row['P>2.5']):
-                        match.ps_odds_over_25 = float(row['P>2.5'])
-                    if 'P<2.5' in row and pd.notna(row['P<2.5']):
-                        match.ps_odds_under_25 = float(row['P<2.5'])
+                    # Asian Handicap
+                    odds_data['ah_line'] = _f('AHh')
+                    odds_data['ah_home'] = _f('MaxAHH')
+                    odds_data['ah_away'] = _f('MaxAHA')
+                    odds_data['avg_ah_home'] = _f('AvgAHH') or _f('BbAvAHH')
+                    odds_data['avg_ah_away'] = _f('AvgAHA') or _f('BbAvAHA')
+                    odds_data['b365_ah_line'] = _f('B365AH')
+                    odds_data['b365_ah_home'] = _f('B365AHH')
+                    odds_data['b365_ah_away'] = _f('B365AHA')
 
-                    # Betbrain O/U aggregates
-                    if 'BbOU' in row and pd.notna(row['BbOU']):
-                        match.betbrain_num_ou_bookmakers = int(row['BbOU'])
-                    if 'BbMx>2.5' in row and pd.notna(row['BbMx>2.5']):
-                        match.betbrain_max_odds_over_25 = float(row['BbMx>2.5'])
-                    if 'BbMx<2.5' in row and pd.notna(row['BbMx<2.5']):
-                        match.betbrain_max_odds_under_25 = float(row['BbMx<2.5'])
-                    if 'BbAv>2.5' in row and pd.notna(row['BbAv>2.5']):
-                        match.betbrain_avg_odds_over_25 = float(row['BbAv>2.5'])
-                    if 'BbAv<2.5' in row and pd.notna(row['BbAv<2.5']):
-                        match.betbrain_avg_odds_under_25 = float(row['BbAv<2.5'])
-
-                    # Betting Odds - Asian Handicap
-                    if 'AHh' in row and pd.notna(row['AHh']):
-                        match.asian_handicap_size = float(row['AHh'])
-                    if 'MaxAHH' in row and pd.notna(row['MaxAHH']):
-                        match.max_odds_ah_home = float(row['MaxAHH'])
-                    if 'MaxAHA' in row and pd.notna(row['MaxAHA']):
-                        match.max_odds_ah_away = float(row['MaxAHA'])
-                    if 'AvgAHH' in row and pd.notna(row['AvgAHH']):
-                        match.avg_odds_ah_home = float(row['AvgAHH'])
-                    if 'AvgAHA' in row and pd.notna(row['AvgAHA']):
-                        match.avg_odds_ah_away = float(row['AvgAHA'])
-
-                    # Bet365 Asian Handicap
-                    if 'B365AH' in row and pd.notna(row['B365AH']):
-                        match.b365_ah_size = float(row['B365AH'])
-                    if 'B365AHH' in row and pd.notna(row['B365AHH']):
-                        match.b365_odds_ah_home = float(row['B365AHH'])
-                    if 'B365AHA' in row and pd.notna(row['B365AHA']):
-                        match.b365_odds_ah_away = float(row['B365AHA'])
-
-                    # Pinnacle Asian Handicap
-                    if 'PAHH' in row and pd.notna(row['PAHH']):
-                        match.ps_odds_ah_home = float(row['PAHH'])
-                    if 'PAHA' in row and pd.notna(row['PAHA']):
-                        match.ps_odds_ah_away = float(row['PAHA'])
-
-                    # Betbrain Asian Handicap aggregates
-                    if 'BbAH' in row and pd.notna(row['BbAH']):
-                        match.betbrain_num_ah_bookmakers = int(row['BbAH'])
-                    if 'BbAHh' in row and pd.notna(row['BbAHh']):
-                        match.betbrain_ah_size = float(row['BbAHh'])
-                    if 'BbMxAHH' in row and pd.notna(row['BbMxAHH']):
-                        match.betbrain_max_odds_ah_home = float(row['BbMxAHH'])
-                    if 'BbMxAHA' in row and pd.notna(row['BbMxAHA']):
-                        match.betbrain_max_odds_ah_away = float(row['BbMxAHA'])
-                    if 'BbAvAHH' in row and pd.notna(row['BbAvAHH']):
-                        match.betbrain_avg_odds_ah_home = float(row['BbAvAHH'])
-                    if 'BbAvAHA' in row and pd.notna(row['BbAvAHA']):
-                        match.betbrain_avg_odds_ah_away = float(row['BbAvAHA'])
+                    # Only save MatchOdds if we got at least one real value
+                    if any(v is not None for v in odds_data.values()):
+                        MatchOdds.objects.update_or_create(
+                            match=match,
+                            defaults={k: v for k, v in odds_data.items() if v is not None}
+                        )
 
                     match.save()
 

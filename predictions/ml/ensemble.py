@@ -87,6 +87,15 @@ class EnsemblePredictor:
             'prob_btts': ml_prediction['btts']['yes'],
         }
 
+        # Mercados adicionales (corners, shots) - solo ML, no Poisson
+        additional_markets = {
+            'predicted_corners': ml_prediction.get('total_corners', {}).get('predicted'),
+            'prob_over_95_corners': ml_prediction.get('over_95_corners', {}).get('yes'),
+            'prob_over_105_corners': ml_prediction.get('over_105_corners', {}).get('yes'),
+            'predicted_shots': ml_prediction.get('total_shots', {}).get('predicted'),
+            'predicted_shots_on_target': ml_prediction.get('total_shots_on_target', {}).get('predicted'),
+        }
+
         # 2. Predicción Poisson/Dixon-Coles
         poisson_prediction = self._predict_poisson(match)
 
@@ -94,6 +103,7 @@ class EnsemblePredictor:
             # Si no hay parámetros Poisson, usar solo ML
             return {
                 **ml_flat,
+                **additional_markets,
                 'method': 'ml_only',
                 'confidence': 60,
                 'ml_probs': ml_flat,
@@ -105,6 +115,9 @@ class EnsemblePredictor:
 
         # 4. Calcular confianza basada en acuerdo entre modelos
         confidence = self._calculate_confidence(ml_flat, poisson_prediction)
+
+        # Agregar mercados adicionales al resultado combinado
+        combined.update(additional_markets)
 
         combined['method'] = 'ensemble'
         combined['confidence'] = confidence
@@ -316,26 +329,30 @@ class EnsemblePredictor:
 
 class ValueBetDetector:
     """
-    Detecta apuestas de valor comparando probabilidades del ensemble vs odds de bookmakers
+    Detecta apuestas de valor comparando probabilidades del ensemble vs odds de bookmakers.
 
-    Value Bet = Probabilidad del modelo > Probabilidad implícita en las odds
+    Value Bet = Probabilidad del modelo > Probabilidad JUSTA del mercado (de-vigged).
+
+    Reads odds from MatchOdds (populated by import_leagues / The Odds API flow).
+    Uses de-vigged fair probabilities — not raw 1/odds — to properly remove the
+    bookmaker margin before calculating edge.
     """
 
     def __init__(self, ensemble: EnsemblePredictor, min_edge: float = 0.05):
         """
         Args:
             ensemble: EnsemblePredictor configurado
-            min_edge: Edge mínimo para considerar value bet (default: 5%)
+            min_edge: Edge minimo para considerar value bet (default: 5%)
         """
         self.ensemble = ensemble
         self.min_edge = min_edge
 
     def find_value_bets(self, match: Match) -> list:
         """
-        Encuentra apuestas de valor para un partido
+        Encuentra apuestas de valor para un partido.
 
         Args:
-            match: Match object con odds disponibles
+            match: Match object. Must have a related MatchOdds record.
 
         Returns:
             Lista de value bets detectadas:
@@ -343,86 +360,92 @@ class ValueBetDetector:
                 {
                     'market': 'home_win',
                     'model_prob': 0.55,
-                    'implied_prob': 0.45,
-                    'edge': 0.10,
-                    'odds': 2.22,
-                    'recommended_stake': 2.5  # % del bankroll
+                    'fair_market_prob': 0.46,   # de-vigged, no raw 1/odds
+                    'edge': 0.09,
+                    'odds': 2.15,               # best available (line shopping)
+                    'confidence': 72,
+                    'recommended_stake': 2.5    # % del bankroll
                 }
             ]
         """
+        from predictions.ml.odds_utils import devig_proportional, edge as calc_edge, best_odds
+
         value_bets = []
 
-        # Generar predicción ensemble
+        # Generar prediccion ensemble
         prediction = self.ensemble.predict_match(match)
 
-        # Verificar odds disponibles
-        if not match.odds_b365_home:
+        # Verificar que existen odds reales (MatchOdds model)
+        try:
+            mo = match.matchodds
+        except Exception:
             return []  # Sin odds disponibles
 
-        # Convertir odds a probabilidades implícitas
-        implied_home = 1 / match.odds_b365_home if match.odds_b365_home else 0
-        implied_draw = 1 / match.odds_b365_draw if match.odds_b365_draw else 0
-        implied_away = 1 / match.odds_b365_away if match.odds_b365_away else 0
+        # === 1X2 ===
+        fair_probs = mo.fair_probs_1x2
+        if fair_probs:
+            markets_1x2 = [
+                ('home_win', prediction['prob_home'], fair_probs['home'],
+                 mo.best_1x2('home')),
+                ('draw', prediction['prob_draw'], fair_probs['draw'],
+                 mo.best_1x2('draw')),
+                ('away_win', prediction['prob_away'], fair_probs['away'],
+                 mo.best_1x2('away')),
+            ]
+            for market_name, model_p, fair_p, best_o in markets_1x2:
+                if model_p is None or fair_p is None or best_o is None:
+                    continue
+                e = calc_edge(model_p, fair_p)
+                if e > self.min_edge:
+                    value_bets.append({
+                        'market': market_name,
+                        'model_prob': model_p,
+                        'fair_market_prob': fair_p,
+                        'edge': e,
+                        'odds': best_o,
+                        'confidence': prediction.get('confidence', 70),
+                        'recommended_stake': self._kelly_stake(
+                            model_p, best_o, fraction=0.25
+                        )
+                    })
 
-        # Normalizar (odds incluyen margen de bookmaker)
-        total_implied = implied_home + implied_draw + implied_away
-        if total_implied > 0:
-            implied_home /= total_implied
-            implied_draw /= total_implied
-            implied_away /= total_implied
+        # === OVER 2.5 ===
+        model_over25 = prediction.get('over_25', {}).get('yes')
+        fair_over25 = mo.fair_prob_ou25(over=True)
+        best_over25 = best_odds([mo.pinnacle_over25, mo.b365_over25, mo.avg_over25, mo.max_over25])
+        if model_over25 is not None and fair_over25 is not None and best_over25 is not None:
+            e = calc_edge(model_over25, fair_over25)
+            if e > self.min_edge:
+                value_bets.append({
+                    'market': 'over_25',
+                    'model_prob': model_over25,
+                    'fair_market_prob': fair_over25,
+                    'edge': e,
+                    'odds': best_over25,
+                    'confidence': prediction.get('confidence', 70),
+                    'recommended_stake': self._kelly_stake(
+                        model_over25, best_over25, fraction=0.25
+                    )
+                })
 
-        # Comparar home win
-        edge_home = prediction['prob_home'] - implied_home
-        if edge_home > self.min_edge:
-            value_bets.append({
-                'market': 'home_win',
-                'model_prob': prediction['prob_home'],
-                'implied_prob': implied_home,
-                'edge': edge_home,
-                'odds': match.odds_b365_home,
-                'confidence': prediction.get('confidence', 70),
-                'recommended_stake': self._kelly_stake(
-                    prediction['prob_home'],
-                    match.odds_b365_home,
-                    fraction=0.25
-                )
-            })
-
-        # Comparar draw
-        edge_draw = prediction['prob_draw'] - implied_draw
-        if edge_draw > self.min_edge:
-            value_bets.append({
-                'market': 'draw',
-                'model_prob': prediction['prob_draw'],
-                'implied_prob': implied_draw,
-                'edge': edge_draw,
-                'odds': match.odds_b365_draw,
-                'confidence': prediction.get('confidence', 70),
-                'recommended_stake': self._kelly_stake(
-                    prediction['prob_draw'],
-                    match.odds_b365_draw,
-                    fraction=0.25
-                )
-            })
-
-        # Comparar away win
-        edge_away = prediction['prob_away'] - implied_away
-        if edge_away > self.min_edge:
-            value_bets.append({
-                'market': 'away_win',
-                'model_prob': prediction['prob_away'],
-                'implied_prob': implied_away,
-                'edge': edge_away,
-                'odds': match.odds_b365_away,
-                'confidence': prediction.get('confidence', 70),
-                'recommended_stake': self._kelly_stake(
-                    prediction['prob_away'],
-                    match.odds_b365_away,
-                    fraction=0.25
-                )
-            })
-
-        # TODO: Agregar value bets para Over/Under y BTTS
+        # === UNDER 2.5 ===
+        model_under25 = prediction.get('over_25', {}).get('no')
+        fair_under25 = mo.fair_prob_ou25(over=False)
+        best_under25 = best_odds([mo.pinnacle_under25, mo.b365_under25, mo.avg_under25, mo.max_under25])
+        if model_under25 is not None and fair_under25 is not None and best_under25 is not None:
+            e = calc_edge(model_under25, fair_under25)
+            if e > self.min_edge:
+                value_bets.append({
+                    'market': 'under_25',
+                    'model_prob': model_under25,
+                    'fair_market_prob': fair_under25,
+                    'edge': e,
+                    'odds': best_under25,
+                    'confidence': prediction.get('confidence', 70),
+                    'recommended_stake': self._kelly_stake(
+                        model_under25, best_under25, fraction=0.25
+                    )
+                })
 
         return value_bets
 

@@ -10,6 +10,8 @@ from django.contrib.auth.decorators import login_required
 from django.contrib.auth.forms import UserCreationForm
 from django.contrib import messages
 from django import forms
+from django.views.decorators.csrf import csrf_exempt
+
 from predictions.models import Match, Competition, PlayerStats
 
 
@@ -713,3 +715,1082 @@ from django.core.management import call_command
 
 
 
+
+# ============================================================================
+# BETTING TRACKING VIEWS
+# ============================================================================
+"""
+Betting Tracking Views
+Class-based views for bet management and performance dashboard
+"""
+
+from django.views.generic import ListView, CreateView, UpdateView, DetailView, TemplateView, DeleteView
+from django.contrib.auth.mixins import LoginRequiredMixin
+from django.urls import reverse_lazy
+from django.shortcuts import redirect, get_object_or_404
+from django.contrib import messages
+from django.db.models import Q, Sum, Count, Avg, F, Case, When, DecimalField
+from django.utils import timezone
+from django.http import JsonResponse
+from datetime import timedelta
+from decimal import Decimal
+import json
+
+from predictions.models import Bet, Bankroll, Match, Prediction, Competition
+
+
+# ============================================================================
+# BET LIST VIEW
+# ============================================================================
+
+class BetListView(LoginRequiredMixin, ListView):
+    """
+    Display all bets with filters
+    Filters: status, bet_type, competition, date range, source
+    """
+    model = Bet
+    template_name = 'predictions/bet_list.html'
+    context_object_name = 'bets'
+    paginate_by = 25
+
+    def get_queryset(self):
+        # Get user's bets
+        queryset = Bet.objects.filter(
+            user=self.request.user
+        ).select_related(
+            'match__home_team',
+            'match__away_team',
+            'match__competition',
+            'prediction',
+            'bankroll'
+        ).order_by('-created_at')
+
+        # Apply filters
+        status = self.request.GET.get('status', '')
+        bet_type = self.request.GET.get('bet_type', '')
+        competition = self.request.GET.get('competition', '')
+        source = self.request.GET.get('source', '')
+        date_from = self.request.GET.get('date_from', '')
+        date_to = self.request.GET.get('date_to', '')
+
+        if status:
+            queryset = queryset.filter(status=status)
+        if bet_type:
+            queryset = queryset.filter(bet_type=bet_type)
+        if competition:
+            queryset = queryset.filter(match__competition__code=competition)
+        if source:
+            queryset = queryset.filter(source=source)
+        if date_from:
+            queryset = queryset.filter(created_at__gte=date_from)
+        if date_to:
+            queryset = queryset.filter(created_at__lte=date_to)
+
+        return queryset
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+
+        # Add filter options
+        context['status_choices'] = Bet.BET_STATUS_CHOICES
+        context['bet_type_choices'] = Bet.BET_TYPE_CHOICES
+        context['source_choices'] = Bet.BET_SOURCE_CHOICES
+        context['competitions'] = Competition.objects.all()
+
+        # Add summary statistics
+        user_bets = Bet.objects.filter(user=self.request.user)
+        context['total_bets'] = user_bets.count()
+        context['pending_bets'] = user_bets.filter(status='PENDING').count()
+        context['won_bets'] = user_bets.filter(status='WON').count()
+        context['lost_bets'] = user_bets.filter(status='LOST').count()
+
+        # Calculate win rate
+        settled_count = user_bets.filter(status__in=['WON', 'LOST']).count()
+        if settled_count > 0:
+            context['win_rate'] = (context['won_bets'] / settled_count) * 100
+        else:
+            context['win_rate'] = 0
+
+        # Bankroll info
+        bankroll, created = Bankroll.objects.get_or_create(
+            user=self.request.user,
+            defaults={'initial_balance': Decimal('1000')}
+        )
+        context['bankroll'] = bankroll
+
+        return context
+
+
+# ============================================================================
+# BET CREATE VIEWS
+# ============================================================================
+
+class BetCreateManualView(LoginRequiredMixin, CreateView):
+    """
+    Manual bet creation form
+    User enters all bet details manually
+    """
+    model = Bet
+    template_name = 'predictions/bet_form.html'
+    fields = [
+        'match', 'bet_type', 'stake', 'odds', 'handicap_value',
+        'bookmaker', 'notes'
+    ]
+    success_url = reverse_lazy('predictions:bet_list')
+
+    def form_valid(self, form):
+        # Get or create bankroll
+        bankroll, created = Bankroll.objects.get_or_create(
+            user=self.request.user,
+            defaults={'initial_balance': Decimal('1000')}
+        )
+
+        # Set user and bankroll
+        form.instance.user = self.request.user
+        form.instance.bankroll = bankroll
+        form.instance.source = 'MANUAL'
+
+        # Calculate implied probability and edge if prediction exists
+        match = form.instance.match
+        try:
+            prediction = match.predictions.first()
+
+            if prediction:
+                form.instance.prediction = prediction
+
+                # Calculate based on bet type
+                if form.instance.bet_type == '1X2_HOME':
+                    form.instance.model_probability = prediction.prob_home
+                elif form.instance.bet_type == '1X2_DRAW':
+                    form.instance.model_probability = prediction.prob_draw
+                elif form.instance.bet_type == '1X2_AWAY':
+                    form.instance.model_probability = prediction.prob_away
+                elif form.instance.bet_type == 'OVER_25':
+                    form.instance.model_probability = prediction.prob_over_25
+                elif form.instance.bet_type == 'BTTS_YES':
+                    form.instance.model_probability = prediction.prob_btts
+
+                # Calculate implied probability and edge
+                if form.instance.model_probability:
+                    form.instance.implied_probability = 1 / form.instance.odds
+                    form.instance.edge = form.instance.model_probability - form.instance.implied_probability
+        except Exception as e:
+            pass  # No prediction available
+
+        messages.success(self.request, 'Bet registered successfully!')
+        return super().form_valid(form)
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context['form_title'] = 'Register Manual Bet'
+
+        # Get upcoming matches
+        context['upcoming_matches'] = Match.objects.filter(
+            status__in=['SCHEDULED', 'TIMED'],
+            utc_date__gte=timezone.now()
+        ).select_related(
+            'home_team', 'away_team', 'competition'
+        ).order_by('utc_date')[:50]
+
+        return context
+
+
+# ============================================================================
+# BET DETAIL VIEW
+# ============================================================================
+
+class BetDetailView(LoginRequiredMixin, DetailView):
+    """
+    View individual bet details
+    """
+    model = Bet
+    template_name = 'predictions/bet_detail.html'
+    context_object_name = 'bet'
+
+    def get_queryset(self):
+        # Only show user's own bets
+        return Bet.objects.filter(user=self.request.user).select_related(
+            'match__home_team',
+            'match__away_team',
+            'match__competition',
+            'prediction',
+            'bankroll'
+        )
+
+
+# ============================================================================
+# BET UPDATE VIEW
+# ============================================================================
+
+class BetUpdateView(LoginRequiredMixin, UpdateView):
+    """
+    Edit bet (only if PENDING)
+    """
+    model = Bet
+    template_name = 'predictions/bet_form.html'
+    fields = ['stake', 'odds', 'handicap_value', 'notes']
+    success_url = reverse_lazy('predictions:bet_list')
+
+    def get_queryset(self):
+        # Only allow editing PENDING bets
+        return Bet.objects.filter(
+            user=self.request.user,
+            status='PENDING'
+        )
+
+    def form_valid(self, form):
+        # Recalculate implied probability and edge
+        form.instance.implied_probability = 1 / form.instance.odds
+        if form.instance.model_probability:
+            form.instance.edge = form.instance.model_probability - form.instance.implied_probability
+
+        messages.success(self.request, 'Bet updated successfully!')
+        return super().form_valid(form)
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context['form_title'] = 'Edit Bet'
+        return context
+
+
+# ============================================================================
+# BET DELETE VIEW
+# ============================================================================
+
+class BetDeleteView(LoginRequiredMixin, DeleteView):
+    """
+    Delete bet (only if PENDING)
+    """
+    model = Bet
+    template_name = 'predictions/bet_confirm_delete.html'
+    success_url = reverse_lazy('predictions:bet_list')
+
+    def get_queryset(self):
+        # Only allow deleting PENDING bets
+        return Bet.objects.filter(
+            user=self.request.user,
+            status='PENDING'
+        )
+
+    def delete(self, request, *args, **kwargs):
+        messages.success(request, 'Bet deleted successfully!')
+        return super().delete(request, *args, **kwargs)
+
+
+# ============================================================================
+# BET SETTLE VIEW
+# ============================================================================
+
+class BetSettleView(LoginRequiredMixin, TemplateView):
+    """
+    Settle bet manually (mark as WON/LOST/VOID)
+    Also supports auto-settle based on match result
+    """
+    template_name = 'predictions/bet_settle.html'
+
+    def get(self, request, pk):
+        bet = get_object_or_404(Bet, pk=pk, user=request.user)
+
+        # Try auto-settle if match is finished
+        if bet.match.status == 'FINISHED' and not bet.is_settled:
+            result = bet.settle()
+            if result:
+                messages.success(request, f'Bet auto-settled as {bet.status}')
+                return redirect('predictions:bet_detail', pk=pk)
+
+        return self.render_to_response({'bet': bet})
+
+    def post(self, request, pk):
+        bet = get_object_or_404(Bet, pk=pk, user=request.user)
+
+        status = request.POST.get('status')
+        if status in ['WON', 'LOST', 'VOID', 'PUSH']:
+            bet.status = status
+            bet.settled_at = timezone.now()
+            bet.save()
+
+            messages.success(request, f'Bet marked as {status}')
+        else:
+            messages.error(request, 'Invalid status')
+
+        return redirect('predictions:bet_detail', pk=pk)
+
+
+# ============================================================================
+# DASHBOARD VIEW
+# ============================================================================
+
+class DashboardView(LoginRequiredMixin, TemplateView):
+    """
+    Performance dashboard with charts and metrics
+    """
+    template_name = 'predictions/dashboard.html'
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+
+        user_bets = Bet.objects.filter(user=self.request.user)
+
+        # Get bankroll
+        bankroll, _ = Bankroll.objects.get_or_create(
+            user=self.request.user,
+            defaults={'initial_balance': Decimal('1000')}
+        )
+        context['bankroll'] = bankroll
+
+        # Basic metrics
+        context['total_bets'] = user_bets.count()
+        settled_bets = user_bets.filter(status__in=['WON', 'LOST'])
+        context['settled_count'] = settled_bets.count()
+        context['pending_count'] = user_bets.filter(status='PENDING').count()
+
+        won_count = user_bets.filter(status='WON').count()
+        lost_count = user_bets.filter(status='LOST').count()
+
+        context['won_count'] = won_count
+        context['lost_count'] = lost_count
+
+        # Win rate
+        if context['settled_count'] > 0:
+            context['win_rate'] = (won_count / context['settled_count']) * 100
+        else:
+            context['win_rate'] = 0
+
+        # Profit/Loss
+        context['profit_loss'] = bankroll.profit_loss
+        context['roi'] = bankroll.roi
+
+        # Yield (profit / total staked * 100)
+        total_staked = bankroll.total_staked
+        context['total_staked'] = total_staked
+        if total_staked > 0:
+            context['yield'] = (float(bankroll.profit_loss) / float(total_staked)) * 100
+        else:
+            context['yield'] = 0
+
+        # Analysis by market (bet_type)
+        market_stats = settled_bets.values('bet_type').annotate(
+            count=Count('id'),
+            won=Count('id', filter=Q(status='WON')),
+            total_staked=Sum('stake'),
+            total_profit=Sum(
+                Case(
+                    When(status='WON', then=F('stake') * (F('odds') - 1)),
+                    When(status='LOST', then=-F('stake')),
+                    default=Decimal('0'),
+                    output_field=DecimalField()
+                )
+            )
+        ).order_by('-count')
+
+        # Calculate ROI and Win Rate for each market
+        market_stats_list = []
+        for stat in market_stats:
+            win_rate = (stat['won'] / stat['count']) * 100 if stat['count'] > 0 else 0
+            roi = (stat['total_profit'] / stat['total_staked']) * 100 if stat['total_staked'] > 0 else 0
+            market_stats_list.append({
+                'bet_type': stat['bet_type'],
+                'bet_type_display': dict(Bet.BET_TYPE_CHOICES).get(stat['bet_type'], stat['bet_type']),
+                'count': stat['count'],
+                'won': stat['won'],
+                'total_staked': stat['total_staked'],
+                'total_profit': stat['total_profit'],
+                'win_rate': win_rate,
+                'roi': roi
+            })
+
+        context['market_stats'] = market_stats_list
+        context['market_stats_json'] = json.dumps(market_stats_list, default=str)
+
+        # Analysis by competition
+        competition_stats = settled_bets.values(
+            'match__competition__code',
+            'match__competition__name'
+        ).annotate(
+            count=Count('id'),
+            won=Count('id', filter=Q(status='WON')),
+            total_staked=Sum('stake'),
+            total_profit=Sum(
+                Case(
+                    When(status='WON', then=F('stake') * (F('odds') - 1)),
+                    When(status='LOST', then=-F('stake')),
+                    default=Decimal('0'),
+                    output_field=DecimalField()
+                )
+            )
+        ).order_by('-count')
+
+        # Calculate ROI and Win Rate for each competition
+        competition_stats_list = []
+        for stat in competition_stats:
+            win_rate = (stat['won'] / stat['count']) * 100 if stat['count'] > 0 else 0
+            roi = (stat['total_profit'] / stat['total_staked']) * 100 if stat['total_staked'] > 0 else 0
+            competition_stats_list.append({
+                'code': stat['match__competition__code'],
+                'name': stat['match__competition__name'],
+                'count': stat['count'],
+                'won': stat['won'],
+                'total_profit': stat['total_profit'],
+                'win_rate': win_rate,
+                'roi': roi
+            })
+
+        context['competition_stats'] = competition_stats_list
+        context['competition_stats_json'] = json.dumps(competition_stats_list, default=str)
+
+        # Cumulative profit over time (for chart)
+        bets_chronological = settled_bets.order_by('settled_at')
+        cumulative_profit = []
+        running_total = 0
+
+        for bet in bets_chronological:
+            running_total += float(bet.profit)
+            cumulative_profit.append({
+                'date': bet.settled_at.strftime('%Y-%m-%d') if bet.settled_at else '',
+                'profit': running_total
+            })
+
+        context['cumulative_profit_json'] = json.dumps(cumulative_profit)
+
+        # Recent bets (last 10)
+        context['recent_bets'] = user_bets.order_by('-created_at')[:10]
+
+        return context
+
+
+# ============================================================================
+# BACKTEST VIEW (placeholder - full implementation in management command)
+# ============================================================================
+
+class BacktestView(LoginRequiredMixin, TemplateView):
+    """
+    Configure and run backtesting
+    """
+    template_name = 'predictions/backtest.html'
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context['competitions'] = Competition.objects.all()
+        return context
+
+
+# ============================================================================
+# ODDS ANALYSIS VIEW
+# ============================================================================
+
+@login_required
+def analyze_odds_view(request):
+    """
+    Analyze current odds and find top 5 value bets
+    Filters: odds between 1.5 and 2.5, ordered by edge
+    Returns JSON with best bets
+    """
+    import os
+    import requests
+    from decimal import Decimal
+
+    # Get parameters
+    days = int(request.GET.get('days', 7))
+    competitions = request.GET.get('competitions', 'PL,PD,BL1,SA,FL1').split(',')
+    min_odds = float(request.GET.get('min_odds', 1.5))
+    max_odds = float(request.GET.get('max_odds', 2.5))
+    min_edge = float(request.GET.get('min_edge', 0.03))
+    top_n = int(request.GET.get('top_n', 5))
+
+    # Check API key
+    api_key = os.getenv('API_KEY_ODDS')
+    if not api_key:
+        return JsonResponse({
+            'error': 'API_KEY_ODDS not configured',
+            'status': 'error'
+        }, status=400)
+
+    # Competition mapping
+    SPORT_KEYS = {
+        'PL': 'soccer_epl',
+        'PD': 'soccer_spain_la_liga',
+        'BL1': 'soccer_germany_bundesliga',
+        'SA': 'soccer_italy_serie_a',
+        'FL1': 'soccer_france_ligue_one',
+        'CL': 'soccer_uefa_champs_league',
+    }
+
+    # Value bet analysis functions (from get_odds.py)
+    def calculate_implied_probability(odds):
+        return 1 / odds
+
+    def calculate_edge(model_prob, implied_prob):
+        return model_prob - implied_prob
+
+    def analyze_bet(model_prob, odds, outcome, min_edge_threshold):
+        implied_prob = calculate_implied_probability(odds)
+        edge = calculate_edge(model_prob, implied_prob)
+        is_value = edge >= min_edge_threshold
+
+        return {
+            'outcome': outcome,
+            'model_prob': model_prob,
+            'odds': odds,
+            'implied_prob': implied_prob,
+            'edge': edge,
+            'is_value': is_value
+        }
+
+    # Collect all value bets
+    all_value_bets = []
+    debug_info = {
+        'total_events_checked': 0,
+        'matches_found': 0,
+        'predictions_found': 0,
+        'odds_in_range': 0,
+        'bets_analyzed': 0
+    }
+
+    for comp_code in competitions:
+        if comp_code not in SPORT_KEYS:
+            continue
+
+        sport_key = SPORT_KEYS[comp_code]
+
+        try:
+            # Get odds from API
+            url = f"https://api.the-odds-api.com/v4/sports/{sport_key}/odds"
+            params = {
+                'apiKey': api_key,
+                'regions': 'eu,us',
+                'markets': 'h2h,totals',  # Only valid markets for soccer
+                'oddsFormat': 'decimal'
+            }
+
+            response = requests.get(url, params=params, timeout=30)
+
+            # Handle API errors gracefully
+            if response.status_code == 422:
+                # Invalid market parameters, skip this competition
+                continue
+
+            response.raise_for_status()
+            events = response.json()
+
+            debug_info['total_events_checked'] += len(events)
+
+            for event in events:
+                home_team_name = event.get('home_team')
+                away_team_name = event.get('away_team')
+
+                # Find match in database
+                from django.utils import timezone
+                from datetime import timedelta
+
+                match = Match.objects.filter(
+                    home_team__name__icontains=home_team_name.split()[-1],
+                    away_team__name__icontains=away_team_name.split()[-1],
+                    status__in=['SCHEDULED', 'TIMED'],
+                    utc_date__gte=timezone.now(),
+                    utc_date__lte=timezone.now() + timedelta(days=days)
+                ).select_related('home_team', 'away_team', 'competition').first()
+
+                if not match:
+                    continue
+
+                debug_info['matches_found'] += 1
+
+                # Get prediction
+                from predictions.models import Prediction
+                prediction = Prediction.objects.filter(match=match).first()
+
+                if not prediction:
+                    continue
+
+                debug_info['predictions_found'] += 1
+
+                bookmakers = event.get('bookmakers', [])
+                if not bookmakers:
+                    continue
+
+                markets = bookmakers[0].get('markets', [])
+
+                # Analyze H2H market (1X2)
+                h2h_market = next((m for m in markets if m['key'] == 'h2h'), None)
+                if h2h_market:
+                    outcomes = h2h_market.get('outcomes', [])
+                    if len(outcomes) >= 3:
+                        odds_map = {o['name']: o['price'] for o in outcomes}
+                        home_odds = odds_map.get(home_team_name)
+                        away_odds = odds_map.get(away_team_name)
+
+                        # Find draw odds
+                        draw_odds = None
+                        for name, odds in odds_map.items():
+                            if name.lower() in ['draw', 'tie', 'empate']:
+                                draw_odds = odds
+                                break
+                        if draw_odds is None and len(odds_map) == 3:
+                            draw_odds = [v for k, v in odds_map.items()
+                                        if k not in [home_team_name, away_team_name]][0]
+
+                        # Analyze each outcome
+                        if home_odds:
+                            debug_info['bets_analyzed'] += 1
+                            if min_odds <= home_odds <= max_odds:
+                                debug_info['odds_in_range'] += 1
+                                bet = analyze_bet(prediction.prob_home, home_odds, 'Home Win', min_edge)
+                                if bet['is_value']:
+                                    all_value_bets.append({
+                                        **bet,
+                                        'match': f"{match.home_team.short_name} vs {match.away_team.short_name}",
+                                        'competition': match.competition.code,
+                                        'date': match.utc_date.strftime('%d/%m %H:%M'),
+                                        'market': '1X2'
+                                    })
+
+                        if draw_odds:
+                            debug_info['bets_analyzed'] += 1
+                            if min_odds <= draw_odds <= max_odds:
+                                debug_info['odds_in_range'] += 1
+                                bet = analyze_bet(prediction.prob_draw, draw_odds, 'Draw', min_edge)
+                                if bet['is_value']:
+                                    all_value_bets.append({
+                                        **bet,
+                                        'match': f"{match.home_team.short_name} vs {match.away_team.short_name}",
+                                        'competition': match.competition.code,
+                                        'date': match.utc_date.strftime('%d/%m %H:%M'),
+                                        'market': '1X2'
+                                    })
+
+                        if away_odds:
+                            debug_info['bets_analyzed'] += 1
+                            if min_odds <= away_odds <= max_odds:
+                                debug_info['odds_in_range'] += 1
+                                bet = analyze_bet(prediction.prob_away, away_odds, 'Away Win', min_edge)
+                                if bet['is_value']:
+                                    all_value_bets.append({
+                                        **bet,
+                                        'match': f"{match.home_team.short_name} vs {match.away_team.short_name}",
+                                        'competition': match.competition.code,
+                                        'date': match.utc_date.strftime('%d/%m %H:%M'),
+                                        'market': '1X2'
+                                    })
+
+                # Analyze Totals market (Over/Under 2.5)
+                totals_market = next((m for m in markets if m['key'] == 'totals'), None)
+                if totals_market and prediction.prob_over_25:
+                    outcomes = totals_market.get('outcomes', [])
+                    for outcome in outcomes:
+                        if outcome.get('point') == 2.5:
+                            if outcome['name'] == 'Over':
+                                over_odds = outcome['price']
+                                if min_odds <= over_odds <= max_odds:
+                                    bet = analyze_bet(prediction.prob_over_25, over_odds, 'Over 2.5', min_edge)
+                                    if bet['is_value']:
+                                        all_value_bets.append({
+                                            **bet,
+                                            'match': f"{match.home_team.short_name} vs {match.away_team.short_name}",
+                                            'competition': match.competition.code,
+                                            'date': match.utc_date.strftime('%d/%m %H:%M'),
+                                            'market': 'Totals'
+                                        })
+
+                            elif outcome['name'] == 'Under':
+                                under_odds = outcome['price']
+                                if min_odds <= under_odds <= max_odds:
+                                    bet = analyze_bet(1 - prediction.prob_over_25, under_odds, 'Under 2.5', min_edge)
+                                    if bet['is_value']:
+                                        all_value_bets.append({
+                                            **bet,
+                                            'match': f"{match.home_team.short_name} vs {match.away_team.short_name}",
+                                            'competition': match.competition.code,
+                                            'date': match.utc_date.strftime('%d/%m %H:%M'),
+                                            'market': 'Totals'
+                                        })
+
+                # Analyze BTTS market (if available)
+                # Note: BTTS may not be available in all regions/plans
+                btts_market = next((m for m in markets if m['key'] == 'btts'), None)
+                if btts_market and prediction.prob_btts:
+                    outcomes = btts_market.get('outcomes', [])
+                    for outcome in outcomes:
+                        if outcome['name'].lower() in ['yes', 'both teams to score']:
+                            btts_yes_odds = outcome['price']
+                            if min_odds <= btts_yes_odds <= max_odds:
+                                bet = analyze_bet(prediction.prob_btts, btts_yes_odds, 'BTTS Yes', min_edge)
+                                if bet['is_value']:
+                                    all_value_bets.append({
+                                        **bet,
+                                        'match': f"{match.home_team.short_name} vs {match.away_team.short_name}",
+                                        'competition': match.competition.code,
+                                        'date': match.utc_date.strftime('%d/%m %H:%M'),
+                                        'market': 'BTTS'
+                                    })
+
+                        elif outcome['name'].lower() in ['no', 'neither team to score']:
+                            btts_no_odds = outcome['price']
+                            if min_odds <= btts_no_odds <= max_odds:
+                                bet = analyze_bet(1 - prediction.prob_btts, btts_no_odds, 'BTTS No', min_edge)
+                                if bet['is_value']:
+                                    all_value_bets.append({
+                                        **bet,
+                                        'match': f"{match.home_team.short_name} vs {match.away_team.short_name}",
+                                        'competition': match.competition.code,
+                                        'date': match.utc_date.strftime('%d/%m %H:%M'),
+                                        'market': 'BTTS'
+                                    })
+
+        except Exception as e:
+            continue
+
+    # Sort by edge (descending) and get top N
+    all_value_bets.sort(key=lambda x: x['edge'], reverse=True)
+    top_bets = all_value_bets[:top_n]
+
+    # Format for JSON response
+    formatted_bets = []
+    for i, bet in enumerate(top_bets, 1):
+        formatted_bets.append({
+            'rank': i,
+            'match': bet['match'],
+            'competition': bet['competition'],
+            'date': bet['date'],
+            'market': bet['market'],
+            'outcome': bet['outcome'],
+            'odds': round(bet['odds'], 2),
+            'model_prob': round(bet['model_prob'] * 100, 1),
+            'implied_prob': round(bet['implied_prob'] * 100, 1),
+            'edge': round(bet['edge'] * 100, 1),
+        })
+
+    return JsonResponse({
+        'status': 'success',
+        'total_value_bets': len(all_value_bets),
+        'top_bets': formatted_bets,
+        'filters': {
+            'min_odds': min_odds,
+            'max_odds': max_odds,
+            'min_edge': min_edge,
+            'days': days,
+            'competitions': competitions
+        },
+        'debug': debug_info
+    })
+
+
+# ============================================================================
+# LLM MATCHDAY ANALYSIS VIEW
+# ============================================================================
+
+@login_required
+def llm_analysis_view(request):
+    """
+    Display form for LLM-based matchday analysis
+    """
+    from predictions.models import LLMAnalysis
+
+    competitions = [
+        {'code': 'PL', 'name': 'Premier League'},
+        {'code': 'PD', 'name': 'La Liga'},
+        {'code': 'BL1', 'name': 'Bundesliga'},
+        {'code': 'SA', 'name': 'Serie A'},
+        {'code': 'FL1', 'name': 'Ligue 1'},
+        {'code': 'CL', 'name': 'Champions League'},
+    ]
+
+    models = [
+        'llama-3.3-70b-versatile',
+        'llama-3.1-70b-versatile',
+        'moonshotai/kimi-k2-instruct-0905',
+    ]
+
+    # Get recent analyses
+    recent_analyses = LLMAnalysis.objects.select_related(
+        'competition', 'match', 'match__home_team', 'match__away_team'
+    ).prefetch_related('value_bets').order_by('-analyzed_at')[:20]
+
+    context = {
+        'competitions': competitions,
+        'models': models,
+        'recent_analyses': recent_analyses,
+    }
+
+    return render(request, 'predictions/llm_analysis.html', context)
+
+
+@login_required
+def llm_analysis_detail(request, analysis_id):
+    """
+    Display detailed view of a specific LLM analysis
+    """
+    from predictions.models import LLMAnalysis
+    from django.shortcuts import get_object_or_404
+
+    analysis = get_object_or_404(
+        LLMAnalysis.objects.select_related(
+            'competition', 'match', 'match__home_team', 'match__away_team'
+        ).prefetch_related('value_bets'),
+        id=analysis_id
+    )
+
+    context = {
+        'analysis': analysis,
+    }
+
+    return render(request, 'predictions/llm_analysis_detail.html', context)
+
+
+@login_required
+@require_http_methods(["POST"])
+def llm_analysis_run(request):
+    """
+    Run LLM analysis via AJAX
+    This can take 60-90 seconds, so we run it async
+    """
+    import subprocess
+    import sys
+
+    # Get parameters from POST
+    competition = request.POST.get('competition', 'PL')
+    round_num = request.POST.get('round', '20')
+    season = request.POST.get('season', '2025')
+    fetch_odds = request.POST.get('fetch_odds') == 'true'
+    only_upcoming = request.POST.get('only_upcoming') == 'true'
+    markets = request.POST.get('markets', '1X2,GOALS')
+    bankroll = request.POST.get('bankroll', '1000')
+    temperature = request.POST.get('temperature', '0.2')
+    model = request.POST.get('model', 'llama-3.3-70b-versatile')
+
+    # Build command
+    cmd = [
+        sys.executable,
+        'manage.py',
+        'analyze_matchday_live',
+        '--competition', competition,
+        '--round', round_num,
+        '--season', season,
+        '--bankroll', bankroll,
+        '--temperature', temperature,
+        '--model', model,
+        '--markets', markets,
+    ]
+
+    if fetch_odds:
+        cmd.append('--fetch-odds')
+
+    if only_upcoming:
+        cmd.append('--only-upcoming')
+
+    try:
+        # Run command and capture output
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=180,  # 3 minutes max
+            check=False
+        )
+
+        output = result.stdout + result.stderr
+
+        # Try to extract JSON from output between markers
+        try:
+            json_start = output.find('JSON_OUTPUT_START')
+            json_end = output.find('JSON_OUTPUT_END')
+
+            if json_start != -1 and json_end != -1 and result.returncode == 0:
+                json_text = output[json_start + len('JSON_OUTPUT_START'):json_end].strip()
+                analysis_json = json.loads(json_text)
+
+                return JsonResponse({
+                    'status': 'success',
+                    'analysis': analysis_json,
+                    'raw_output': output
+                })
+        except json.JSONDecodeError as e:
+            pass
+
+        # Fallback if JSON extraction failed
+        if result.returncode == 0:
+            return JsonResponse({
+                'status': 'partial_success',
+                'message': 'Analysis completed but could not parse JSON',
+                'output': output
+            })
+        else:
+            # Command failed or no JSON found
+            return JsonResponse({
+                'status': 'error',
+                'message': 'Analysis failed. Check the console output.',
+                'output': output,
+                'return_code': result.returncode
+            }, status=500)
+
+    except subprocess.TimeoutExpired:
+        return JsonResponse({
+            'status': 'error',
+            'message': 'Analysis timed out after 3 minutes'
+        }, status=408)
+
+    except Exception as e:
+        return JsonResponse({
+            'status': 'error',
+            'message': str(e)
+        }, status=500)
+
+
+@csrf_exempt
+@require_http_methods(["POST"])
+def save_llm_bet(request):
+    """
+    Save a bet from LLM analysis to the database
+    """
+    try:
+        # Parse JSON data
+        import json
+        data = json.loads(request.body)
+
+        # Get required fields
+        match_str = data.get('match_str', '')
+        market = data.get('market', '')
+        odds = float(data.get('odds', 0))
+        stake_amount = float(data.get('stake_amount', 0))
+        competition_code = data.get('competition', 'PL')
+        season = int(data.get('season', 2025))
+        round_num = data.get('round')
+
+        # Map market name to bet_type
+        bet_type_map = {
+            # 1X2
+            'home win': '1X2_HOME',
+            'draw': '1X2_DRAW',
+            'away win': '1X2_AWAY',
+            # Team specific wins
+            'win': '1X2_AWAY',  # Default to away for "[Team] Win"
+            # Goals
+            'over 2.5 goals': 'OVER_25',
+            'over 1.5 goals': 'OVER_15',
+            'over 0.5 goals': 'OVER_05',
+            'under 2.5 goals': 'UNDER_25',
+            'under 1.5 goals': 'UNDER_15',
+            # BTTS
+            'btts': 'BTTS_YES',
+            'both teams to score': 'BTTS_YES',
+            # Corners
+            'over 9.5 corners': 'CORNERS_OVER_95',
+            'over 10.5 corners': 'CORNERS_OVER_105',
+            'over 11.5 corners': 'CORNERS_OVER_115',
+        }
+
+        # Try to find bet_type
+        market_lower = market.lower()
+        bet_type = None
+
+        # Check if it's a team-specific win
+        if ' win' in market_lower:
+            team_name = market_lower.replace(' win', '').strip()
+            # Check if team is in home or away position
+            if match_str.lower().startswith(team_name):
+                bet_type = '1X2_HOME'
+            else:
+                bet_type = '1X2_AWAY'
+        else:
+            # Look up in map
+            for key, value in bet_type_map.items():
+                if key in market_lower:
+                    bet_type = value
+                    break
+
+        if not bet_type:
+            return JsonResponse({
+                'status': 'error',
+                'message': f'Unknown market type: {market}. Please map it manually.'
+            }, status=400)
+
+        # Find the match in database
+        from predictions.models import Competition, Match, Bet, Bankroll
+
+        try:
+            competition = Competition.objects.get(code=competition_code)
+        except Competition.DoesNotExist:
+            return JsonResponse({
+                'status': 'error',
+                'message': f'Competition {competition_code} not found'
+            }, status=404)
+
+        # Extract team names from match_str (e.g., "Manchester City vs Brighton & Hove Albion")
+        if ' vs ' in match_str:
+            home_team_str, away_team_str = match_str.split(' vs ')
+            home_team_str = home_team_str.strip()
+            away_team_str = away_team_str.strip()
+        else:
+            return JsonResponse({
+                'status': 'error',
+                'message': 'Invalid match string format. Expected "Team A vs Team B"'
+            }, status=400)
+
+        # Find match (try to match by team names)
+        # Use last word of team name for better matching (e.g., "City" from "Manchester City")
+        home_keyword = home_team_str.split()[-1]
+        away_keyword = away_team_str.split()[-1]
+
+        match = Match.objects.filter(
+            competition=competition,
+            season=season,
+            home_team__name__icontains=home_keyword,
+            away_team__name__icontains=away_keyword,
+        ).first()
+
+        if not match:
+            return JsonResponse({
+                'status': 'error',
+                'message': f'Match not found: {match_str} (Season: {season}, Competition: {competition_code})'
+            }, status=404)
+
+        # Get or create user (use superuser if not authenticated)
+        if request.user.is_authenticated:
+            user = request.user
+        else:
+            from django.contrib.auth.models import User
+            user = User.objects.filter(is_superuser=True).first()
+            if not user:
+                return JsonResponse({
+                    'status': 'error',
+                    'message': 'No user found. Please login or create a superuser.'
+                }, status=401)
+
+        # Get or create bankroll for user
+        bankroll, created = Bankroll.objects.get_or_create(
+            user=user,
+            defaults={
+                'starting_balance': 1000.00,
+                'current_balance': 1000.00,
+            }
+        )
+
+        # Create the bet
+        bet = Bet.objects.create(
+            user=user,
+            bankroll=bankroll,
+            match=match,
+            bet_type=bet_type,
+            odds=odds,
+            stake=stake_amount,
+            source='MANUAL',  # LLM bets are manually selected by user
+            bookmaker='LLM Suggested',
+            implied_probability=1.0 / odds if odds > 0 else None,
+        )
+
+        return JsonResponse({
+            'status': 'success',
+            'message': f'Bet saved successfully',
+            'bet_id': bet.id,
+            'match': str(match),
+            'bet_type': bet.get_bet_type_display(),
+            'odds': float(bet.odds),
+            'stake': float(bet.stake),
+        })
+
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return JsonResponse({
+            'status': 'error',
+            'message': str(e)
+        }, status=500)

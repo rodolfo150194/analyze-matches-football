@@ -1,4 +1,5 @@
 from playwright.async_api import async_playwright
+from playwright_stealth import Stealth
 import asyncio
 from datetime import datetime, timedelta
 import pandas as pd
@@ -7,21 +8,47 @@ import random
 
 BASE_URL = "https://www.sofascore.com/api/v1"
 
+_STEALTH = Stealth()
+_USER_AGENT = (
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+    'AppleWebKit/537.36 (KHTML, like Gecko) '
+    'Chrome/124.0.0.0 Safari/537.36'
+)
+_EXTRA_HEADERS = {
+    'Accept': 'application/json, text/plain, */*',
+    'Accept-Language': 'en-US,en;q=0.9,es;q=0.8',
+    'Referer': 'https://www.sofascore.com/',
+    'sec-ch-ua': '"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"',
+    'sec-ch-ua-mobile': '?0',
+    'sec-ch-ua-platform': '"Windows"',
+    'sec-fetch-dest': 'empty',
+    'sec-fetch-mode': 'cors',
+    'sec-fetch-site': 'same-origin',
+}
+
 
 class SofascoreAPI:
     def __init__(self, delay_min=2, delay_max=5):
         self.browser = None
         self.page = None
         self.playwright = None
-        self.delay_min = delay_min  # Delay mínimo entre peticiones (segundos)
-        self.delay_max = delay_max  # Delay máximo entre peticiones (segundos)
+        self.delay_min = delay_min
+        self.delay_max = delay_max
         self.last_request_time = 0
 
     async def _init_browser(self):
         if self.playwright is None:
             self.playwright = await async_playwright().start()
             self.browser = await self.playwright.chromium.launch(headless=True)
-            self.page = await self.browser.new_page()
+            context = await self.browser.new_context(
+                user_agent=_USER_AGENT,
+                extra_http_headers=_EXTRA_HEADERS,
+            )
+            self.page = await context.new_page()
+            await _STEALTH.apply_stealth_async(self.page)
+            # Visit home page first to establish session cookies
+            await self.page.goto('https://www.sofascore.com', wait_until='domcontentloaded')
+            await asyncio.sleep(random.uniform(2, 4))
 
     async def _wait_if_needed(self):
         """Rate limiting: espera entre peticiones"""

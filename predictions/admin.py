@@ -7,7 +7,7 @@ from import_export.widgets import ForeignKeyWidget
 from .models import (
     Competition, Team, Match, TeamStats, HeadToHead, Prediction,
     Player, PlayerStats, MatchPlayerStats, ShotEvent, TeamMarketValue, PlayerInjury,
-    MatchIncident, Injury
+    MatchIncident, MatchInjury, Injury, LLMAnalysis, LLMValueBet
 )
 
 
@@ -51,9 +51,94 @@ class TeamAdmin(ImportExportModelAdmin):
     ordering = ('name',)
     list_select_related = ('competition',)
 
+class MatchResource(resources.ModelResource):
+
+    competition = fields.Field(
+        column_name='competition',
+        attribute='competition',
+        widget=ForeignKeyWidget(Competition, 'code')  # o 'name'
+    )
+
+    home_team = fields.Field(
+        column_name='home_team',
+        attribute='home_team',
+        widget=ForeignKeyWidget(Team, 'short_name')
+    )
+
+    away_team = fields.Field(
+        column_name='away_team',
+        attribute='away_team',
+        widget=ForeignKeyWidget(Team, 'short_name')
+    )
+
+    class Meta:
+        model = Match
+
+        # clave lógica del partido
+        import_id_fields = ('api_id',)
+
+        skip_unchanged = True
+        report_skipped = True
+
+        fields = (
+            'api_id',
+            'competition',
+            'season',
+            'matchday',
+            'utc_date',
+            'status',
+
+            'home_team',
+            'away_team',
+
+            'home_score',
+            'away_score',
+            'home_score_ht',
+            'away_score_ht',
+
+            'shots_home',
+            'shots_away',
+            'shots_on_target_home',
+            'shots_on_target_away',
+            'shots_off_target_home',
+            'shots_off_target_away',
+            'shots_blocked_home',
+            'shots_blocked_away',
+
+            'corners_home',
+            'corners_away',
+
+            'yellow_cards_home',
+            'yellow_cards_away',
+            'red_cards_home',
+            'red_cards_away',
+
+            'fouls_home',
+            'fouls_away',
+            'offsides_home',
+            'offsides_away',
+
+            'possession_home',
+            'possession_away',
+
+            'xg_home',
+            'xg_away',
+
+            'attendance',
+            'referee',
+            'venue',
+
+            'hit_woodwork_home',
+            'hit_woodwork_away',
+            'free_kicks_conceded_home',
+            'free_kicks_conceded_away',
+            'booking_points_home',
+            'booking_points_away',
+        )
 
 @admin.register(Match)
-class MatchAdmin(admin.ModelAdmin):
+class MatchAdmin(ImportExportModelAdmin):
+    resources = MatchResource
     list_display = (
         'get_match_info',
         'competition',
@@ -160,8 +245,69 @@ class MatchAdmin(admin.ModelAdmin):
     get_result.short_description = 'Result'
 
 
+class TeamStatsResource(resources.ModelResource):
+    team = fields.Field(
+        column_name='team',
+        attribute='team',
+        widget=ForeignKeyWidget(Team, 'short_name')
+    )
+
+    competition = fields.Field(
+        column_name='competition',
+        attribute='competition',
+        widget=ForeignKeyWidget(Competition, 'code')  # o 'name'
+    )
+
+    class Meta:
+        model = TeamStats
+        import_id_fields = ('team', 'competition', 'season')  # evita duplicados
+        skip_unchanged = True
+        report_skipped = True
+
+        fields = (
+            'team',
+            'competition',
+            'season',
+            'calculated_at',
+            'manager',
+            'matches_played',
+            'wins',
+            'draws',
+            'losses',
+            'goals_for',
+            'goals_against',
+            'home_matches',
+            'home_wins',
+            'home_draws',
+            'home_losses',
+            'home_goals_for',
+            'home_goals_against',
+            'away_matches',
+            'away_wins',
+            'away_draws',
+            'away_losses',
+            'away_goals_for',
+            'away_goals_against',
+            'form_points',
+            'form_goals_for',
+            'form_goals_against',
+            'avg_goals_for',
+            'avg_goals_against',
+            'clean_sheets',
+            'failed_to_score',
+            'btts_count',
+            'over_25_count',
+            'avg_xg_for',
+            'avg_xg_against',
+            'xg_overperformance',
+            'total_xg_for',
+            'total_xg_against',
+        )
+
+
 @admin.register(TeamStats)
 class TeamStatsAdmin(admin.ModelAdmin):
+    resources=TeamStatsResource
     list_display = (
         'team',
         'competition',
@@ -365,9 +511,43 @@ class PredictionAdmin(admin.ModelAdmin):
         return '-'
     get_btts.short_description = 'BTTS'
 
+class PlayerResource(resources.ModelResource):
+
+    team = fields.Field(
+        column_name='team',
+        attribute='team',
+        widget=ForeignKeyWidget(Team, 'short_name')  # FK legible
+    )
+
+    class Meta:
+        model = Player
+        import_id_fields = ('api_id',)  # evita duplicados
+        skip_unchanged = True
+        report_skipped = True
+
+        fields = (
+            'api_id',
+            'fbref_id',
+            'transfermarkt_id',
+            'sofascore_id',
+            'name',
+            'short_name',
+            'nationality',
+            'date_of_birth',
+            'photo',
+            'position',
+            'position_detail',
+            'height_cm',
+            'weight_kg',
+            'foot',
+            'team',
+            'market_value_eur',
+            'contract_expires',
+        )
 
 @admin.register(Player)
-class PlayerAdmin(admin.ModelAdmin):
+class PlayerAdmin(ImportExportModelAdmin):
+    resources = PlayerResource
     list_display = (
         'name',
         'position',
@@ -442,17 +622,89 @@ class PlayerAdmin(admin.ModelAdmin):
         return '-'
     get_market_value.short_description = 'Market Value'
 
+class PlayerStatsResource(resources.ModelResource):
+
+    player = fields.Field(
+        column_name='player',
+        attribute='player',
+        widget=ForeignKeyWidget(Player, 'short_name')
+    )
+
+    team = fields.Field(
+        column_name='team',
+        attribute='team',
+        widget=ForeignKeyWidget(Team, 'short_name')
+    )
+
+    competition = fields.Field(
+        column_name='competition',
+        attribute='competition',
+        widget=ForeignKeyWidget(Competition, 'code')
+    )
+
+    class Meta:
+        model = PlayerStats
+        import_id_fields = ('player', 'team', 'competition', 'season')  # clave única
+        skip_unchanged = True
+        report_skipped = True
+
+        fields = (
+            'player',
+            'team',
+            'competition',
+            'season',
+            'matches_played',
+            'minutes_played',
+            'starts',
+            'goals',
+            'assists',
+            'penalties_scored',
+            'penalties_attempted',
+            'xg',
+            'npxg',
+            'xa',
+            'shots_total',
+            'shots_on_target',
+            'shot_accuracy_pct',
+            'passes_completed',
+            'passes_attempted',
+            'pass_completion_pct',
+            'progressive_passes',
+            'key_passes',
+            'tackles',
+            'interceptions',
+            'blocks',
+            'clearances',
+            'pressures',
+            'yellow_cards',
+            'red_cards',
+            'fouls_committed',
+            'fouls_drawn',
+            'aerials_won',
+            'aerials_lost',
+            'aerial_win_pct',
+            'dribbles_completed',
+            'dribbles_attempted',
+            'dribble_success_pct',
+            'saves',
+            'save_pct',
+            'clean_sheets',
+            'goals_conceded',
+            'pens_saved',
+            'calculated_at',
+        )
 
 @admin.register(PlayerStats)
-class PlayerStatsAdmin(admin.ModelAdmin):
+class PlayerStatsAdmin(ImportExportModelAdmin):
+    resources=PlayerStatsResource
     list_display = (
         'player',
         'team',
         'competition',
         'season',
         'matches_played',
-        'get_goals_assists',
-        'get_xg_xa',
+        # 'get_goals_assists',
+        # 'get_xg_xa',
         'calculated_at'
     )
     list_filter = (
@@ -548,9 +800,47 @@ class PlayerStatsAdmin(admin.ModelAdmin):
         )
     get_xg_xa.short_description = 'xG/xA'
 
+class MatchPlayerStatsResource(resources.ModelResource):
+
+    match = fields.Field(
+        column_name='match',
+        attribute='match',
+        widget=ForeignKeyWidget(Match, 'api_id')  # asume que api_id identifica cada match
+    )
+
+    player = fields.Field(
+        column_name='player',
+        attribute='player',
+        widget=ForeignKeyWidget(Player, 'short_name')
+    )
+
+    team = fields.Field(
+        column_name='team',
+        attribute='team',
+        widget=ForeignKeyWidget(Team, 'short_name')
+    )
+
+    class Meta:
+        model = MatchPlayerStats
+        import_id_fields = ('match', 'player')  # clave única
+        skip_unchanged = True
+        report_skipped = True
+        fields = (
+            'match', 'player', 'team', 'started', 'substitute', 'minutes_played', 'position', 'shirt_number',
+            'goals', 'assists', 'rating', 'xg', 'xa',
+            'shots', 'shots_on_target', 'shots_off_target', 'shots_blocked', 'big_chances_missed',
+            'passes_completed', 'passes_attempted', 'key_passes', 'accurate_crosses', 'total_crosses', 'big_chances_created',
+            'tackles', 'tackles_won', 'interceptions', 'clearances', 'blocked_shots',
+            'duels_won', 'duels_lost', 'aerials_won', 'aerials_lost',
+            'dribbles_successful', 'dribbles_attempted', 'was_fouled',
+            'fouls_committed', 'yellow_card', 'red_card',
+            'touches', 'dispossessed', 'offsides',
+            'saves', 'saves_inside_box', 'punches', 'runs_out', 'successful_runs_out', 'high_claims'
+        )
 
 @admin.register(MatchPlayerStats)
-class MatchPlayerStatsAdmin(admin.ModelAdmin):
+class MatchPlayerStatsAdmin(ImportExportModelAdmin):
+    resource_class = MatchPlayerStatsResource
     list_display = (
         'player',
         'get_match',
@@ -836,9 +1126,58 @@ class PlayerInjuryAdmin(admin.ModelAdmin):
         return '-'
     get_duration.short_description = 'Duration'
 
+class MatchIncidentResource(resources.ModelResource):
 
+    match = fields.Field(
+        column_name='match',
+        attribute='match',
+        widget=ForeignKeyWidget(Match, 'api_id')
+    )
+
+    player = fields.Field(
+        column_name='player',
+        attribute='player',
+        widget=ForeignKeyWidget(Player, 'short_name')
+    )
+
+    team = fields.Field(
+        column_name='team',
+        attribute='team',
+        widget=ForeignKeyWidget(Team, 'short_name')
+    )
+
+    assist_player = fields.Field(
+        column_name='assist_player',
+        attribute='assist_player',
+        widget=ForeignKeyWidget(Player, 'short_name')
+    )
+
+    player_in = fields.Field(
+        column_name='player_in',
+        attribute='player_in',
+        widget=ForeignKeyWidget(Player, 'short_name')
+    )
+
+    player_out = fields.Field(
+        column_name='player_out',
+        attribute='player_out',
+        widget=ForeignKeyWidget(Player, 'short_name')
+    )
+
+    class Meta:
+        model = MatchIncident
+        import_id_fields = ('match', 'time', 'incident_type', 'player')  # opción para minimizar duplicados
+        skip_unchanged = True
+        report_skipped = True
+
+        fields = (
+            'match', 'player', 'team', 'incident_type', 'time', 'time_added',
+            'score_home', 'score_away', 'assist_player', 'player_in', 'player_out',
+            'is_home', 'description'
+        )
 @admin.register(MatchIncident)
-class MatchIncidentAdmin(admin.ModelAdmin):
+class MatchIncidentAdmin(ImportExportModelAdmin):
+    resources = MatchIncidentResource
     list_display = (
         'get_match',
         'get_time',
@@ -909,6 +1248,24 @@ class MatchIncidentAdmin(admin.ModelAdmin):
     get_score.short_description = 'Score After'
 
 
+@admin.register(MatchInjury)
+class MatchInjuryAdmin(admin.ModelAdmin):
+    list_display = ('match', 'player_name', 'team', 'injury_type', 'reason')
+    list_filter = (
+        'injury_type',
+        ('match__utc_date', admin.DateFieldListFilter),
+    )
+    search_fields = (
+        'player_name',
+        'player__name',
+        'match__home_team__name',
+        'match__away_team__name',
+        'reason',
+    )
+    ordering = ('-match__utc_date',)
+    list_select_related = ('match__home_team', 'match__away_team', 'player', 'team')
+
+
 @admin.register(Injury)
 class InjuryAdmin(admin.ModelAdmin):
     list_display = (
@@ -960,3 +1317,455 @@ class InjuryAdmin(admin.ModelAdmin):
     )
 
     readonly_fields = ('created_at', 'updated_at')
+
+'''
+PARKED: Betting/Bankroll/LLM Analysis admin — decoupled from the active
+process while the data base is being rebuilt (see predictions/migrations/
+_parked/ for the corresponding migrations). Not deleted, just disconnected;
+re-enable once the analysis layer is being built.
+# ============================================================================
+# BETTING TRACKING ADMIN
+# This file contains admin configuration for Bet and Bankroll models
+# To integrate: copy this content to the end of predictions/admin.py
+# ============================================================================
+
+from django.contrib import admin
+from django.utils.html import format_html
+from import_export import resources
+from import_export.admin import ImportExportModelAdmin
+from predictions.models import Bet, Bankroll
+
+
+class BetResource(resources.ModelResource):
+    """Resource class for Bet import/export"""
+    class Meta:
+        model = Bet
+        import_id_fields = ('id',)
+        skip_unchanged = True
+        report_skipped = True
+        fields = (
+            'id', 'user', 'match', 'bet_type', 'status', 'source',
+            'stake', 'odds', 'handicap_value', 'bookmaker',
+            'model_probability', 'implied_probability', 'edge',
+            'kelly_fraction', 'suggested_stake',
+            'settled_at', 'notes', 'created_at'
+        )
+
+
+@admin.register(Bet)
+class BetAdmin(ImportExportModelAdmin):
+    """Admin for Bet model with import/export and color-coded displays"""
+    resource_class = BetResource
+
+    list_display = (
+        'get_user', 'get_match', 'bet_type', 'status',
+        'get_stake', 'get_odds', 'get_profit', 'get_edge',
+        'source', 'created_at'
+    )
+
+    list_filter = (
+        'status',
+        'bet_type',
+        'source',
+        'match__competition',
+        ('created_at', admin.DateFieldListFilter),
+        ('settled_at', admin.DateFieldListFilter),
+    )
+
+    search_fields = (
+        'user__username',
+        'match__home_team__name',
+        'match__away_team__name',
+        'notes',
+    )
+
+    ordering = ('-created_at',)
+
+    list_select_related = (
+        'user',
+        'match__home_team',
+        'match__away_team',
+        'match__competition',
+        'bankroll',
+        'prediction'
+    )
+
+    fieldsets = (
+        ('User & Match', {
+            'fields': ('user', 'bankroll', 'match', 'prediction')
+        }),
+        ('Bet Details', {
+            'fields': (
+                'bet_type',
+                'status',
+                'source',
+                ('stake', 'odds'),
+                'handicap_value',
+                'bookmaker'
+            )
+        }),
+        ('Model Analysis', {
+            'fields': (
+                ('model_probability', 'implied_probability', 'edge'),
+                ('kelly_fraction', 'suggested_stake')
+            ),
+            'classes': ('collapse',)
+        }),
+        ('Settlement', {
+            'fields': ('settled_at', 'notes')
+        }),
+        ('Metadata', {
+            'fields': ('created_at', 'updated_at'),
+            'classes': ('collapse',)
+        }),
+    )
+
+    readonly_fields = ('created_at', 'updated_at')
+
+    def get_user(self, obj):
+        """Display username"""
+        return obj.user.username
+    get_user.short_description = 'User'
+    get_user.admin_order_field = 'user__username'
+
+    def get_match(self, obj):
+        """Display match as Home vs Away"""
+        home = obj.match.home_team.short_name or obj.match.home_team.name
+        away = obj.match.away_team.short_name or obj.match.away_team.name
+        return f"{home} vs {away}"
+    get_match.short_description = 'Match'
+
+    def get_stake(self, obj):
+        """Display stake with currency symbol"""
+        return format_html('€{:.2f}', obj.stake)
+    get_stake.short_description = 'Stake'
+    get_stake.admin_order_field = 'stake'
+
+    def get_odds(self, obj):
+        """Display odds"""
+        return format_html('{:.2f}', obj.odds)
+    get_odds.short_description = 'Odds'
+    get_odds.admin_order_field = 'odds'
+
+    def get_profit(self, obj):
+        """Display profit/loss with color coding"""
+        profit = obj.profit
+
+        if profit > 0:
+            color = 'green'
+            symbol = '+'
+        elif profit < 0:
+            color = 'red'
+            symbol = ''
+        else:
+            color = 'gray'
+            symbol = ''
+
+        return format_html(
+            '<span style="color: {}; font-weight: bold;">{}{:.2f}</span>',
+            color, symbol, profit
+        )
+    get_profit.short_description = 'Profit'
+
+    def get_edge(self, obj):
+        """Display edge with color-coded grade"""
+        if obj.edge:
+            edge_pct = float(obj.edge) * 100
+            grade = obj.bet_grade
+
+            # Color based on grade
+            if grade in ['A+', 'A']:
+                color = 'green'
+            elif grade == 'B':
+                color = 'blue'
+            elif grade == 'C':
+                color = 'orange'
+            else:
+                color = 'gray'
+
+            return format_html(
+                '<span style="color: {};">{:+.2f}% ({})</span>',
+                color, edge_pct, grade
+            )
+        return '-'
+    get_edge.short_description = 'Edge'
+
+
+@admin.register(Bankroll)
+class BankrollAdmin(admin.ModelAdmin):
+    """Admin for Bankroll model with computed balance displays"""
+
+    list_display = (
+        'user',
+        'initial_balance',
+        'get_current_balance',
+        'get_profit_loss',
+        'get_roi',
+        'currency',
+        'updated_at'
+    )
+
+    search_fields = ('user__username',)
+
+    ordering = ('-updated_at',)
+
+    fieldsets = (
+        ('User', {
+            'fields': ('user',)
+        }),
+        ('Bankroll', {
+            'fields': (
+                ('initial_balance', 'currency'),
+            )
+        }),
+        ('Metadata', {
+            'fields': ('created_at', 'updated_at'),
+            'classes': ('collapse',)
+        }),
+    )
+
+    readonly_fields = ('created_at', 'updated_at')
+
+    def get_current_balance(self, obj):
+        """Display current balance"""
+        balance = obj.current_balance
+        return format_html('€{:.2f}', balance)
+    get_current_balance.short_description = 'Current Balance'
+
+    def get_profit_loss(self, obj):
+        """Display profit/loss with color coding"""
+        pl = obj.profit_loss
+
+        if pl > 0:
+            color = 'green'
+            symbol = '+'
+        elif pl < 0:
+            color = 'red'
+            symbol = ''
+        else:
+            color = 'gray'
+            symbol = ''
+
+        return format_html(
+            '<span style="color: {}; font-weight: bold;">{}{:.2f}</span>',
+            color, symbol, pl
+        )
+    get_profit_loss.short_description = 'Profit/Loss'
+
+    def get_roi(self, obj):
+        """Display ROI with color coding"""
+        roi = obj.roi
+
+        if roi > 0:
+            color = 'green'
+        elif roi < 0:
+            color = 'red'
+        else:
+            color = 'gray'
+
+        return format_html(
+            '<span style="color: {};">{:+.2f}%</span>',
+            color, roi
+        )
+    get_roi.short_description = 'ROI'
+
+
+class LLMValueBetInline(admin.TabularInline):
+    """Inline para mostrar value bets en el análisis LLM"""
+    model = LLMValueBet
+    extra = 0
+    readonly_fields = ('rank', 'market', 'llm_probability', 'bookmaker_odds', 'edge', 'stake_percentage', 'confidence', 'risk_level')
+    fields = ('rank', 'market', 'llm_probability', 'bookmaker_odds', 'edge', 'stake_percentage', 'confidence', 'risk_level')
+    can_delete = False
+
+    def has_add_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(LLMAnalysis)
+class LLMAnalysisAdmin(admin.ModelAdmin):
+    """Admin para análisis LLM"""
+    list_display = (
+        'analyzed_at',
+        'match',
+        'competition',
+        'season',
+        'matchday',
+        'predicted_result',
+        'result_confidence',
+        'get_corners_pred',
+        'get_accuracy',
+        'llm_model',
+    )
+    list_filter = (
+        'competition',
+        'season',
+        'matchday',
+        'llm_model',
+        'analyzed_at',
+    )
+    search_fields = (
+        'match__home_team__name',
+        'match__away_team__name',
+    )
+    readonly_fields = (
+        'analyzed_at',
+        'match',
+        'competition',
+        'full_analysis',
+        'get_accuracy',
+        'get_corners_accuracy',
+    )
+    fieldsets = (
+        ('Información General', {
+            'fields': ('analyzed_at', 'match', 'competition', 'season', 'matchday', 'llm_model', 'temperature')
+        }),
+        ('Predicción 1X2', {
+            'fields': ('prob_home', 'prob_draw', 'prob_away', 'predicted_result', 'result_confidence')
+        }),
+        ('Goals Full Time', {
+            'fields': ('prob_over_25_ft', 'prob_over_15_ft', 'prob_btts', 'expected_score')
+        }),
+        ('Goals 1st Half', {
+            'fields': ('prob_over_05_1h', 'prob_over_15_1h'),
+            'classes': ('collapse',)
+        }),
+        ('Corners', {
+            'fields': ('total_corners_prediction', 'prob_over_95_corners', 'prob_over_105_corners', 'prob_over_115_corners'),
+        }),
+        ('Shots', {
+            'fields': ('total_shots_prediction', 'prob_over_225_shots', 'total_sot_prediction', 'prob_over_95_sot'),
+            'classes': ('collapse',)
+        }),
+        ('Factores Críticos', {
+            'fields': ('critical_factors', 'injury_impact', 'fatigue_impact', 'value_markets'),
+            'classes': ('collapse',)
+        }),
+        ('Datos Completos', {
+            'fields': ('full_analysis', 'odds_snapshot'),
+            'classes': ('collapse',)
+        }),
+        ('Precisión', {
+            'fields': ('get_accuracy', 'get_corners_accuracy'),
+            'classes': ('collapse',)
+        }),
+    )
+    inlines = [LLMValueBetInline]
+    ordering = ('-analyzed_at',)
+    date_hierarchy = 'analyzed_at'
+
+    def get_corners_pred(self, obj):
+        if obj.total_corners_prediction:
+            return f"{obj.total_corners_prediction:.1f}"
+        return '-'
+    get_corners_pred.short_description = 'Corners Pred'
+
+    def get_accuracy(self, obj):
+        accuracy = obj.match_result_accuracy
+        if accuracy is None:
+            return format_html('<span style="color: gray;">Pendiente</span>')
+        elif accuracy:
+            return format_html('<span style="color: green; font-weight: bold;">✓ Correcto</span>')
+        else:
+            return format_html('<span style="color: red;">✗ Incorrecto</span>')
+    get_accuracy.short_description = '1X2 Accuracy'
+
+    def get_corners_accuracy(self, obj):
+        accuracy = obj.corners_accuracy
+        if accuracy is None:
+            return format_html('<span style="color: gray;">N/A</span>')
+
+        percentage = accuracy * 100
+        if percentage >= 90:
+            color = 'green'
+        elif percentage >= 70:
+            color = 'orange'
+        else:
+            color = 'red'
+
+        return format_html(
+            '<span style="color: {}; font-weight: bold;">{:.1f}%</span>',
+            color, percentage
+        )
+    get_corners_accuracy.short_description = 'Corners Accuracy'
+
+
+@admin.register(LLMValueBet)
+class LLMValueBetAdmin(admin.ModelAdmin):
+    """Admin para value bets del LLM"""
+    list_display = (
+        'rank',
+        'analysis',
+        'match',
+        'market',
+        'get_edge',
+        'get_stake',
+        'confidence',
+        'risk_level',
+        'result',
+        'get_profit_loss',
+    )
+    list_filter = (
+        'risk_level',
+        'result',
+        'analysis__competition',
+        'analysis__season',
+    )
+    search_fields = (
+        'match__home_team__name',
+        'match__away_team__name',
+        'market',
+    )
+    readonly_fields = ('analysis', 'match', 'reasoning')
+    fieldsets = (
+        ('Información', {
+            'fields': ('analysis', 'match', 'rank', 'market')
+        }),
+        ('Probabilidades y Cuotas', {
+            'fields': ('llm_probability', 'bookmaker_odds', 'implied_probability', 'edge', 'fair_odds')
+        }),
+        ('Stake', {
+            'fields': ('stake_percentage', 'stake_amount')
+        }),
+        ('Evaluación', {
+            'fields': ('risk_level', 'confidence', 'reasoning')
+        }),
+        ('Resultado', {
+            'fields': ('result', 'profit_loss')
+        }),
+    )
+    ordering = ('analysis', 'rank')
+
+    def get_edge(self, obj):
+        edge_pct = obj.edge * 100
+        if edge_pct > 10:
+            color = 'green'
+        elif edge_pct > 5:
+            color = 'orange'
+        else:
+            color = 'gray'
+
+        return format_html(
+            '<span style="color: {}; font-weight: bold;">+{:.1f}%</span>',
+            color, edge_pct
+        )
+    get_edge.short_description = 'Edge'
+
+    def get_stake(self, obj):
+        return format_html(
+            '<span>{:.1f}% (€{:.2f})</span>',
+            obj.stake_percentage, obj.stake_amount
+        )
+    get_stake.short_description = 'Stake'
+
+    def get_profit_loss(self, obj):
+        if obj.profit_loss is None:
+            return '-'
+
+        color = 'green' if obj.profit_loss > 0 else 'red' if obj.profit_loss < 0 else 'gray'
+        return format_html(
+            '<span style="color: {}; font-weight: bold;">€{:+.2f}</span>',
+            color, obj.profit_loss
+        )
+    get_profit_loss.short_description = 'P/L'
+'''

@@ -140,6 +140,10 @@ class Command(BaseCommand):
                         prob_over_25 = predictions['over_25']['yes']
                         prob_btts = predictions['btts']['yes']
                         predicted_corners = predictions.get('total_corners', {}).get('predicted')
+                        prob_over_95_corners = predictions.get('over_95_corners', {}).get('yes')
+                        prob_over_105_corners = predictions.get('over_105_corners', {}).get('yes')
+                        predicted_shots = predictions.get('total_shots', {}).get('predicted')
+                        predicted_shots_on_target = predictions.get('total_shots_on_target', {}).get('predicted')
                         most_likely = predictions['result']['most_likely']
                         confidence = None
                         lambda_home = None
@@ -153,7 +157,11 @@ class Command(BaseCommand):
                         prob_away = predictions['prob_away']
                         prob_over_25 = predictions['prob_over_25']
                         prob_btts = predictions['prob_btts']
-                        predicted_corners = None
+                        predicted_corners = predictions.get('predicted_corners')
+                        prob_over_95_corners = predictions.get('prob_over_95_corners')
+                        prob_over_105_corners = predictions.get('prob_over_105_corners')
+                        predicted_shots = predictions.get('predicted_shots')
+                        predicted_shots_on_target = predictions.get('predicted_shots_on_target')
                         confidence = predictions.get('confidence', 70)
                         lambda_home = predictions.get('lambda_home')
                         lambda_away = predictions.get('lambda_away')
@@ -179,6 +187,10 @@ class Command(BaseCommand):
                             'prob_over_25': prob_over_25,
                             'prob_btts': prob_btts,
                             'predicted_corners': predicted_corners,
+                            'prob_over_95_corners': prob_over_95_corners,
+                            'prob_over_105_corners': prob_over_105_corners,
+                            'predicted_shots': predicted_shots,
+                            'predicted_shots_on_target': predicted_shots_on_target,
                         }
                     )
 
@@ -199,6 +211,20 @@ class Command(BaseCommand):
                     self.stdout.write(f"  Mas probable: {most_likely}")
                     self.stdout.write(f"  Over 2.5: {prob_over_25:.2%}")
                     self.stdout.write(f"  BTTS: {prob_btts:.2%}")
+
+                    # Mostrar mercados de corners si están disponibles
+                    if predicted_corners:
+                        self.stdout.write(f"  Total Corners: {predicted_corners:.1f}")
+                    if prob_over_95_corners:
+                        self.stdout.write(f"  Over 9.5 Corners: {prob_over_95_corners:.2%}")
+                    if prob_over_105_corners:
+                        self.stdout.write(f"  Over 10.5 Corners: {prob_over_105_corners:.2%}")
+
+                    # Mostrar mercados de tiros si están disponibles
+                    if predicted_shots:
+                        self.stdout.write(f"  Total Shots: {predicted_shots:.1f}")
+                    if predicted_shots_on_target:
+                        self.stdout.write(f"  Shots on Target: {predicted_shots_on_target:.1f}")
 
                     if method == 'ensemble' and confidence:
                         self.stdout.write(f"  Confianza: {confidence}%")

@@ -1,0 +1,743 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Performance Dashboard - Football Betting</title>
+
+    <!-- Bootstrap 5 -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+
+    <!-- Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700;800&family=Outfit:wght@300;400;500;600&display=swap" rel="stylesheet">
+
+    <!-- Chart.js -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+
+    <style>
+        :root {
+            --night-sky: #0A1628;
+            --pitch-black: #121826;
+            --electric-green: #00FF87;
+            --floodlight-glow: rgba(0, 255, 135, 0.15);
+            --gray-text: #94A3B8;
+            --white: #FFFFFF;
+            --card-bg: rgba(18, 24, 38, 0.85);
+            --accent-blue: #3B82F6;
+            --warning-amber: #F59E0B;
+            --danger-red: #EF4444;
+            --success-green: #10B981;
+            --grid-size: 40px;
+            --grid-color: rgba(255, 255, 255, 0.02);
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif;
+            background: var(--night-sky);
+            color: var(--white);
+            min-height: 100vh;
+            position: relative;
+        }
+
+        body::before {
+            content: '';
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background-image:
+                repeating-linear-gradient(0deg, var(--grid-color) 0px, transparent 1px, transparent var(--grid-size)),
+                repeating-linear-gradient(90deg, var(--grid-color) 0px, transparent 1px, transparent var(--grid-size));
+            pointer-events: none;
+            z-index: 0;
+        }
+
+        body::after {
+            content: '';
+            position: fixed;
+            width: 800px;
+            height: 800px;
+            background: radial-gradient(circle, var(--floodlight-glow) 0%, transparent 70%);
+            top: -400px;
+            right: -400px;
+            pointer-events: none;
+            animation: floodlightPulse 8s ease-in-out infinite;
+            z-index: 0;
+        }
+
+        @keyframes floodlightPulse {
+            0%, 100% { opacity: 0.3; transform: scale(1); }
+            50% { opacity: 0.6; transform: scale(1.1); }
+        }
+
+        .main-container {
+            position: relative;
+            z-index: 1;
+            padding: 0;
+        }
+
+        .app-header {
+            background: rgba(18, 24, 38, 0.95);
+            backdrop-filter: blur(20px);
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+            padding: 24px 0;
+            position: sticky;
+            top: 0;
+            z-index: 100;
+        }
+
+        .header-content {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .logo {
+            font-family: 'Sora', sans-serif;
+            font-size: 28px;
+            font-weight: 800;
+            background: linear-gradient(135deg, var(--electric-green), var(--accent-blue));
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }
+
+        .nav-links {
+            display: flex;
+            gap: 24px;
+        }
+
+        .nav-links a {
+            color: var(--gray-text);
+            text-decoration: none;
+            font-weight: 500;
+            transition: color 0.3s;
+            padding: 8px 16px;
+            border-radius: 8px;
+        }
+
+        .nav-links a:hover,
+        .nav-links a.active {
+            color: var(--electric-green);
+            background: rgba(0, 255, 135, 0.1);
+        }
+
+        h1, h2, h3 {
+            font-family: 'Sora', sans-serif;
+        }
+
+        .page-title {
+            font-size: 48px;
+            font-weight: 800;
+            margin-bottom: 12px;
+            background: linear-gradient(135deg, var(--white), var(--electric-green));
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }
+
+        .page-subtitle {
+            color: var(--gray-text);
+            font-size: 18px;
+            margin-bottom: 40px;
+        }
+
+        .stats-card {
+            background: var(--card-bg);
+            backdrop-filter: blur(20px);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 16px;
+            padding: 24px;
+            margin-bottom: 24px;
+            transition: transform 0.3s, border-color 0.3s;
+        }
+
+        .stats-card:hover {
+            transform: translateY(-4px);
+            border-color: var(--electric-green);
+        }
+
+        .stat-label {
+            color: var(--gray-text);
+            font-size: 14px;
+            font-weight: 500;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            margin-bottom: 8px;
+        }
+
+        .stat-value {
+            font-family: 'Sora', sans-serif;
+            font-size: 36px;
+            font-weight: 700;
+        }
+
+        .stat-value.positive {
+            color: var(--success-green);
+        }
+
+        .stat-value.negative {
+            color: var(--danger-red);
+        }
+
+        .stat-value.neutral {
+            color: var(--white);
+        }
+
+        .chart-card {
+            background: var(--card-bg);
+            backdrop-filter: blur(20px);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 16px;
+            padding: 24px;
+            margin-bottom: 24px;
+        }
+
+        .chart-title {
+            font-family: 'Sora', sans-serif;
+            font-size: 20px;
+            font-weight: 700;
+            margin-bottom: 20px;
+            color: var(--electric-green);
+        }
+
+        .chart-container {
+            position: relative;
+            height: 300px;
+            max-height: 400px;
+        }
+
+        .chart-container-line {
+            position: relative;
+            height: 250px;
+            max-height: 300px;
+        }
+
+        .no-data-message {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            height: 250px;
+            color: var(--gray-text);
+            font-size: 16px;
+            text-align: center;
+            font-style: italic;
+        }
+
+        .table-dark {
+            background: var(--card-bg);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 12px;
+            overflow: hidden;
+        }
+
+        .table-dark th {
+            background: rgba(0, 255, 135, 0.1);
+            color: var(--electric-green);
+            font-weight: 600;
+            text-transform: uppercase;
+            font-size: 12px;
+            letter-spacing: 0.5px;
+            border: none;
+            padding: 16px;
+        }
+
+        .table-dark td {
+            color: var(--white);
+            border-color: rgba(255, 255, 255, 0.05);
+            padding: 16px;
+        }
+
+        .btn-primary {
+            background: linear-gradient(135deg, var(--electric-green), var(--success-green));
+            border: none;
+            color: var(--night-sky);
+            font-weight: 600;
+            padding: 12px 24px;
+            border-radius: 8px;
+            transition: transform 0.3s, box-shadow 0.3s;
+        }
+
+        .btn-primary:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 8px 24px rgba(0, 255, 135, 0.3);
+        }
+
+        .badge-won {
+            background: var(--success-green);
+            color: var(--white);
+            padding: 4px 12px;
+            border-radius: 12px;
+            font-size: 12px;
+            font-weight: 600;
+        }
+
+        .badge-lost {
+            background: var(--danger-red);
+            color: var(--white);
+            padding: 4px 12px;
+            border-radius: 12px;
+            font-size: 12px;
+            font-weight: 600;
+        }
+
+        .badge-pending {
+            background: var(--warning-amber);
+            color: var(--night-sky);
+            padding: 4px 12px;
+            border-radius: 12px;
+            font-size: 12px;
+            font-weight: 600;
+        }
+    </style>
+</head>
+<body>
+    <div class="main-container">
+        <!-- Header -->
+        <header class="app-header">
+            <div class="container">
+                <div class="header-content">
+                    <div class="logo">FOOTBALL BETTING</div>
+                    <nav class="nav-links">
+                        <a href="{% url 'predictions:matches_list' %}">Matches</a>
+                        <a href="{% url 'predictions:predictions' %}">Predictions</a>
+                        <a href="{% url 'predictions:bet_list' %}">My Bets</a>
+                        <a href="{% url 'predictions:dashboard' %}" class="active">Dashboard</a>
+                        <a href="{% url 'predictions:logout' %}">Logout</a>
+                    </nav>
+                </div>
+            </div>
+        </header>
+
+        <!-- Main Content -->
+        <div class="container mt-5">
+            <h1 class="page-title">Performance Dashboard</h1>
+            <p class="page-subtitle">Track your betting performance and analyze your edge</p>
+
+            <!-- Summary Stats Row -->
+            <div class="row mb-4">
+                <div class="col-md-3">
+                    <div class="stats-card">
+                        <div class="stat-label">Total Profit/Loss</div>
+                        <div class="stat-value {% if bankroll.profit_loss > 0 %}positive{% elif bankroll.profit_loss < 0 %}negative{% else %}neutral{% endif %}">
+                            €{{ bankroll.profit_loss|floatformat:2 }}
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-3">
+                    <div class="stats-card">
+                        <div class="stat-label">ROI</div>
+                        <div class="stat-value {% if bankroll.roi > 0 %}positive{% elif bankroll.roi < 0 %}negative{% else %}neutral{% endif %}">
+                            {{ bankroll.roi|floatformat:2 }}%
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-3">
+                    <div class="stats-card">
+                        <div class="stat-label">Yield</div>
+                        <div class="stat-value {% if yield > 0 %}positive{% elif yield < 0 %}negative{% else %}neutral{% endif %}">
+                            {{ yield|floatformat:2 }}%
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-3">
+                    <div class="stats-card">
+                        <div class="stat-label">Win Rate</div>
+                        <div class="stat-value neutral">
+                            {{ win_rate|floatformat:1 }}%
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Bankroll Info Row -->
+            <div class="row mb-4">
+                <div class="col-md-3">
+                    <div class="stats-card">
+                        <div class="stat-label">Current Balance</div>
+                        <div class="stat-value neutral">€{{ bankroll.current_balance|floatformat:2 }}</div>
+                    </div>
+                </div>
+                <div class="col-md-3">
+                    <div class="stats-card">
+                        <div class="stat-label">Total Staked</div>
+                        <div class="stat-value neutral">€{{ total_staked|floatformat:2 }}</div>
+                    </div>
+                </div>
+                <div class="col-md-3">
+                    <div class="stats-card">
+                        <div class="stat-label">Bets Won</div>
+                        <div class="stat-value positive">{{ won_count }}</div>
+                    </div>
+                </div>
+                <div class="col-md-3">
+                    <div class="stats-card">
+                        <div class="stat-label">Bets Lost</div>
+                        <div class="stat-value negative">{{ lost_count }}</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Cumulative Profit Chart -->
+            <div class="row mb-4">
+                <div class="col-12">
+                    <div class="chart-card">
+                        <h3 class="chart-title">Cumulative Profit Over Time</h3>
+                        <div class="chart-container-line">
+                            <canvas id="cumulativeProfitChart"></canvas>
+                            <div id="cumulativeProfitNoData" class="no-data-message" style="display: none;">
+                                📊 No settled bets yet. Start tracking your bets to see your profit evolution!
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ROI by Market & Win Rate by Competition Charts -->
+            <div class="row mb-4">
+                <div class="col-md-6">
+                    <div class="chart-card">
+                        <h3 class="chart-title">ROI by Market</h3>
+                        <div class="chart-container">
+                            <canvas id="roiByMarketChart"></canvas>
+                            <div id="roiByMarketNoData" class="no-data-message" style="display: none;">
+                                📈 No settled bets by market yet. Place some bets to see ROI analysis!
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-6">
+                    <div class="chart-card">
+                        <h3 class="chart-title">Win Rate by Competition</h3>
+                        <div class="chart-container">
+                            <canvas id="winRateByCompetitionChart"></canvas>
+                            <div id="winRateByCompetitionNoData" class="no-data-message" style="display: none;">
+                                🏆 No settled bets by competition yet. Track your performance across leagues!
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Performance by Market Table -->
+            <div class="row mb-4">
+                <div class="col-12">
+                    <div class="chart-card">
+                        <h3 class="chart-title">Performance by Market</h3>
+                        <table class="table table-dark table-hover">
+                            <thead>
+                                <tr>
+                                    <th>Market</th>
+                                    <th>Bets</th>
+                                    <th>Won</th>
+                                    <th>Win Rate</th>
+                                    <th>Total Staked</th>
+                                    <th>Profit/Loss</th>
+                                    <th>ROI</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for stat in market_stats %}
+                                <tr>
+                                    <td><strong>{{ stat.bet_type_display }}</strong></td>
+                                    <td>{{ stat.count }}</td>
+                                    <td>{{ stat.won }}</td>
+                                    <td>{{ stat.win_rate|floatformat:1 }}%</td>
+                                    <td>€{{ stat.total_staked|floatformat:2 }}</td>
+                                    <td class="{% if stat.total_profit > 0 %}text-success{% elif stat.total_profit < 0 %}text-danger{% endif %}">
+                                        €{{ stat.total_profit|floatformat:2 }}
+                                    </td>
+                                    <td class="{% if stat.roi > 0 %}text-success{% elif stat.roi < 0 %}text-danger{% endif %}">
+                                        {{ stat.roi|floatformat:2 }}%
+                                    </td>
+                                </tr>
+                                {% empty %}
+                                <tr>
+                                    <td colspan="7" class="text-center text-muted">No settled bets yet</td>
+                                </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Performance by Competition Table -->
+            <div class="row mb-4">
+                <div class="col-12">
+                    <div class="chart-card">
+                        <h3 class="chart-title">Performance by Competition</h3>
+                        <table class="table table-dark table-hover">
+                            <thead>
+                                <tr>
+                                    <th>Competition</th>
+                                    <th>Bets</th>
+                                    <th>Won</th>
+                                    <th>Win Rate</th>
+                                    <th>Profit/Loss</th>
+                                    <th>ROI</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for stat in competition_stats %}
+                                <tr>
+                                    <td><strong>{{ stat.name }} ({{ stat.code }})</strong></td>
+                                    <td>{{ stat.count }}</td>
+                                    <td>{{ stat.won }}</td>
+                                    <td>{{ stat.win_rate|floatformat:1 }}%</td>
+                                    <td class="{% if stat.total_profit > 0 %}text-success{% elif stat.total_profit < 0 %}text-danger{% endif %}">
+                                        €{{ stat.total_profit|floatformat:2 }}
+                                    </td>
+                                    <td class="{% if stat.roi > 0 %}text-success{% elif stat.roi < 0 %}text-danger{% endif %}">
+                                        {{ stat.roi|floatformat:2 }}%
+                                    </td>
+                                </tr>
+                                {% empty %}
+                                <tr>
+                                    <td colspan="6" class="text-center text-muted">No settled bets yet</td>
+                                </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Recent Bets -->
+            <div class="row mb-5">
+                <div class="col-12">
+                    <div class="chart-card">
+                        <h3 class="chart-title">Recent Bets</h3>
+                        <table class="table table-dark table-hover">
+                            <thead>
+                                <tr>
+                                    <th>Date</th>
+                                    <th>Match</th>
+                                    <th>Market</th>
+                                    <th>Odds</th>
+                                    <th>Stake</th>
+                                    <th>Status</th>
+                                    <th>Profit</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for bet in recent_bets %}
+                                <tr>
+                                    <td>{{ bet.created_at|date:"Y-m-d" }}</td>
+                                    <td>{{ bet.match.home_team.short_name }} vs {{ bet.match.away_team.short_name }}</td>
+                                    <td>{{ bet.get_bet_type_display }}</td>
+                                    <td>{{ bet.odds }}</td>
+                                    <td>€{{ bet.stake|floatformat:2 }}</td>
+                                    <td>
+                                        {% if bet.status == 'WON' %}
+                                            <span class="badge-won">WON</span>
+                                        {% elif bet.status == 'LOST' %}
+                                            <span class="badge-lost">LOST</span>
+                                        {% else %}
+                                            <span class="badge-pending">{{ bet.status }}</span>
+                                        {% endif %}
+                                    </td>
+                                    <td class="{% if bet.profit > 0 %}text-success{% elif bet.profit < 0 %}text-danger{% endif %}">
+                                        €{{ bet.profit|floatformat:2 }}
+                                    </td>
+                                </tr>
+                                {% empty %}
+                                <tr>
+                                    <td colspan="7" class="text-center text-muted">No bets yet</td>
+                                </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                        <div class="text-center mt-3">
+                            <a href="{% url 'predictions:bet_list' %}" class="btn btn-primary">View All Bets</a>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Parse data from Django context
+        const cumulativeProfitData = JSON.parse('{{ cumulative_profit_json|safe }}');
+        const marketStatsData = JSON.parse('{{ market_stats_json|safe }}');
+        const competitionStatsData = JSON.parse('{{ competition_stats_json|safe }}');
+
+        // Chart.js default configuration
+        Chart.defaults.color = '#94A3B8';
+        Chart.defaults.font.family = "'Outfit', sans-serif";
+
+        // 1. Cumulative Profit Line Chart
+        if (cumulativeProfitData && cumulativeProfitData.length > 0) {
+            const cumulativeProfitCtx = document.getElementById('cumulativeProfitChart').getContext('2d');
+            new Chart(cumulativeProfitCtx, {
+                type: 'line',
+                data: {
+                    labels: cumulativeProfitData.map(d => d.date),
+                    datasets: [{
+                        label: 'Cumulative Profit (€)',
+                        data: cumulativeProfitData.map(d => d.profit),
+                        borderColor: '#00FF87',
+                        backgroundColor: 'rgba(0, 255, 135, 0.1)',
+                        borderWidth: 3,
+                        fill: true,
+                        tension: 0.4,
+                        pointRadius: 4,
+                        pointHoverRadius: 6,
+                        pointBackgroundColor: '#00FF87',
+                        pointBorderColor: '#0A1628',
+                        pointBorderWidth: 2
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: {
+                        legend: { display: false },
+                        tooltip: {
+                            backgroundColor: 'rgba(18, 24, 38, 0.95)',
+                            titleColor: '#00FF87',
+                            bodyColor: '#FFFFFF',
+                            borderColor: 'rgba(0, 255, 135, 0.3)',
+                            borderWidth: 1,
+                            padding: 12,
+                            displayColors: false
+                        }
+                    },
+                    scales: {
+                        y: {
+                            beginAtZero: true,
+                            grid: { color: 'rgba(255, 255, 255, 0.05)' },
+                            ticks: {
+                                color: '#94A3B8',
+                                callback: function(value) {
+                                    return '€' + value.toFixed(2);
+                                }
+                            }
+                        },
+                        x: {
+                            grid: { display: false },
+                            ticks: { color: '#94A3B8' }
+                        }
+                    }
+                }
+            });
+        } else {
+            document.getElementById('cumulativeProfitChart').style.display = 'none';
+            document.getElementById('cumulativeProfitNoData').style.display = 'flex';
+        }
+
+        // 2. ROI by Market Bar Chart
+        if (marketStatsData && marketStatsData.length > 0) {
+            const roiByMarketCtx = document.getElementById('roiByMarketChart').getContext('2d');
+            new Chart(roiByMarketCtx, {
+                type: 'bar',
+                data: {
+                    labels: marketStatsData.map(m => m.bet_type_display),
+                    datasets: [{
+                        label: 'ROI (%)',
+                        data: marketStatsData.map(m => parseFloat(m.roi)),
+                        backgroundColor: marketStatsData.map(m => m.roi > 0 ? '#10B981' : '#EF4444'),
+                        borderWidth: 0,
+                        borderRadius: 8
+                    }]
+                },
+                options: {
+                    indexAxis: 'y',
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: {
+                        legend: { display: false },
+                        tooltip: {
+                            backgroundColor: 'rgba(18, 24, 38, 0.95)',
+                            titleColor: '#00FF87',
+                            bodyColor: '#FFFFFF',
+                            borderColor: 'rgba(0, 255, 135, 0.3)',
+                            borderWidth: 1,
+                            padding: 12
+                        }
+                    },
+                    scales: {
+                        x: {
+                            grid: { color: 'rgba(255, 255, 255, 0.05)' },
+                            ticks: {
+                                color: '#94A3B8',
+                                callback: function(value) {
+                                    return value.toFixed(1) + '%';
+                                }
+                            }
+                        },
+                        y: {
+                            grid: { display: false },
+                            ticks: { color: '#94A3B8', font: { size: 11 } }
+                        }
+                    }
+                }
+            });
+        } else {
+            document.getElementById('roiByMarketChart').style.display = 'none';
+            document.getElementById('roiByMarketNoData').style.display = 'flex';
+        }
+
+        // 3. Win Rate by Competition Pie Chart
+        if (competitionStatsData && competitionStatsData.length > 0) {
+            const winRateByCompetitionCtx = document.getElementById('winRateByCompetitionChart').getContext('2d');
+            new Chart(winRateByCompetitionCtx, {
+                type: 'doughnut',
+                data: {
+                    labels: competitionStatsData.map(c => c.code),
+                    datasets: [{
+                        data: competitionStatsData.map(c => parseFloat(c.win_rate)),
+                        backgroundColor: [
+                            '#00FF87',
+                            '#3B82F6',
+                            '#F59E0B',
+                            '#EF4444',
+                            '#10B981',
+                            '#8B5CF6'
+                        ],
+                        borderWidth: 0
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: {
+                        legend: {
+                            position: 'right',
+                            labels: { color: '#94A3B8', padding: 15, font: { size: 12 } }
+                        },
+                        tooltip: {
+                            backgroundColor: 'rgba(18, 24, 38, 0.95)',
+                            titleColor: '#00FF87',
+                            bodyColor: '#FFFFFF',
+                            borderColor: 'rgba(0, 255, 135, 0.3)',
+                            borderWidth: 1,
+                            padding: 12,
+                            callbacks: {
+                                label: function(context) {
+                                    return context.label + ': ' + context.parsed.toFixed(1) + '% win rate';
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        } else {
+            document.getElementById('winRateByCompetitionChart').style.display = 'none';
+            document.getElementById('winRateByCompetitionNoData').style.display = 'flex';
+        }
+    </script>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+</html>

@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Analysis Detail - {{ analysis.match.home_team.name }} vs {{ analysis.match.away_team.name }}</title>
+
+    <!-- Bootstrap 5 -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+
+    <!-- Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700;800&family=Outfit:wght@300;400;500;600&display=swap" rel="stylesheet">
+
+    <style>
+        :root {
+            --night-sky: #0A1628;
+            --pitch-black: #121826;
+            --electric-green: #00FF87;
+            --floodlight-glow: rgba(0, 255, 135, 0.15);
+            --gray-text: #94A3B8;
+            --white: #FFFFFF;
+            --card-bg: rgba(18, 24, 38, 0.85);
+            --accent-blue: #3B82F6;
+            --warning-amber: #F59E0B;
+            --danger-red: #EF4444;
+            --success-green: #10B981;
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif;
+            background: var(--night-sky);
+            color: var(--white);
+            min-height: 100vh;
+        }
+
+        h1, h2, h3 {
+            font-family: 'Sora', sans-serif;
+        }
+
+        .container {
+            max-width: 1400px;
+        }
+
+        .app-header {
+            background: rgba(18, 24, 38, 0.95);
+            backdrop-filter: blur(20px);
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+            padding: 24px 0;
+            position: sticky;
+            top: 0;
+            z-index: 100;
+        }
+
+        .logo {
+            font-family: 'Sora', sans-serif;
+            font-size: 28px;
+            font-weight: 800;
+            background: linear-gradient(135deg, var(--electric-green), var(--accent-blue));
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }
+
+        .stats-card {
+            background: var(--card-bg);
+            backdrop-filter: blur(20px);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 16px;
+            padding: 24px;
+            margin-bottom: 24px;
+        }
+
+        .match-header {
+            text-align: center;
+            padding: 32px;
+            background: linear-gradient(135deg, rgba(0, 255, 135, 0.1), rgba(59, 130, 246, 0.1));
+            border-radius: 16px;
+            margin-bottom: 32px;
+        }
+
+        .match-title {
+            font-size: 32px;
+            font-weight: 800;
+            margin-bottom: 16px;
+        }
+
+        .prediction-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 16px;
+            margin-bottom: 24px;
+        }
+
+        .prediction-item {
+            background: rgba(255, 255, 255, 0.03);
+            border-radius: 12px;
+            padding: 16px;
+            text-align: center;
+        }
+
+        .prediction-label {
+            color: var(--gray-text);
+            font-size: 12px;
+            font-weight: 500;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            margin-bottom: 8px;
+        }
+
+        .prediction-value {
+            font-family: 'Sora', sans-serif;
+            font-size: 24px;
+            font-weight: 700;
+            color: var(--electric-green);
+        }
+
+        .value-bet-card {
+            background: linear-gradient(135deg, rgba(0, 255, 135, 0.1), rgba(59, 130, 246, 0.1));
+            border: 2px solid var(--electric-green);
+            border-radius: 16px;
+            padding: 24px;
+            margin-bottom: 16px;
+        }
+
+        .badge {
+            padding: 6px 12px;
+            border-radius: 8px;
+            font-size: 12px;
+            font-weight: 600;
+            margin-right: 8px;
+        }
+
+        .btn-back {
+            background: rgba(255, 255, 255, 0.1);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            color: var(--white);
+            padding: 12px 24px;
+            border-radius: 8px;
+            text-decoration: none;
+            display: inline-block;
+            transition: all 0.3s;
+        }
+
+        .btn-back:hover {
+            background: rgba(255, 255, 255, 0.15);
+            color: var(--electric-green);
+        }
+
+        .info-row {
+            display: flex;
+            justify-content: space-between;
+            padding: 12px 0;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+        }
+
+        .info-label {
+            color: var(--gray-text);
+            font-weight: 500;
+        }
+
+        .info-value {
+            color: var(--white);
+            font-weight: 600;
+        }
+    </style>
+</head>
+<body>
+    <!-- Header -->
+    <header class="app-header">
+        <div class="container">
+            <div class="d-flex justify-content-between align-items-center">
+                <div class="logo">Football AI</div>
+                <a href="{% url 'predictions:llm_analysis' %}" class="btn-back">← Back to Analyses</a>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Content -->
+    <div class="container py-5">
+        <!-- Match Header -->
+        <div class="match-header">
+            <div class="mb-2">
+                <span class="badge bg-primary">{{ analysis.competition.code }}</span>
+                <span class="badge bg-secondary">Matchday {{ analysis.matchday }}</span>
+                <span class="badge bg-info">Season {{ analysis.season }}/{{ analysis.season|add:1 }}</span>
+            </div>
+            <h1 class="match-title">
+                {{ analysis.match.home_team.name }} vs {{ analysis.match.away_team.name }}
+            </h1>
+            <p style="color: var(--gray-text);">
+                Analyzed: {{ analysis.analyzed_at|date:"F d, Y - H:i" }} |
+                Model: {{ analysis.llm_model }} |
+                Temperature: {{ analysis.temperature }}
+            </p>
+        </div>
+
+        <!-- Match Info -->
+        <div class="stats-card">
+            <h3 class="mb-4" style="color: var(--electric-green);">Match Information</h3>
+            <div class="info-row">
+                <span class="info-label">Match Date:</span>
+                <span class="info-value">{{ analysis.match.utc_date|date:"F d, Y - H:i" }}</span>
+            </div>
+            <div class="info-row">
+                <span class="info-label">Status:</span>
+                <span class="info-value">{{ analysis.match.status }}</span>
+            </div>
+            {% if analysis.match.result %}
+            <div class="info-row">
+                <span class="info-label">Actual Result:</span>
+                <span class="info-value">{{ analysis.match.home_score }} - {{ analysis.match.away_score }}</span>
+            </div>
+            {% endif %}
+        </div>
+
+        <!-- Predictions Grid -->
+        {% if analysis.prob_home or analysis.total_corners_prediction or analysis.total_shots_prediction or analysis.prob_over_25_ft %}
+        <div class="stats-card">
+            <h3 class="mb-4" style="color: var(--electric-green);">AI Predictions</h3>
+
+            <div class="prediction-grid">
+                {% if analysis.prob_home %}
+                <div class="prediction-item">
+                    <div class="prediction-label">Home Win</div>
+                    <div class="prediction-value">{{ analysis.prob_home|floatformat:1 }}%</div>
+                </div>
+                <div class="prediction-item">
+                    <div class="prediction-label">Draw</div>
+                    <div class="prediction-value">{{ analysis.prob_draw|floatformat:1 }}%</div>
+                </div>
+                <div class="prediction-item">
+                    <div class="prediction-label">Away Win</div>
+                    <div class="prediction-value">{{ analysis.prob_away|floatformat:1 }}%</div>
+                </div>
+                <div class="prediction-item">
+                    <div class="prediction-label">Predicted Result</div>
+                    <div class="prediction-value" style="font-size: 18px;">{{ analysis.predicted_result|default:"N/A" }}</div>
+                </div>
+                {% endif %}
+
+                {% if analysis.prob_over_25_ft %}
+                <div class="prediction-item">
+                    <div class="prediction-label">Over 2.5 FT</div>
+                    <div class="prediction-value">{{ analysis.prob_over_25_ft|floatformat:1 }}%</div>
+                </div>
+                <div class="prediction-item">
+                    <div class="prediction-label">Over 1.5 FT</div>
+                    <div class="prediction-value">{{ analysis.prob_over_15_ft|floatformat:1 }}%</div>
+                </div>
+                <div class="prediction-item">
+                    <div class="prediction-label">BTTS</div>
+                    <div class="prediction-value">{{ analysis.prob_btts|floatformat:1 }}%</div>
+                </div>
+                <div class="prediction-item">
+                    <div class="prediction-label">Expected Score</div>
+                    <div class="prediction-value" style="font-size: 18px;">{{ analysis.expected_score|default:"N/A" }}</div>
+                </div>
+                {% endif %}
+
+                {% if analysis.total_corners_prediction %}
+                <div class="prediction-item">
+                    <div class="prediction-label">Total Corners</div>
+                    <div class="prediction-value">{{ analysis.total_corners_prediction|floatformat:1 }}</div>
+                </div>
+                <div class="prediction-item">
+                    <div class="prediction-label">Over 9.5 Corners</div>
+                    <div class="prediction-value">{{ analysis.prob_over_95_corners|floatformat:1 }}%</div>
+                </div>
+                <div class="prediction-item">
+                    <div class="prediction-label">Over 10.5 Corners</div>
+                    <div class="prediction-value">{{ analysis.prob_over_105_corners|floatformat:1 }}%</div>
+                </div>
+                <div class="prediction-item">
+                    <div class="prediction-label">Over 11.5 Corners</div>
+                    <div class="prediction-value">{{ analysis.prob_over_115_corners|floatformat:1 }}%</div>
+                </div>
+                {% endif %}
+
+                {% if analysis.total_shots_prediction %}
+                <div class="prediction-item">
+                    <div class="prediction-label">Total Shots</div>
+                    <div class="prediction-value">{{ analysis.total_shots_prediction|floatformat:1 }}</div>
+                </div>
+                <div class="prediction-item">
+                    <div class="prediction-label">Over 22.5 Shots</div>
+                    <div class="prediction-value">{{ analysis.prob_over_225_shots|floatformat:1 }}%</div>
+                </div>
+                <div class="prediction-item">
+                    <div class="prediction-label">Shots on Target</div>
+                    <div class="prediction-value">{{ analysis.total_sot_prediction|floatformat:1 }}</div>
+                </div>
+                <div class="prediction-item">
+                    <div class="prediction-label">Over 9.5 SoT</div>
+                    <div class="prediction-value">{{ analysis.prob_over_95_sot|floatformat:1 }}%</div>
+                </div>
+                {% endif %}
+            </div>
+        </div>
+        {% endif %}
+
+        <!-- Critical Factors -->
+        {% if analysis.critical_factors %}
+        <div class="stats-card">
+            <h3 class="mb-4" style="color: var(--electric-green);">Critical Factors</h3>
+            <ul>
+                {% for factor in analysis.critical_factors %}
+                <li style="color: var(--gray-text); margin-bottom: 8px;">{{ factor }}</li>
+                {% endfor %}
+            </ul>
+
+            {% if analysis.injury_impact %}
+            <div class="mt-3">
+                <strong style="color: var(--warning-amber);">Injury Impact:</strong>
+                <p style="color: var(--gray-text);">{{ analysis.injury_impact }}</p>
+            </div>
+            {% endif %}
+
+            {% if analysis.fatigue_impact %}
+            <div class="mt-3">
+                <strong style="color: var(--accent-blue);">Fatigue Impact:</strong>
+                <p style="color: var(--gray-text);">{{ analysis.fatigue_impact }}</p>
+            </div>
+            {% endif %}
+        </div>
+        {% endif %}
+
+        <!-- Value Bets -->
+        {% if analysis.value_bets.all %}
+        <div class="stats-card">
+            <h3 class="mb-4" style="color: var(--electric-green);">Value Bets Identified</h3>
+
+            {% for bet in analysis.value_bets.all %}
+            <div class="value-bet-card">
+                <div class="d-flex justify-content-between align-items-start mb-3">
+                    <div>
+                        <h4 style="color: var(--white); margin: 0;">
+                            <span class="badge" style="background: var(--electric-green); color: var(--night-sky);">#{{ bet.rank }}</span>
+                            {{ bet.market }}
+                        </h4>
+                    </div>
+                    <div>
+                        <span class="badge bg-{{ bet.risk_level|lower }}">{{ bet.risk_level }} Risk</span>
+                        <span class="badge bg-info">{{ bet.confidence }}/10</span>
+                    </div>
+                </div>
+
+                <p style="color: var(--gray-text); margin-bottom: 16px;">{{ bet.reasoning }}</p>
+
+                <div class="row">
+                    <div class="col-md-3">
+                        <div class="prediction-item">
+                            <div class="prediction-label">LLM Probability</div>
+                            <div class="prediction-value" style="font-size: 18px;">{{ bet.llm_probability|floatformat:1 }}%</div>
+                        </div>
+                    </div>
+                    <div class="col-md-3">
+                        <div class="prediction-item">
+                            <div class="prediction-label">Bookmaker Odds</div>
+                            <div class="prediction-value" style="font-size: 18px;">{{ bet.bookmaker_odds|floatformat:2 }}</div>
+                        </div>
+                    </div>
+                    <div class="col-md-3">
+                        <div class="prediction-item">
+                            <div class="prediction-label">Edge</div>
+                            <div class="prediction-value" style="font-size: 18px; color: var(--success-green);">+{{ bet.edge|floatformat:1 }}%</div>
+                        </div>
+                    </div>
+                    <div class="col-md-3">
+                        <div class="prediction-item">
+                            <div class="prediction-label">Stake</div>
+                            <div class="prediction-value" style="font-size: 18px;">{{ bet.stake_percentage|floatformat:1 }}%</div>
+                        </div>
+                    </div>
+                </div>
+
+                {% if bet.result %}
+                <div class="mt-3 p-3" style="background: rgba(255,255,255,0.05); border-radius: 8px;">
+                    <strong>Result:</strong>
+                    <span class="badge bg-{% if bet.result == 'won' %}success{% elif bet.result == 'lost' %}danger{% else %}secondary{% endif %}">
+                        {{ bet.result|upper }}
+                    </span>
+                    {% if bet.profit_loss %}
+                    | <strong>P/L:</strong>
+                    <span style="color: {% if bet.profit_loss > 0 %}var(--success-green){% else %}var(--danger-red){% endif %};">
+                        {{ bet.profit_loss|floatformat:2 }} EUR
+                    </span>
+                    {% endif %}
+                </div>
+                {% endif %}
+            </div>
+            {% endfor %}
+        </div>
+        {% endif %}
+
+        <!-- Full Analysis JSON -->
+        {% if analysis.full_analysis %}
+        <div class="stats-card">
+            <h3 class="mb-4" style="color: var(--electric-green);">Full Analysis Data (JSON)</h3>
+            <details>
+                <summary style="cursor: pointer; color: var(--gray-text); margin-bottom: 16px;">Click to view raw JSON</summary>
+                <pre style="background: rgba(0,0,0,0.3); padding: 16px; border-radius: 8px; overflow-x: auto; color: var(--electric-green); font-size: 12px;">{{ analysis.full_analysis|safe }}</pre>
+            </details>
+        </div>
+        {% endif %}
+    </div>
+
+    <!-- Bootstrap JS -->
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+</body>
+</html>

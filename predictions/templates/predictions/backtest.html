@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Backtesting - Football Betting</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700;800&family=Outfit:wght@300;400;500;600&display=swap" rel="stylesheet">
+    <style>
+        :root { --night-sky: #0A1628; --pitch-black: #121826; --electric-green: #00FF87; --gray-text: #94A3B8; --white: #FFFFFF; --card-bg: rgba(18, 24, 38, 0.85); }
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Outfit', sans-serif; background: var(--night-sky); color: var(--white); min-height: 100vh; padding: 40px 0; }
+        .backtest-card { max-width: 800px; margin: 0 auto; background: var(--card-bg); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 16px; padding: 40px; }
+        h1 { font-family: 'Sora', sans-serif; font-size: 36px; font-weight: 800; margin-bottom: 12px; color: var(--electric-green); }
+        .subtitle { color: var(--gray-text); margin-bottom: 32px; }
+        .form-label { color: var(--gray-text); font-weight: 500; margin-bottom: 8px; }
+        .form-control, .form-select { background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.1); color: var(--white); border-radius: 8px; padding: 12px 16px; }
+        .form-control:focus, .form-select:focus { background: rgba(255, 255, 255, 0.08); border-color: var(--electric-green); color: var(--white); box-shadow: 0 0 0 3px rgba(0, 255, 135, 0.1); }
+        .form-select option { background: var(--pitch-black); }
+        .btn-primary { background: linear-gradient(135deg, var(--electric-green), #10B981); border: none; color: var(--night-sky); font-weight: 600; padding: 14px 32px; border-radius: 8px; width: 100%; margin-top: 24px; }
+        .btn-primary:hover { transform: translateY(-2px); box-shadow: 0 8px 24px rgba(0, 255, 135, 0.3); }
+        .info-box { background: rgba(59, 130, 246, 0.1); border-left: 4px solid #3B82F6; padding: 16px; border-radius: 8px; margin-bottom: 24px; }
+        .info-box p { margin: 0; color: var(--gray-text); font-size: 14px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="backtest-card">
+            <h1>Backtesting Simulator</h1>
+            <p class="subtitle">Test your betting strategy on historical data</p>
+
+            <div class="info-box">
+                <p><strong>How it works:</strong> The backtesting simulator will analyze historical matches and place simulated bets based on your criteria. All bets will be marked as "BACKTEST" source.</p>
+            </div>
+
+            <form method="post">
+                {% csrf_token %}
+
+                <div class="mb-3">
+                    <label class="form-label">Competitions</label>
+                    <select name="competitions" class="form-select" multiple size="5">
+                        {% for comp in competitions %}
+                        <option value="{{ comp.code }}">{{ comp.name }} ({{ comp.code }})</option>
+                        {% endfor %}
+                    </select>
+                    <small class="form-text text-muted">Hold Ctrl/Cmd to select multiple</small>
+                </div>
+
+                <div class="row">
+                    <div class="col-md-6 mb-3">
+                        <label class="form-label">Seasons</label>
+                        <input type="text" name="seasons" class="form-control" placeholder="2023,2024" value="2024">
+                        <small class="form-text text-muted">Comma-separated years</small>
+                    </div>
+                    <div class="col-md-6 mb-3">
+                        <label class="form-label">Initial Bankroll (€)</label>
+                        <input type="number" name="initial_bankroll" class="form-control" value="1000" step="100">
+                    </div>
+                </div>
+
+                <div class="row">
+                    <div class="col-md-6 mb-3">
+                        <label class="form-label">Minimum Edge (%)</label>
+                        <input type="number" name="min_edge" class="form-control" value="3" step="0.1" min="0" max="100">
+                        <small class="form-text text-muted">Only bet when edge >= this value</small>
+                    </div>
+                    <div class="col-md-6 mb-3">
+                        <label class="form-label">Kelly Fraction</label>
+                        <input type="number" name="kelly_fraction" class="form-control" value="0.25" step="0.05" min="0.1" max="1">
+                        <small class="form-text text-muted">0.25 = Quarter Kelly (recommended)</small>
+                    </div>
+                </div>
+
+                <div class="mb-3">
+                    <label class="form-label">Markets to Bet On</label>
+                    <select name="markets" class="form-select" multiple size="4">
+                        <option value="1X2" selected>Match Result (1X2)</option>
+                        <option value="OVER_25" selected>Over/Under 2.5 Goals</option>
+                        <option value="BTTS" selected>Both Teams to Score</option>
+                        <option value="CORNERS">Corners</option>
+                    </select>
+                    <small class="form-text text-muted">Hold Ctrl/Cmd to select multiple</small>
+                </div>
+
+                <button type="submit" class="btn btn-primary">Run Backtest</button>
+            </form>
+
+            <div class="mt-4 text-center">
+                <a href="{% url 'predictions:bet_list' %}" style="color: var(--gray-text); text-decoration: none;">Back to Bets List</a>
+            </div>
+        </div>
+    </div>
+</body>
+</html>
