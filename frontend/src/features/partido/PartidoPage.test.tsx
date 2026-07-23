@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, Route, Routes, useParams } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useNavigate, useParams } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ApiError, apiClient } from '../../api/client'
 import { PartidoPage } from './PartidoPage'
@@ -29,6 +29,30 @@ function renderPartidoPage(initialPath = '/partido/42') {
   return render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[initialPath]}>
+        <Routes>
+          <Route path="/" element={<RouteEcho />} />
+          <Route path="/partido/:matchId" element={<PartidoPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+}
+
+function GoToMatch({ matchId }: { matchId: number }) {
+  const navigate = useNavigate()
+  return (
+    <button type="button" onClick={() => navigate(`/partido/${matchId}`)}>
+      Go to match {matchId}
+    </button>
+  )
+}
+
+function renderPartidoPageWithNavigator(initialPath: string, otherMatchId: number) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={[initialPath]}>
+        <GoToMatch matchId={otherMatchId} />
         <Routes>
           <Route path="/" element={<RouteEcho />} />
           <Route path="/partido/:matchId" element={<PartidoPage />} />
@@ -265,5 +289,91 @@ describe('PartidoPage', () => {
     renderPartidoPage()
 
     expect(await screen.findByText('Calculadora de predicción')).toBeInTheDocument()
+  })
+
+  it('shows the "Valor" badge naming the best-value team when an outcome has positive edge', async () => {
+    // odds.home fair prob 0.5, prediction.prob_home 0.55 -> edgeHome = +5 pts (best)
+    mockHappyPath(makeMatch())
+
+    renderPartidoPage()
+
+    expect(await screen.findByText('Valor: Real Madrid')).toBeInTheDocument()
+  })
+
+  it('shows "Sin valor claro" when no outcome has a positive edge', async () => {
+    mockHappyPath(
+      makeMatch({
+        odds: { home: 0.55, draw: 0.25, away: 0.2 },
+        prediction: {
+          prob_home: 0.55,
+          prob_draw: 0.25,
+          prob_away: 0.2,
+          prob_over_25: 0.5,
+          prob_btts: 0.5,
+          model_version: 'v1',
+          created_at: '2026-01-01T00:00:00Z',
+        },
+      }),
+    )
+
+    renderPartidoPage()
+
+    expect(await screen.findByText('Sin valor claro')).toBeInTheDocument()
+  })
+
+  it('hides the value badge entirely when there is no model prediction', async () => {
+    mockHappyPath(makeMatch({ prediction: null }))
+
+    renderPartidoPage()
+
+    await screen.findByText('Cuotas & valor del modelo')
+    expect(screen.queryByText(/^Valor:/)).not.toBeInTheDocument()
+    expect(screen.queryByText('Sin valor claro')).not.toBeInTheDocument()
+  })
+
+  it('hides the value badge entirely when there is no market odds', async () => {
+    mockHappyPath(makeMatch({ odds: null }))
+
+    renderPartidoPage()
+
+    await screen.findByText('Cuotas & valor del modelo')
+    expect(screen.queryByText(/^Valor:/)).not.toBeInTheDocument()
+    expect(screen.queryByText('Sin valor claro')).not.toBeInTheDocument()
+  })
+
+  it('shows an empty-state message when a played match has no recorded incidents', async () => {
+    mockHappyPath(makeMatch({ status: 'FINISHED', incidents: [] }))
+
+    renderPartidoPage()
+
+    expect(await screen.findByText('No hay eventos registrados.')).toBeInTheDocument()
+  })
+
+  it('resets the prediction calculator inputs when navigating to a different match', async () => {
+    const otherMatch = makeMatch({
+      id: 99,
+      odds: { home: 0.4, draw: 0.3, away: 0.3 },
+    })
+    mockedApiClient.mockImplementation((path: string) => {
+      if (path === '/leagues/') return Promise.resolve(leaguesResponse)
+      if (path === '/matches/42/') return Promise.resolve(makeMatch())
+      if (path === '/matches/99/') return Promise.resolve(otherMatch)
+      return Promise.reject(new Error(`unexpected apiClient call: ${path}`))
+    })
+    const user = userEvent.setup()
+
+    renderPartidoPageWithNavigator('/partido/42', 99)
+
+    const homeInput = await screen.findByRole('spinbutton', { name: /1 · real madrid/i })
+    expect(homeInput).toHaveValue(2) // match 42: 1/0.5 = 2.00
+
+    await user.clear(homeInput)
+    await user.type(homeInput, '9.99')
+    expect(homeInput).toHaveValue(9.99)
+
+    await user.click(screen.getByRole('button', { name: /go to match 99/i }))
+
+    const homeInputAfterNav = await screen.findByRole('spinbutton', { name: /1 · real madrid/i })
+    expect(homeInputAfterNav).toHaveValue(2.5) // match 99: 1/0.4 = 2.50, not the typed 9.99
   })
 })
