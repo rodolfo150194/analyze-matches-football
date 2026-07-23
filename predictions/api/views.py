@@ -7,12 +7,13 @@ predictions respectively.
 
 from datetime import datetime
 
+from django.db.models import Prefetch
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.viewsets import ReadOnlyModelViewSet
 
-from predictions.models import Competition, Match
+from predictions.models import Competition, Match, Prediction
 from predictions.views import calculate_standings
 
 from .pagination import StandardPagination
@@ -66,7 +67,13 @@ class MatchViewSet(ReadOnlyModelViewSet):
         if self.action == 'retrieve':
             queryset = queryset.select_related(
                 'matchodds', 'odds_apifootball',
-            ).prefetch_related('incidents', 'predictions')
+            ).prefetch_related(
+                'incidents',
+                Prefetch(
+                    'predictions',
+                    queryset=Prediction.objects.order_by('-created_at'),
+                ),
+            )
 
         params = self.request.query_params
 

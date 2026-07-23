@@ -322,6 +322,32 @@ class MatchDetailTests(APITestCase):
         self.assertEqual(data['prediction']['model_version'], 'v1')
         self.assertAlmostEqual(data['prediction']['prob_home'], 0.5)
 
+    def test_match_detail_returns_latest_prediction_when_multiple_exist(self):
+        match = Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self.team_a, away_team=self.team_b,
+            utc_date=timezone.make_aware(datetime(2026, 8, 1, 15, 0)),
+            status='FINISHED', home_score=1, away_score=0,
+        )
+        Prediction.objects.create(
+            match=match, prob_home=0.4, prob_draw=0.3, prob_away=0.3,
+            model_version='v1',
+            created_at=timezone.make_aware(datetime(2026, 7, 1, 12, 0)),
+        )
+        Prediction.objects.create(
+            match=match, prob_home=0.6, prob_draw=0.2, prob_away=0.2,
+            model_version='v2',
+            created_at=timezone.make_aware(datetime(2026, 7, 20, 12, 0)),
+        )
+
+        response = self.client.get(f'/api/matches/{match.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertIsNotNone(data['prediction'])
+        self.assertEqual(data['prediction']['model_version'], 'v2')
+        self.assertAlmostEqual(data['prediction']['prob_home'], 0.6)
+
     def test_match_detail_scheduled_uses_apifootball_odds_no_incidents_no_prediction(self):
         match = Match.objects.create(
             competition=self.competition, season=2024,

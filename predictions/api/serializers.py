@@ -142,7 +142,7 @@ class MatchDetailSerializer(serializers.ModelSerializer):
         return odds_obj.fair_probs_1x2
 
     def get_prediction(self, obj):
-        prediction = obj.predictions.order_by('-created_at').first()
-        if prediction is None:
+        predictions = list(obj.predictions.all())
+        if not predictions:
             return None
-        return PredictionSerializer(prediction).data
+        return PredictionSerializer(predictions[0]).data
