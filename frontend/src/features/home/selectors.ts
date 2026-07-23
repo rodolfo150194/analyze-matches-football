@@ -56,3 +56,31 @@ export function scoreLabel(match: MatchListItem): string {
   if (match.home_score === null || match.away_score === null) return 'vs'
   return `${match.home_score} – ${match.away_score}`
 }
+
+/**
+ * Match-row status badge (text + Tailwind color class), shared with
+ * Calendario (Batch C5) — the 2nd file using this exact status-to-label
+ * mapping, so it moved here instead of being duplicated, mirroring the
+ * `getInitials`/`scoreLabel` extraction precedent from Batches C3/C4.
+ */
+export function statusLabel(match: MatchListItem): { text: string; className: string } {
+  switch (match.status) {
+    case 'IN_PLAY':
+      return { text: 'EN VIVO', className: 'text-accent' }
+    case 'FINISHED':
+      return { text: 'FINALIZADO', className: 'text-text-secondary' }
+    case 'POSTPONED':
+      return { text: 'APLAZADO', className: 'text-text-secondary' }
+    case 'CANCELLED':
+      return { text: 'CANCELADO', className: 'text-loss' }
+    case 'SCHEDULED':
+    default:
+      return {
+        text: new Date(match.utc_date).toLocaleTimeString('es-ES', {
+          hour: '2-digit',
+          minute: '2-digit',
+        }),
+        className: 'text-info',
+      }
+  }
+}

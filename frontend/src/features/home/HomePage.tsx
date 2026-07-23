@@ -5,30 +5,7 @@ import { useLeaguesQuery } from '../../api/leagues'
 import { useStandingsQuery } from '../../api/standings'
 import { getInitials } from '../../components/initials'
 import { useMatchDetailQuery, useMatchesQuery } from './api'
-import { scoreLabel, selectFeaturedMatch, selectLiveMatches, topStandingsRows } from './selectors'
-import type { MatchListItem } from './types'
-
-function statusLabel(match: MatchListItem): { text: string; className: string } {
-  switch (match.status) {
-    case 'IN_PLAY':
-      return { text: 'EN VIVO', className: 'text-accent' }
-    case 'FINISHED':
-      return { text: 'FINALIZADO', className: 'text-text-secondary' }
-    case 'POSTPONED':
-      return { text: 'APLAZADO', className: 'text-text-secondary' }
-    case 'CANCELLED':
-      return { text: 'CANCELADO', className: 'text-loss' }
-    case 'SCHEDULED':
-    default:
-      return {
-        text: new Date(match.utc_date).toLocaleTimeString('es-ES', {
-          hour: '2-digit',
-          minute: '2-digit',
-        }),
-        className: 'text-info',
-      }
-  }
-}
+import { scoreLabel, selectFeaturedMatch, selectLiveMatches, statusLabel, topStandingsRows } from './selectors'
 
 function QuickStat({ label, value }: { label: string; value: string }) {
   return (

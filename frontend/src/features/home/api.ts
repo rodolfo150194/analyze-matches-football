@@ -9,11 +9,17 @@ import type { MatchDetail, MatchListItem, MatchStatus } from './types'
  * furthest-future SCHEDULED fixtures, not anything "current". Home calls
  * this twice — `status: 'IN_PLAY'` and `status: 'FINISHED'` — see
  * `selectFeaturedMatch`'s doc comment for the full rationale.
+ *
+ * `date` (`YYYY-MM-DD`) is an optional second filter, added for Calendario
+ * (Batch C5), which needs matches for a single day across every status
+ * (`status` left `undefined` there) rather than Home's status-only slices —
+ * extending this hook keeps the one `/matches/` fetch path shared instead of
+ * duplicating it per screen.
  */
-export function useMatchesQuery(status: MatchStatus) {
+export function useMatchesQuery(status?: MatchStatus, date?: string) {
   return useQuery({
-    queryKey: ['matches', { status }],
-    queryFn: () => apiClient<Paginated<MatchListItem>>('/matches/', { status }),
+    queryKey: ['matches', { status, date }],
+    queryFn: () => apiClient<Paginated<MatchListItem>>('/matches/', { status, date }),
   })
 }
 

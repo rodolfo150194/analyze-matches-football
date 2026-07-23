@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { scoreLabel, selectFeaturedMatch, selectLiveMatches, topStandingsRows } from './selectors'
+import { scoreLabel, selectFeaturedMatch, selectLiveMatches, statusLabel, topStandingsRows } from './selectors'
 import type { MatchListItem, StandingRow } from './types'
 
 function makeMatch(overrides: Partial<MatchListItem>): MatchListItem {
@@ -91,6 +91,32 @@ describe('scoreLabel', () => {
 
   it('falls back to "vs" before kickoff (null scores)', () => {
     expect(scoreLabel(makeMatch({ home_score: null, away_score: null }))).toBe('vs')
+  })
+})
+
+describe('statusLabel', () => {
+  it('labels an IN_PLAY match as "EN VIVO" in the accent color', () => {
+    expect(statusLabel(makeMatch({ status: 'IN_PLAY' }))).toEqual({
+      text: 'EN VIVO',
+      className: 'text-accent',
+    })
+  })
+
+  it('labels a FINISHED match as "FINALIZADO"', () => {
+    expect(statusLabel(makeMatch({ status: 'FINISHED' })).text).toBe('FINALIZADO')
+  })
+
+  it('labels a CANCELLED match as "CANCELADO" in the loss color', () => {
+    expect(statusLabel(makeMatch({ status: 'CANCELLED' }))).toEqual({
+      text: 'CANCELADO',
+      className: 'text-loss',
+    })
+  })
+
+  it('labels a SCHEDULED match with its localized kickoff time', () => {
+    const result = statusLabel(makeMatch({ status: 'SCHEDULED', utc_date: '2026-01-01T18:30:00Z' }))
+    expect(result.className).toBe('text-info')
+    expect(result.text).toMatch(/\d{1,2}:\d{2}/)
   })
 })
 

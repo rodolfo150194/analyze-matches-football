@@ -36,9 +36,9 @@ describe('App', () => {
     ).toBeInTheDocument()
   })
 
-  it('renders the routed placeholder for the current path', () => {
+  it('renders the routed CalendarioPage for the current path', () => {
     renderApp('/calendario')
 
-    expect(screen.getByText('Calendario page (Batch C)')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Calendario' })).toBeInTheDocument()
   })
 })
