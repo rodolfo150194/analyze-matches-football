@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { useSelectedLeague } from '../../app/selected-league-context'
 import { useLeaguesQuery } from '../../api/leagues'
 import { useStandingsQuery } from '../../api/standings'
+import { getInitials } from '../../components/initials'
 import { useMatchDetailQuery, useMatchesQuery } from './api'
 import { selectFeaturedMatch, selectLiveMatches, topStandingsRows } from './selectors'
 import type { MatchListItem } from './types'
@@ -27,16 +28,6 @@ function statusLabel(match: MatchListItem): { text: string; className: string } 
         className: 'text-info',
       }
   }
-}
-
-function initials(name: string): string {
-  return name
-    .split(' ')
-    .filter(Boolean)
-    .map((word) => word[0])
-    .join('')
-    .slice(0, 3)
-    .toUpperCase()
 }
 
 function scoreLabel(match: MatchListItem): string {
@@ -143,7 +134,7 @@ export function HomePage() {
                 {featuredMatch.home_team.name}
               </span>
               <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full border border-border-strong bg-bg font-display text-lg font-bold text-accent">
-                {initials(featuredMatch.home_team.name)}
+                {getInitials(featuredMatch.home_team.name)}
               </span>
             </div>
             <div className="whitespace-nowrap font-display text-5xl font-bold tracking-tight">
@@ -151,7 +142,7 @@ export function HomePage() {
             </div>
             <div className="flex items-center gap-5">
               <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full border border-border-strong bg-bg font-display text-lg font-bold text-accent">
-                {initials(featuredMatch.away_team.name)}
+                {getInitials(featuredMatch.away_team.name)}
               </span>
               <span className="font-display text-2xl font-semibold">
                 {featuredMatch.away_team.name}
