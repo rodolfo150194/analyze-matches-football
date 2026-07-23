@@ -2276,3 +2276,27 @@ class MatchOddsApiFootball(models.Model):
 
     def __str__(self):
         return f"API-Football Odds: {self.match}"
+
+    @property
+    def fair_probs_1x2(self):
+        """
+        De-vigged 1X2 fair probabilities.
+
+        Preference order: Pinnacle, then Bet365 (no closing-line/avg
+        variants here, unlike MatchOdds — this source only tracks one
+        pre-match snapshot per bookmaker).
+
+        Returns:
+            dict {'home': float, 'draw': float, 'away': float}, or None if no odds.
+        """
+        from predictions.ml.odds_utils import devig_proportional
+
+        candidates = [
+            (self.pinnacle_home, self.pinnacle_draw, self.pinnacle_away),
+            (self.b365_home, self.b365_draw, self.b365_away),
+        ]
+        for h, d, a in candidates:
+            if h and d and a:
+                probs = devig_proportional([h, d, a])
+                return {'home': probs[0], 'draw': probs[1], 'away': probs[2]}
+        return None

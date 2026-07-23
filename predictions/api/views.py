@@ -1,19 +1,25 @@
 """Views for the public read-only API (predictions/api/).
 
-Batch A2 adds the leagues ViewSet (+ standings action). Batches A3-A5 add
-ReadOnlyModelViewSets for matches, teams and predictions respectively.
+Batch A2 adds the leagues ViewSet (+ standings action). Batch A3 adds the
+matches ViewSet. Batches A4-A5 add ReadOnlyModelViewSets for teams and
+predictions respectively.
 """
+
+from datetime import datetime
 
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.viewsets import ReadOnlyModelViewSet
 
-from predictions.models import Competition
+from predictions.models import Competition, Match
 from predictions.views import calculate_standings
 
 from .pagination import StandardPagination
-from .serializers import CompetitionSerializer, StandingRowSerializer
+from .serializers import (
+    CompetitionSerializer, MatchDetailSerializer, MatchListSerializer,
+    StandingRowSerializer,
+)
 
 
 class LeagueViewSet(ReadOnlyModelViewSet):
@@ -42,3 +48,57 @@ class LeagueViewSet(ReadOnlyModelViewSet):
         rows = calculate_standings(competition, season)
         serializer = StandingRowSerializer(rows, many=True)
         return Response(serializer.data)
+
+
+class MatchViewSet(ReadOnlyModelViewSet):
+    pagination_class = StandardPagination
+
+    def get_serializer_class(self):
+        if self.action == 'retrieve':
+            return MatchDetailSerializer
+        return MatchListSerializer
+
+    def get_queryset(self):
+        queryset = Match.objects.select_related(
+            'competition', 'home_team', 'away_team',
+        ).order_by('-utc_date', 'id')
+
+        if self.action == 'retrieve':
+            queryset = queryset.select_related(
+                'matchodds', 'odds_apifootball',
+            ).prefetch_related('incidents', 'predictions')
+
+        params = self.request.query_params
+
+        competition = params.get('competition')
+        if competition is not None:
+            try:
+                queryset = queryset.filter(competition_id=int(competition))
+            except (TypeError, ValueError):
+                raise ValidationError({'competition': 'Must be an integer.'})
+
+        season = params.get('season')
+        if season is not None:
+            try:
+                queryset = queryset.filter(season=int(season))
+            except (TypeError, ValueError):
+                raise ValidationError({'season': 'Must be an integer.'})
+
+        status_param = params.get('status')
+        if status_param is not None:
+            valid_statuses = {choice[0] for choice in Match.STATUS_CHOICES}
+            if status_param not in valid_statuses:
+                raise ValidationError({
+                    'status': f"Must be one of {sorted(valid_statuses)}.",
+                })
+            queryset = queryset.filter(status=status_param)
+
+        date_param = params.get('date')
+        if date_param is not None:
+            try:
+                parsed_date = datetime.strptime(date_param, '%Y-%m-%d').date()
+            except ValueError:
+                raise ValidationError({'date': 'Must be in YYYY-MM-DD format.'})
+            queryset = queryset.filter(utc_date__date=parsed_date)
+
+        return queryset
