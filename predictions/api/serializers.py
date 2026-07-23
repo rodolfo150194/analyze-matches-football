@@ -1,13 +1,15 @@
 """Serializers for the public read-only API (predictions/api/).
 
 Batch A2 adds serializers for leagues + standings. Batch A3 adds
-serializers for matches. Batches A4-A5 add serializers for teams and
-predictions respectively.
+serializers for matches. Batch A4 adds serializers for teams. Batch A5
+adds a serializer for the standalone predictions list.
 """
 
 from rest_framework import serializers
 
-from predictions.models import Competition, Match, MatchIncident, Prediction, Team
+from predictions.models import (
+    Competition, Match, MatchIncident, Prediction, Team, TeamStats,
+)
 
 
 class CompetitionSerializer(serializers.ModelSerializer):
@@ -146,3 +148,50 @@ class MatchDetailSerializer(serializers.ModelSerializer):
         if not predictions:
             return None
         return PredictionSerializer(predictions[0]).data
+
+
+class TeamStatsSerializer(serializers.ModelSerializer):
+    """Full latest-season `TeamStats` row, nested in a team profile."""
+
+    points = serializers.ReadOnlyField()
+    goal_difference = serializers.ReadOnlyField()
+
+    class Meta:
+        model = TeamStats
+        exclude = ['id', 'team', 'competition']
+
+
+class TeamProfileSerializer(serializers.ModelSerializer):
+    """`Team` detail for `GET /api/teams/:id/`.
+
+    `team_stats`/`form`/`xg_trend`/`upcoming_fixtures` are computed in
+    `predictions/api/services.py` and injected via serializer `context`
+    by `TeamViewSet.retrieve`, rather than recomputed here — keeps this
+    serializer thin/testable per design.
+    """
+
+    team_stats = serializers.SerializerMethodField()
+    form = serializers.SerializerMethodField()
+    xg_trend = serializers.SerializerMethodField()
+    upcoming_fixtures = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Team
+        fields = [
+            'id', 'name', 'short_name', 'tla', 'crest_url',
+            'team_stats', 'form', 'xg_trend', 'upcoming_fixtures',
+        ]
+
+    def get_team_stats(self, obj):
+        stats = self.context.get('team_stats')
+        return TeamStatsSerializer(stats).data if stats is not None else None
+
+    def get_form(self, obj):
+        return self.context.get('form', '')
+
+    def get_xg_trend(self, obj):
+        return self.context.get('xg_trend', [])
+
+    def get_upcoming_fixtures(self, obj):
+        fixtures = self.context.get('upcoming_fixtures', [])
+        return MatchListSerializer(fixtures, many=True).data

@@ -1,26 +1,29 @@
 """Views for the public read-only API (predictions/api/).
 
 Batch A2 adds the leagues ViewSet (+ standings action). Batch A3 adds the
-matches ViewSet. Batches A4-A5 add ReadOnlyModelViewSets for teams and
-predictions respectively.
+matches ViewSet. Batch A4 adds the (retrieve-only) teams ViewSet. Batch A5
+adds a ReadOnlyModelViewSet for the standalone predictions list.
 """
 
 from datetime import datetime
 
 from django.db.models import Prefetch
+from rest_framework import mixins
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
-from rest_framework.viewsets import ReadOnlyModelViewSet
+from rest_framework.viewsets import GenericViewSet, ReadOnlyModelViewSet
 
-from predictions.models import Competition, Match, Prediction
+from predictions.models import Competition, Match, Prediction, Team
 from predictions.views import calculate_standings
 
 from .pagination import StandardPagination
 from .serializers import (
     CompetitionSerializer, MatchDetailSerializer, MatchListSerializer,
-    StandingRowSerializer,
+    StandingRowSerializer, TeamProfileSerializer,
 )
+from .services import current_team_stats, team_form, team_xg_trend
+from .services import upcoming_fixtures as get_upcoming_fixtures
 
 
 class LeagueViewSet(ReadOnlyModelViewSet):
@@ -109,3 +112,28 @@ class MatchViewSet(ReadOnlyModelViewSet):
             queryset = queryset.filter(utc_date__date=parsed_date)
 
         return queryset
+
+
+class TeamViewSet(mixins.RetrieveModelMixin, GenericViewSet):
+    """Team profile, `GET /api/teams/:id/` only.
+
+    Retrieve-only (no `list`/`GET /api/teams/`): the spec's endpoint
+    contract table only documents the detail endpoint for teams (unlike
+    leagues/matches/predictions, which each have a documented list with
+    its own filters/fields) — deliberately not building an unrequested
+    list endpoint. Uses `RetrieveModelMixin` + `GenericViewSet` (not
+    `ReadOnlyModelViewSet`) so the router only exposes the detail route.
+    """
+
+    queryset = Team.objects.all()
+    serializer_class = TeamProfileSerializer
+
+    def retrieve(self, request, *args, **kwargs):
+        team = self.get_object()
+        serializer = self.get_serializer(team, context={
+            'team_stats': current_team_stats(team),
+            'form': team_form(team),
+            'xg_trend': team_xg_trend(team),
+            'upcoming_fixtures': get_upcoming_fixtures(team),
+        })
+        return Response(serializer.data)

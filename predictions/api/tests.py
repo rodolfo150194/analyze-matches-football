@@ -2,8 +2,8 @@
 
 Batch A1 scope: only the `/api/` mount point is tested here (empty
 DefaultRouter). Batch A2 adds leagues + standings tests. Batch A3 adds
-matches list+detail tests. Teams, predictions endpoints are added in
-batches A4-A5.
+matches list+detail tests. Batch A4 adds team profile tests. Predictions
+endpoint is added in batch A5.
 """
 
 from datetime import datetime
@@ -13,7 +13,7 @@ from rest_framework.test import APITestCase
 
 from predictions.models import (
     Competition, Match, MatchIncident, MatchOdds, MatchOddsApiFootball,
-    Prediction, Team,
+    Prediction, Standing, Team, TeamStats,
 )
 from predictions.views import calculate_standings
 
@@ -388,5 +388,120 @@ class MatchDetailTests(APITestCase):
 
     def test_match_detail_unknown_id_404(self):
         response = self.client.get('/api/matches/999999/')
+
+        self.assertEqual(response.status_code, 404)
+
+
+class TeamProfileTests(APITestCase):
+    def setUp(self):
+        self.competition = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+        self.team = Team.objects.create(
+            name='Team A', short_name='TMA', tla='TMA', competition=self.competition,
+        )
+        self.opponent = Team.objects.create(name='Team B', short_name='TMB', tla='TMB')
+
+    def test_team_profile_full_data(self):
+        finished_matches = []
+        for i in range(7):
+            is_home = i % 2 == 0
+            match = Match.objects.create(
+                competition=self.competition, season=2024,
+                home_team=self.team if is_home else self.opponent,
+                away_team=self.opponent if is_home else self.team,
+                utc_date=timezone.make_aware(datetime(2026, 1, i + 1, 15, 0)),
+                status='FINISHED',
+                home_score=2 if is_home else 1,
+                away_score=1 if is_home else 2,
+                xg_home=1.5, xg_away=1.0,
+            )
+            finished_matches.append(match)
+
+        TeamStats.objects.create(
+            team=self.team, competition=self.competition, season=2024,
+            matches_played=7, wins=7, draws=0, losses=0,
+            goals_for=14, goals_against=7,
+            avg_xg_for=1.5, avg_xg_against=1.0,
+        )
+        Standing.objects.create(
+            team=self.team, competition=self.competition, season=2024,
+            rank=1, points=21, form='WWWWW',
+        )
+        fixture1 = Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self.team, away_team=self.opponent,
+            utc_date=timezone.make_aware(datetime(2026, 12, 1, 15, 0)),
+            status='SCHEDULED',
+        )
+        fixture2 = Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self.opponent, away_team=self.team,
+            utc_date=timezone.make_aware(datetime(2026, 12, 8, 15, 0)),
+            status='SCHEDULED',
+        )
+
+        response = self.client.get(f'/api/teams/{self.team.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data['id'], self.team.id)
+        self.assertEqual(data['name'], 'Team A')
+
+        self.assertIsNotNone(data['team_stats'])
+        self.assertEqual(data['team_stats']['matches_played'], 7)
+        self.assertAlmostEqual(data['team_stats']['avg_xg_for'], 1.5)
+
+        self.assertEqual(data['form'], 'WWWWW')
+
+        self.assertEqual(len(data['xg_trend']), 6)
+        most_recent = finished_matches[-1]  # i=6, team is home
+        self.assertEqual(data['xg_trend'][0]['match_id'], most_recent.id)
+        self.assertAlmostEqual(data['xg_trend'][0]['xg_for'], 1.5)
+        self.assertAlmostEqual(data['xg_trend'][0]['xg_against'], 1.0)
+
+        self.assertEqual(len(data['upcoming_fixtures']), 2)
+        ids = {row['id'] for row in data['upcoming_fixtures']}
+        self.assertEqual(ids, {fixture1.id, fixture2.id})
+
+    def test_team_profile_fewer_than_six_finished_matches(self):
+        for i in range(3):
+            Match.objects.create(
+                competition=self.competition, season=2024,
+                home_team=self.team, away_team=self.opponent,
+                utc_date=timezone.make_aware(datetime(2026, 1, i + 1, 15, 0)),
+                status='FINISHED', home_score=1, away_score=0,
+                xg_home=1.2, xg_away=0.8,
+            )
+
+        response = self.client.get(f'/api/teams/{self.team.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(len(data['xg_trend']), 3)
+
+    def test_team_profile_zero_upcoming_fixtures(self):
+        response = self.client.get(f'/api/teams/{self.team.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data['upcoming_fixtures'], [])
+
+    def test_team_profile_no_team_stats_row(self):
+        team_without_stats = Team.objects.create(
+            name='Team C', short_name='TMC', tla='TMC',
+        )
+
+        response = self.client.get(f'/api/teams/{team_without_stats.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertIsNone(data['team_stats'])
+        self.assertEqual(data['form'], '')
+        self.assertEqual(data['xg_trend'], [])
+        self.assertEqual(data['upcoming_fixtures'], [])
+
+    def test_team_profile_unknown_id_404(self):
+        response = self.client.get('/api/teams/999999/')
 
         self.assertEqual(response.status_code, 404)
