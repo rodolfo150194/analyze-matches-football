@@ -86,6 +86,21 @@ class PredictionSerializer(serializers.ModelSerializer):
         ]
 
 
+class PredictionListSerializer(PredictionSerializer):
+    """Full `Prediction` representation for `GET /api/predictions/`.
+
+    Extends the embedded `PredictionSerializer` (added in A3) with
+    `match_id`, so a standalone prediction row can be tied back to its
+    match — absent from the embedded version since that one is already
+    nested inside a match's own detail response.
+    """
+
+    match_id = serializers.IntegerField(read_only=True)
+
+    class Meta(PredictionSerializer.Meta):
+        fields = PredictionSerializer.Meta.fields + ['match_id']
+
+
 class MatchListSerializer(serializers.ModelSerializer):
     """Lightweight `Match` representation for `GET /api/matches/`."""
 

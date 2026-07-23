@@ -8,11 +8,12 @@ football_django/urls.py under the `/api/` prefix.
 
 from rest_framework.routers import DefaultRouter
 
-from .views import LeagueViewSet, MatchViewSet, TeamViewSet
+from .views import LeagueViewSet, MatchViewSet, PredictionViewSet, TeamViewSet
 
 router = DefaultRouter()
 router.register('leagues', LeagueViewSet, basename='league')
 router.register('matches', MatchViewSet, basename='match')
 router.register('teams', TeamViewSet, basename='team')
+router.register('predictions', PredictionViewSet, basename='prediction')
 
 urlpatterns = router.urls

@@ -2,7 +2,7 @@
 
 Batch A2 adds the leagues ViewSet (+ standings action). Batch A3 adds the
 matches ViewSet. Batch A4 adds the (retrieve-only) teams ViewSet. Batch A5
-adds a ReadOnlyModelViewSet for the standalone predictions list.
+adds the (list-only) predictions ViewSet.
 """
 
 from datetime import datetime
@@ -20,7 +20,7 @@ from predictions.views import calculate_standings
 from .pagination import StandardPagination
 from .serializers import (
     CompetitionSerializer, MatchDetailSerializer, MatchListSerializer,
-    StandingRowSerializer, TeamProfileSerializer,
+    PredictionListSerializer, StandingRowSerializer, TeamProfileSerializer,
 )
 from .services import current_team_stats, team_form, team_xg_trend
 from .services import upcoming_fixtures as get_upcoming_fixtures
@@ -137,3 +137,29 @@ class TeamViewSet(mixins.RetrieveModelMixin, GenericViewSet):
             'upcoming_fixtures': get_upcoming_fixtures(team),
         })
         return Response(serializer.data)
+
+
+class PredictionViewSet(mixins.ListModelMixin, GenericViewSet):
+    """Standalone predictions list, `GET /api/predictions/` only.
+
+    List-only (no detail route): the spec's endpoint contract table only
+    documents `GET /api/predictions/` for predictions (no
+    `GET /api/predictions/:id/`) — same spec-driven narrowing rationale as
+    `TeamViewSet` in A4. Uses `ListModelMixin` + `GenericViewSet` (not
+    `ReadOnlyModelViewSet`) so the router only exposes the list route.
+    """
+
+    serializer_class = PredictionListSerializer
+    pagination_class = StandardPagination
+
+    def get_queryset(self):
+        queryset = Prediction.objects.order_by('-created_at', 'id')
+
+        match_param = self.request.query_params.get('match')
+        if match_param is not None:
+            try:
+                queryset = queryset.filter(match_id=int(match_param))
+            except (TypeError, ValueError):
+                raise ValidationError({'match': 'Must be an integer.'})
+
+        return queryset

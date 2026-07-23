@@ -574,3 +574,92 @@ class TeamProfileTests(APITestCase):
         response = self.client.get('/api/teams/999999/')
 
         self.assertEqual(response.status_code, 404)
+
+
+class PredictionsListTests(APITestCase):
+    def setUp(self):
+        self.competition = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+        self.team_a = Team.objects.create(name='Team A', short_name='TMA', tla='TMA')
+        self.team_b = Team.objects.create(name='Team B', short_name='TMB', tla='TMB')
+
+        self.match_1 = Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self.team_a, away_team=self.team_b,
+            utc_date=timezone.make_aware(datetime(2026, 8, 1, 15, 0)),
+            status='FINISHED', home_score=2, away_score=1,
+        )
+        self.match_2 = Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self.team_b, away_team=self.team_a,
+            utc_date=timezone.make_aware(datetime(2026, 8, 8, 15, 0)),
+            status='SCHEDULED',
+        )
+
+        self.prediction_match_1 = Prediction.objects.create(
+            match=self.match_1, prob_home=0.55, prob_draw=0.25, prob_away=0.20,
+            prob_over_25=0.60, prob_btts=0.45, model_version='v1',
+            created_at=timezone.make_aware(datetime(2026, 7, 1, 12, 0)),
+        )
+        self.prediction_match_2 = Prediction.objects.create(
+            match=self.match_2, prob_home=0.30, prob_draw=0.30, prob_away=0.40,
+            prob_over_25=0.50, prob_btts=0.55, model_version='v2',
+            created_at=timezone.make_aware(datetime(2026, 7, 2, 12, 0)),
+        )
+
+    def test_predictions_list_returns_all_with_expected_fields(self):
+        response = self.client.get('/api/predictions/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertIn('count', data)
+        self.assertIn('results', data)
+        self.assertEqual(data['count'], 2)
+
+        row = next(
+            r for r in data['results'] if r['match_id'] == self.match_1.id
+        )
+        for field in (
+            'match_id', 'prob_home', 'prob_draw', 'prob_away',
+            'prob_over_25', 'prob_btts', 'model_version', 'created_at',
+        ):
+            self.assertIn(field, row)
+        self.assertAlmostEqual(row['prob_home'], 0.55)
+        self.assertAlmostEqual(row['prob_draw'], 0.25)
+        self.assertAlmostEqual(row['prob_away'], 0.20)
+        self.assertAlmostEqual(row['prob_over_25'], 0.60)
+        self.assertAlmostEqual(row['prob_btts'], 0.45)
+        self.assertEqual(row['model_version'], 'v1')
+
+    def test_predictions_list_filter_by_match(self):
+        response = self.client.get(
+            '/api/predictions/', {'match': self.match_2.id}
+        )
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data['count'], 1)
+        self.assertEqual(data['results'][0]['match_id'], self.match_2.id)
+        self.assertEqual(data['results'][0]['model_version'], 'v2')
+
+    def test_predictions_list_paginated(self):
+        match_3 = Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self.team_a, away_team=self.team_b,
+            utc_date=timezone.make_aware(datetime(2026, 9, 1, 15, 0)),
+            status='SCHEDULED',
+        )
+        for i in range(25):
+            Prediction.objects.create(
+                match=match_3, prob_home=0.4, prob_draw=0.3, prob_away=0.3,
+                model_version=f'v{i}',
+            )
+
+        response = self.client.get('/api/predictions/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data['count'], 27)
+        self.assertEqual(len(data['results']), 20)
+        self.assertIsNotNone(data['next'])
