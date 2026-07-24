@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useLeaguesQuery } from '../../api/leagues'
 import { ApiError } from '../../api/client'
@@ -7,12 +7,29 @@ import { scoreLabel } from '../home/selectors'
 import { useMatchDetailFullQuery } from './api'
 import { computeEdges } from './calculator'
 import { PredictionCalculator } from './PredictionCalculator'
-import { matchStatRows, prepartidoRows, statBarPct, timelineEntries, type StatRow } from './selectors'
+import { BestPlayers } from './BestPlayers'
+import { MomentumChart } from './MomentumChart'
+import { HalfTimeSplit } from './HalfTimeSplit'
+import { HeadToHead } from './HeadToHead'
+import { PlayerStatsTable } from './PlayerStatsTable'
+import {
+  bestBookmakerPrice,
+  matchStatRows,
+  prepartidoRows,
+  splitTimelineByHalf,
+  statBarPct,
+  timelineEntries,
+  type StatRow,
+} from './selectors'
 import type { MatchDetailFull } from './types'
 import type { MatchStatus as HomeMatchStatus } from '../home/types'
 
 function fmtPct(value: number): string {
   return `${(value * 100).toFixed(1)}%`
+}
+
+function fmtOdds(value: number | null): string | null {
+  return value !== null ? value.toFixed(2) : null
 }
 
 /**
@@ -76,6 +93,7 @@ export function PartidoPage() {
 
   const matchQuery = useMatchDetailFullQuery(matchId)
   const leaguesQuery = useLeaguesQuery()
+  const [halfFilter, setHalfFilter] = useState<'all' | 'first' | 'second'>('all')
 
   const leagueNameById = useMemo(
     () => new Map((leaguesQuery.data?.results ?? []).map((league) => [league.id, league.name])),
@@ -109,6 +127,9 @@ export function PartidoPage() {
   const competitionName = leagueNameById.get(match.competition_id) ?? ''
 
   const timeline = timelineEntries(match.incidents, match.home_team.name, match.away_team.name)
+  const { firstHalf, secondHalf } = splitTimelineByHalf(timeline)
+  const displayedTimeline =
+    halfFilter === 'first' ? firstHalf : halfFilter === 'second' ? secondHalf : timeline
 
   const model = match.prediction
     ? {
@@ -133,6 +154,11 @@ export function PartidoPage() {
         {competitionName && (
           <div className="mt-1.5 text-[13px] text-text-secondary">{competitionName}</div>
         )}
+        {(match.venue || match.referee) && (
+          <div className="mt-1 text-[11px] text-text-muted">
+            {[match.venue, match.referee].filter(Boolean).join(' · ')}
+          </div>
+        )}
       </div>
 
       <div className="mb-10 grid grid-cols-[1fr_auto_1fr] items-center gap-8">
@@ -153,6 +179,8 @@ export function PartidoPage() {
         </div>
       </div>
 
+      {match.half_time && <HalfTimeSplit halfTime={match.half_time} />}
+
       {hasStats ? (
         <>
           <div className="mb-10 rounded-card border border-border-subtle bg-panel p-8">
@@ -165,14 +193,41 @@ export function PartidoPage() {
           </div>
 
           <div className="mb-10">
-            <h2 className="mb-5 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
-              Cronología
-            </h2>
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
+                Cronología
+              </h2>
+              <div className="flex gap-2">
+                {(
+                  [
+                    ['all', 'Todo'],
+                    ['first', '1er tiempo'],
+                    ['second', '2do tiempo'],
+                  ] as const
+                ).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    onClick={() => setHalfFilter(value)}
+                    aria-pressed={halfFilter === value}
+                    className={`rounded-pill border px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.04em] ${
+                      halfFilter === value
+                        ? 'border-accent bg-accent text-bg'
+                        : 'border-border-subtle text-text-secondary'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
             {timeline.length === 0 ? (
               <p className="text-sm text-text-secondary">No hay eventos registrados.</p>
+            ) : displayedTimeline.length === 0 ? (
+              <p className="text-sm text-text-secondary">No hay eventos en este tiempo.</p>
             ) : (
               <div className="flex flex-col">
-                {timeline.map((entry) => (
+                {displayedTimeline.map((entry) => (
                   <div
                     key={entry.key}
                     className="grid grid-cols-[44px_1fr] gap-4 border-b border-border-subtle py-3.5"
@@ -189,6 +244,21 @@ export function PartidoPage() {
               </div>
             )}
           </div>
+
+          {match.advanced_data.best_players && (
+            <BestPlayers
+              bestPlayers={match.advanced_data.best_players}
+              homeTeamName={match.home_team.name}
+              awayTeamName={match.away_team.name}
+            />
+          )}
+          {match.advanced_data.momentum_graph && (
+            <MomentumChart
+              momentum={match.advanced_data.momentum_graph}
+              homeTeamShort={match.home_team.tla}
+              awayTeamShort={match.away_team.tla}
+            />
+          )}
         </>
       ) : (
         <div className="mb-10 rounded-card border border-border-subtle bg-panel p-8">
@@ -204,6 +274,16 @@ export function PartidoPage() {
             <StatRowView key={row.label} row={row} />
           ))}
         </div>
+      )}
+
+      <HeadToHead headToHead={match.head_to_head} homeTeam={match.home_team} awayTeam={match.away_team} />
+
+      {hasStats && (
+        <PlayerStatsTable
+          playerStats={match.player_stats}
+          homeTeamName={match.home_team.name}
+          awayTeamName={match.away_team.name}
+        />
       )}
 
       <div className="mb-6 rounded-card border border-border-strong bg-panel p-7">
@@ -222,26 +302,27 @@ export function PartidoPage() {
             label={`1 · ${match.home_team.name}`}
             marketPct={match.odds ? fmtPct(match.odds.home) : 'N/D'}
             modelPct={model ? fmtPct(model.home) : 'N/D'}
+            bookmakerPrice={
+              match.bookmaker_odds ? fmtOdds(bestBookmakerPrice(match.bookmaker_odds, 'home')) : null
+            }
           />
           <OddsCard
             label="X · Empate"
             marketPct={match.odds ? fmtPct(match.odds.draw) : 'N/D'}
             modelPct={model ? fmtPct(model.draw) : 'N/D'}
+            bookmakerPrice={
+              match.bookmaker_odds ? fmtOdds(bestBookmakerPrice(match.bookmaker_odds, 'draw')) : null
+            }
           />
           <OddsCard
             label={`2 · ${match.away_team.name}`}
             marketPct={match.odds ? fmtPct(match.odds.away) : 'N/D'}
             modelPct={model ? fmtPct(model.away) : 'N/D'}
+            bookmakerPrice={
+              match.bookmaker_odds ? fmtOdds(bestBookmakerPrice(match.bookmaker_odds, 'away')) : null
+            }
           />
         </div>
-        {/* `MatchDetailSerializer.get_odds` only ever returns the already
-            de-vigged `fair_probs_1x2` — never the raw bookmaker decimal
-            odds (`pinnacle_home`/`b365_home`/etc. exist on the
-            `MatchOdds`/`MatchOddsApiFootball` models but are never
-            serialized). The primary figure above is therefore the fair
-            market PROBABILITY, not a decimal odds price — documented gap
-            for a future batch that would need to add those raw fields to
-            the serializer. */}
       </div>
 
       <PredictionCalculator
@@ -255,12 +336,25 @@ export function PartidoPage() {
   )
 }
 
-function OddsCard({ label, marketPct, modelPct }: { label: string; marketPct: string; modelPct: string }) {
+function OddsCard({
+  label,
+  marketPct,
+  modelPct,
+  bookmakerPrice,
+}: {
+  label: string
+  marketPct: string
+  modelPct: string
+  bookmakerPrice?: string | null
+}) {
   return (
     <div className="rounded-card border border-border-subtle p-4 text-center">
       <div className="mb-1.5 text-[11px] text-text-muted">{label}</div>
       <div className="font-display text-xl font-bold">{marketPct}</div>
       <div className="mt-1 text-[11px] text-text-secondary">Modelo {modelPct}</div>
+      {bookmakerPrice && (
+        <div className="mt-1 text-[11px] text-text-secondary">Cuota {bookmakerPrice}</div>
+      )}
     </div>
   )
 }

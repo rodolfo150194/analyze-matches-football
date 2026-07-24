@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { matchStatRows, prepartidoRows, statBarPct, timelineEntries } from './selectors'
-import type { MatchDetailFull, MatchIncident } from './types'
+import {
+  bestBookmakerPrice,
+  matchStatRows,
+  prepartidoRows,
+  splitTimelineByHalf,
+  statBarPct,
+  timelineEntries,
+} from './selectors'
+import type { BookmakerOdds, MatchDetailFull, MatchIncident } from './types'
 
 function makeMatch(overrides: Partial<MatchDetailFull> = {}): MatchDetailFull {
   return {
@@ -22,36 +29,100 @@ function makeMatch(overrides: Partial<MatchDetailFull> = {}): MatchDetailFull {
     incidents: [],
     odds: null,
     prediction: null,
+    stats: {
+      possession: { home: 58, away: 42 },
+      shots: { home: 14, away: 9 },
+      shots_on_target: { home: 6, away: 3 },
+      shots_off_target: { home: null, away: null },
+      shots_blocked: { home: null, away: null },
+      corners: { home: 6, away: 4 },
+      fouls: { home: null, away: null },
+      offsides: { home: null, away: null },
+      yellow_cards: { home: null, away: null },
+      red_cards: { home: null, away: null },
+      hit_woodwork: { home: null, away: null },
+      free_kicks_conceded: { home: null, away: null },
+      booking_points: { home: null, away: null },
+      xg: { home: 2.3, away: 1.4 },
+    },
+    venue: 'Santiago Bernabéu',
+    referee: 'A. Mateu Lahoz',
+    attendance: 73000,
+    bookmaker_odds: null,
+    advanced_data: {
+      momentum_graph: null,
+      best_players: null,
+      shotmap_data: null,
+      events_data: null,
+      lineups_data: null,
+      players_data: null,
+      injuries_data: null,
+      odds_data: null,
+    },
+    half_time: null,
+    head_to_head: { home_wins: 0, draws: 0, away_wins: 0, total: 0, recent: [] },
+    player_stats: { home: [], away: [] },
     ...overrides,
   }
 }
 
 describe('matchStatRows', () => {
-  it('derives real home/away xG from the aggregate xg_total/xg_difference', () => {
-    const rows = matchStatRows(makeMatch({ xg_total: 3.7, xg_difference: 0.9 }))
-    const xgRow = rows.find((r) => r.label === 'xG')
-
-    expect(xgRow?.home).toBeCloseTo(2.3)
-    expect(xgRow?.away).toBeCloseTo(1.4)
-  })
-
-  it('renders every other row as null (N/D) — no per-side data exposed by this endpoint', () => {
+  it('reads Posesión from stats.possession', () => {
     const rows = matchStatRows(makeMatch())
-    const others = rows.filter((r) => r.label !== 'xG')
+    const row = rows.find((r) => r.label === 'Posesión')
 
-    expect(others).toHaveLength(5)
-    for (const row of others) {
-      expect(row.home).toBeNull()
-      expect(row.away).toBeNull()
-    }
+    expect(row?.home).toBe(58)
+    expect(row?.away).toBe(42)
   })
 
-  it('renders xG as null too when the aggregate itself is null', () => {
-    const rows = matchStatRows(makeMatch({ xg_total: null, xg_difference: null }))
-    const xgRow = rows.find((r) => r.label === 'xG')
+  it('reads Tiros from stats.shots', () => {
+    const rows = matchStatRows(makeMatch())
+    const row = rows.find((r) => r.label === 'Tiros')
 
-    expect(xgRow?.home).toBeNull()
-    expect(xgRow?.away).toBeNull()
+    expect(row?.home).toBe(14)
+    expect(row?.away).toBe(9)
+  })
+
+  it('reads Tiros a puerta from stats.shots_on_target', () => {
+    const rows = matchStatRows(makeMatch())
+    const row = rows.find((r) => r.label === 'Tiros a puerta')
+
+    expect(row?.home).toBe(6)
+    expect(row?.away).toBe(3)
+  })
+
+  it('reads xG from stats.xg', () => {
+    const rows = matchStatRows(makeMatch())
+    const row = rows.find((r) => r.label === 'xG')
+
+    expect(row?.home).toBe(2.3)
+    expect(row?.away).toBe(1.4)
+  })
+
+  it('reads Córners from stats.corners', () => {
+    const rows = matchStatRows(makeMatch())
+    const row = rows.find((r) => r.label === 'Córners')
+
+    expect(row?.home).toBe(6)
+    expect(row?.away).toBe(4)
+  })
+
+  it('reads Faltas as null when stats.fouls is null', () => {
+    const rows = matchStatRows(makeMatch())
+    const row = rows.find((r) => r.label === 'Faltas')
+
+    expect(row?.home).toBeNull()
+    expect(row?.away).toBeNull()
+  })
+
+  it('reads Faltas from stats.fouls when populated', () => {
+    const rows = matchStatRows(
+      makeMatch({ stats: { ...makeMatch().stats, fouls: { home: 11, away: 13 } } }),
+    )
+    const row = rows.find((r) => r.label === 'Faltas')
+
+    expect(row?.home).toBe(11)
+    expect(row?.away).toBe(13)
   })
 })
 
@@ -77,6 +148,57 @@ describe('statBarPct', () => {
   })
 })
 
+describe('bestBookmakerPrice', () => {
+  function makeOdds(overrides: Partial<BookmakerOdds> = {}): BookmakerOdds {
+    return {
+      source: 'football_data',
+      pinnacle_home: null,
+      pinnacle_draw: null,
+      pinnacle_away: null,
+      b365_home: null,
+      b365_draw: null,
+      b365_away: null,
+      avg_home: null,
+      avg_draw: null,
+      avg_away: null,
+      max_home: null,
+      max_draw: null,
+      max_away: null,
+      ...overrides,
+    }
+  }
+
+  it('prefers pinnacle when present', () => {
+    const odds = makeOdds({ pinnacle_home: 1.85, b365_home: 1.9, avg_home: 1.88, max_home: 1.95 })
+
+    expect(bestBookmakerPrice(odds, 'home')).toBe(1.85)
+  })
+
+  it('falls back to b365 when pinnacle is missing', () => {
+    const odds = makeOdds({ b365_draw: 3.5, avg_draw: 3.4, max_draw: 3.6 })
+
+    expect(bestBookmakerPrice(odds, 'draw')).toBe(3.5)
+  })
+
+  it('falls back to avg when pinnacle and b365 are missing', () => {
+    const odds = makeOdds({ avg_away: 4.1, max_away: 4.3 })
+
+    expect(bestBookmakerPrice(odds, 'away')).toBe(4.1)
+  })
+
+  it('falls back to max when only max is present', () => {
+    const odds = makeOdds({ max_home: 2.05 })
+
+    expect(bestBookmakerPrice(odds, 'home')).toBe(2.05)
+  })
+
+  it('returns null when no price is present for that side', () => {
+    const odds = makeOdds()
+
+    expect(bestBookmakerPrice(odds, 'home')).toBeNull()
+  })
+})
+
 describe('timelineEntries', () => {
   function makeIncident(overrides: Partial<MatchIncident>): MatchIncident {
     return {
@@ -90,6 +212,9 @@ describe('timelineEntries', () => {
       description: null,
       score_home: 1,
       score_away: 0,
+      player_in_name: null,
+      player_out_name: null,
+      assist_player_name: null,
       ...overrides,
     }
   }
@@ -137,9 +262,92 @@ describe('timelineEntries', () => {
     expect(entries[0].text).toBe('Sustitución (Real Madrid)')
   })
 
+  it('renders a named substitution using player_in_name/player_out_name when both are present', () => {
+    const entries = timelineEntries(
+      [
+        makeIncident({
+          incident_type: 'substitution',
+          description: null,
+          player_name: null,
+          player_in_name: 'Bellingham',
+          player_out_name: 'Modrić',
+          is_home: true,
+        }),
+      ],
+      'Real Madrid',
+      'Barcelona',
+    )
+
+    expect(entries[0].text).toBe('Sustitución: Modrić → Bellingham (Real Madrid)')
+  })
+
+  it('adds assist_player_name to a goal label when there is no description', () => {
+    const entries = timelineEntries(
+      [
+        makeIncident({
+          incident_type: 'goal',
+          description: null,
+          player_name: 'Vinícius Jr.',
+          assist_player_name: 'Bellingham',
+          is_home: true,
+        }),
+      ],
+      'Real Madrid',
+      'Barcelona',
+    )
+
+    expect(entries[0].text).toBe('Gol: Vinícius Jr. (Real Madrid) — asistencia de Bellingham')
+  })
+
   it('formats minute with added time when present', () => {
     const entries = timelineEntries([makeIncident({ time: 45, time_added: 2 })], 'Real Madrid', 'Barcelona')
 
     expect(entries[0].minuteLabel).toBe("45+2'")
+  })
+
+  it('exposes the raw incident minute (ignoring added time) on each entry', () => {
+    const entries = timelineEntries([makeIncident({ time: 45, time_added: 2 })], 'Real Madrid', 'Barcelona')
+
+    expect(entries[0].minute).toBe(45)
+  })
+})
+
+describe('splitTimelineByHalf', () => {
+  function makeIncident(overrides: Partial<MatchIncident>): MatchIncident {
+    return {
+      id: 1,
+      incident_type: 'goal',
+      time: 10,
+      time_added: null,
+      is_home: true,
+      team_id: 1,
+      player_name: 'Vinícius Jr.',
+      description: null,
+      score_home: 1,
+      score_away: 0,
+      player_in_name: null,
+      player_out_name: null,
+      assist_player_name: null,
+      ...overrides,
+    }
+  }
+
+  it('puts minute <= 45 (including 45+N added time) in firstHalf, and > 45 in secondHalf', () => {
+    const incidents = [
+      makeIncident({ id: 1, time: 20 }),
+      makeIncident({ id: 2, time: 45 }),
+      makeIncident({ id: 3, time: 45, time_added: 2 }),
+      makeIncident({ id: 4, time: 70 }),
+    ]
+    const entries = timelineEntries(incidents, 'Real Madrid', 'Barcelona')
+
+    const { firstHalf, secondHalf } = splitTimelineByHalf(entries)
+
+    expect(firstHalf.map((e) => e.key)).toEqual([1, 2, 3])
+    expect(secondHalf.map((e) => e.key)).toEqual([4])
+  })
+
+  it('returns empty buckets when there are no entries', () => {
+    expect(splitTimelineByHalf([])).toEqual({ firstHalf: [], secondHalf: [] })
   })
 })

@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useSelectedLeague } from '../app/selected-league-context'
 import { useLeaguesQuery } from '../api/leagues'
+import { SearchBox } from './SearchBox'
 
 export function AppHeader() {
   const [menuOpen, setMenuOpen] = useState(false)
@@ -36,7 +37,7 @@ export function AppHeader() {
           </button>
 
           {menuOpen && (
-            <div className="absolute left-0 top-full z-10 mt-2 grid grid-cols-3 gap-1 rounded-card border border-border-strong bg-panel p-2.5 shadow-xl">
+            <div className="absolute left-0 top-full z-10 mt-2 flex w-max flex-col gap-1 rounded-card border border-border-strong bg-panel p-2.5 shadow-xl">
               {leagues.map((league) => (
                 <button
                   key={league.id}
@@ -55,7 +56,8 @@ export function AppHeader() {
         </div>
       </div>
 
-      <div className="flex gap-2.5">
+      <div className="flex flex-wrap items-center gap-2.5">
+        <SearchBox />
         <button
           type="button"
           onClick={() => navigate('/calendario')}

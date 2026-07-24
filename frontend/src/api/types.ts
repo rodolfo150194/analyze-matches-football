@@ -23,6 +23,15 @@ export interface StandingTeam {
   crest_url: string | null
 }
 
+export interface TeamSearchResult {
+  id: number
+  name: string
+  short_name: string
+  tla: string
+  crest_url: string | null
+  competition_id: number | null
+}
+
 export interface StandingRow {
   position: number
   team_id: number

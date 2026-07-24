@@ -5,8 +5,41 @@ import { MemoryRouter, Route, Routes, useNavigate, useParams } from 'react-route
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ApiError, apiClient } from '../../api/client'
 import { PartidoPage } from './PartidoPage'
-import type { MatchDetailFull } from './types'
+import type { AdvancedData, MatchDetailFull, MatchStats } from './types'
 import type { Competition, Paginated } from '../../api/types'
+
+function noDataStats(): MatchStats {
+  const empty = { home: null, away: null }
+  return {
+    possession: empty,
+    shots: empty,
+    shots_on_target: empty,
+    shots_off_target: empty,
+    shots_blocked: empty,
+    corners: empty,
+    fouls: empty,
+    offsides: empty,
+    yellow_cards: empty,
+    red_cards: empty,
+    hit_woodwork: empty,
+    free_kicks_conceded: empty,
+    booking_points: empty,
+    xg: empty,
+  }
+}
+
+function noDataAdvancedData(): AdvancedData {
+  return {
+    momentum_graph: null,
+    best_players: null,
+    shotmap_data: null,
+    events_data: null,
+    lineups_data: null,
+    players_data: null,
+    injuries_data: null,
+    odds_data: null,
+  }
+}
 
 vi.mock('../../api/client', async () => {
   const actual = await vi.importActual<typeof import('../../api/client')>('../../api/client')
@@ -109,6 +142,9 @@ function makeMatch(overrides: Partial<MatchDetailFull> = {}): MatchDetailFull {
         description: null,
         score_home: 1,
         score_away: 0,
+        player_in_name: null,
+        player_out_name: null,
+        assist_player_name: null,
       },
       {
         id: 2,
@@ -121,6 +157,9 @@ function makeMatch(overrides: Partial<MatchDetailFull> = {}): MatchDetailFull {
         description: null,
         score_home: 1,
         score_away: 1,
+        player_in_name: null,
+        player_out_name: null,
+        assist_player_name: null,
       },
     ],
     odds: { home: 0.5, draw: 0.25, away: 0.25 },
@@ -133,6 +172,61 @@ function makeMatch(overrides: Partial<MatchDetailFull> = {}): MatchDetailFull {
       model_version: 'v1',
       created_at: '2026-01-01T00:00:00Z',
     },
+    stats: {
+      possession: { home: 58, away: 42 },
+      shots: { home: 14, away: 9 },
+      shots_on_target: { home: 6, away: 3 },
+      shots_off_target: { home: null, away: null },
+      shots_blocked: { home: null, away: null },
+      corners: { home: 6, away: 4 },
+      fouls: { home: 11, away: null },
+      offsides: { home: null, away: null },
+      yellow_cards: { home: null, away: null },
+      red_cards: { home: null, away: null },
+      hit_woodwork: { home: null, away: null },
+      free_kicks_conceded: { home: null, away: null },
+      booking_points: { home: null, away: null },
+      xg: { home: 2.3, away: 1.4 },
+    },
+    venue: 'Santiago Bernabéu',
+    referee: 'A. Mateu Lahoz',
+    attendance: 73000,
+    bookmaker_odds: {
+      source: 'football_data',
+      pinnacle_home: 1.85,
+      pinnacle_draw: 3.6,
+      pinnacle_away: 4.2,
+      b365_home: null,
+      b365_draw: null,
+      b365_away: null,
+      avg_home: null,
+      avg_draw: null,
+      avg_away: null,
+      max_home: null,
+      max_draw: null,
+      max_away: null,
+    },
+    advanced_data: {
+      momentum_graph: {
+        graphPoints: [
+          { minute: 10, value: 5 },
+          { minute: 55, value: -3 },
+        ],
+      },
+      best_players: {
+        bestHomeTeamPlayer: { player: { name: 'Vinícius Jr.', position: 'FW' }, value: 8.7 },
+        bestAwayTeamPlayer: { player: { name: 'Lewandowski', position: 'FW' }, value: 7.9 },
+      },
+      shotmap_data: null,
+      events_data: null,
+      lineups_data: null,
+      players_data: null,
+      injuries_data: null,
+      odds_data: null,
+    },
+    half_time: null,
+    head_to_head: { home_wins: 0, draws: 0, away_wins: 0, total: 0, recent: [] },
+    player_stats: { home: [], away: [] },
     ...overrides,
   }
 }
@@ -186,8 +280,11 @@ describe('PartidoPage', () => {
 
     renderPartidoPage()
 
-    expect(await screen.findByText('Real Madrid')).toBeInTheDocument()
-    expect(screen.getByText('Barcelona')).toBeInTheDocument()
+    // "Real Madrid"/"Barcelona" also appear as team labels in the Mejores
+    // jugadores section (BestPlayers) for this fixture, so assert presence
+    // rather than uniqueness.
+    expect((await screen.findAllByText('Real Madrid')).length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText('Barcelona').length).toBeGreaterThanOrEqual(1)
     expect(screen.getByText('2 – 1')).toBeInTheDocument()
     expect(screen.getByText('LaLiga')).toBeInTheDocument()
   })
@@ -204,6 +301,12 @@ describe('PartidoPage', () => {
         xg_total: null,
         xg_difference: null,
         incidents: [],
+        stats: noDataStats(),
+        venue: null,
+        referee: null,
+        attendance: null,
+        bookmaker_odds: null,
+        advanced_data: noDataAdvancedData(),
       }),
     )
 
@@ -212,17 +315,21 @@ describe('PartidoPage', () => {
     expect(await screen.findByText('vs')).toBeInTheDocument()
   })
 
-  it('shows the "Estadísticas" panel with real xG and N/D for the rest when the match is finished', async () => {
+  it('shows the "Estadísticas" panel with real per-side stats and N/D only where data is missing', async () => {
     mockHappyPath(makeMatch({ status: 'FINISHED' }))
 
     renderPartidoPage()
 
     expect(await screen.findByText('Estadísticas')).toBeInTheDocument()
     expect(screen.queryByText('Prepartido')).not.toBeInTheDocument()
-    // xg_total 3.7, xg_difference 0.9 -> home=2.3, away=1.4
+    // stats.xg home=2.3, away=1.4 (real values, no longer derived from xg_total/xg_difference)
     expect(screen.getByText('2.30')).toBeInTheDocument()
     expect(screen.getByText('1.40')).toBeInTheDocument()
-    expect(screen.getAllByText('N/D')).toHaveLength(10) // 5 N/D rows x 2 sides
+    // possession 58/42, shots 14/9, shots_on_target 6/3, corners 6/4 are all real —
+    // only `fouls` (home: 11, away: null) is incomplete, so that single row renders N/D.
+    expect(screen.getByText('58.00')).toBeInTheDocument()
+    expect(screen.getByText('42.00')).toBeInTheDocument()
+    expect(screen.getAllByText('N/D')).toHaveLength(2) // fouls row x 2 sides
   })
 
   it('shows the "Estadísticas" panel for an in-play match too', async () => {
@@ -242,6 +349,12 @@ describe('PartidoPage', () => {
         xg_total: null,
         xg_difference: null,
         incidents: [],
+        stats: noDataStats(),
+        venue: null,
+        referee: null,
+        attendance: null,
+        bookmaker_odds: null,
+        advanced_data: noDataAdvancedData(),
       }),
     )
 
@@ -272,15 +385,18 @@ describe('PartidoPage', () => {
     // probability (its default input is derived from this same real odds).
     expect(screen.getAllByText('50.0%')).toHaveLength(2)
     expect(screen.getAllByText(/modelo 55\.0%/i)).toHaveLength(2)
+    // bookmaker_odds.pinnacle_home 1.85 is the best available price (source: football_data)
+    expect(screen.getByText('Cuota 1.85')).toBeInTheDocument()
   })
 
   it('shows N/D odds cards when odds is null', async () => {
-    mockHappyPath(makeMatch({ odds: null }))
+    mockHappyPath(makeMatch({ odds: null, bookmaker_odds: null }))
 
     renderPartidoPage()
 
     await screen.findByText('Cuotas & valor del modelo')
     expect(screen.getAllByText('N/D').length).toBeGreaterThanOrEqual(3)
+    expect(screen.queryByText(/^Cuota /)).not.toBeInTheDocument()
   })
 
   it('renders the prediction calculator panel', async () => {
@@ -347,6 +463,211 @@ describe('PartidoPage', () => {
     renderPartidoPage()
 
     expect(await screen.findByText('No hay eventos registrados.')).toBeInTheDocument()
+  })
+
+  it('shows the venue/referee line when at least one is present', async () => {
+    mockHappyPath(makeMatch())
+
+    renderPartidoPage()
+
+    expect(await screen.findByText('Santiago Bernabéu · A. Mateu Lahoz')).toBeInTheDocument()
+  })
+
+  it('hides the venue/referee line when both are null', async () => {
+    mockHappyPath(makeMatch({ venue: null, referee: null }))
+
+    renderPartidoPage()
+
+    await screen.findByText('Estadísticas')
+    expect(screen.queryByText(/Santiago Bernabéu|Mateu Lahoz/)).not.toBeInTheDocument()
+  })
+
+  it('renders BestPlayers and MomentumChart sections when advanced_data has data', async () => {
+    mockHappyPath(makeMatch())
+
+    renderPartidoPage()
+
+    expect(await screen.findByText('Mejores jugadores')).toBeInTheDocument()
+    expect(screen.getByText('Momentum')).toBeInTheDocument()
+  })
+
+  it('hides BestPlayers and MomentumChart sections when best_players/momentum_graph are null', async () => {
+    mockHappyPath(
+      makeMatch({
+        advanced_data: { ...makeMatch().advanced_data, best_players: null, momentum_graph: null },
+      }),
+    )
+
+    renderPartidoPage()
+
+    await screen.findByText('Estadísticas')
+    expect(screen.queryByText('Mejores jugadores')).not.toBeInTheDocument()
+    expect(screen.queryByText('Momentum')).not.toBeInTheDocument()
+  })
+
+  it('shows the "Mitades" card with 1st/2nd half scores when half_time is present', async () => {
+    mockHappyPath(
+      makeMatch({
+        half_time: { home_score_ht: 1, away_score_ht: 0, second_half: { home: 1, away: 1 } },
+      }),
+    )
+
+    renderPartidoPage()
+
+    expect(await screen.findByText('Mitades')).toBeInTheDocument()
+    expect(screen.getByText('1 – 0')).toBeInTheDocument()
+  })
+
+  it('hides the "Mitades" card when half_time is null', async () => {
+    mockHappyPath(makeMatch({ half_time: null }))
+
+    renderPartidoPage()
+
+    await screen.findByText('Estadísticas')
+    expect(screen.queryByText('Mitades')).not.toBeInTheDocument()
+  })
+
+  it('filters the Cronología timeline by half using the tabs', async () => {
+    mockHappyPath(makeMatch()) // incidents at minute 12 (home goal) and 55 (away goal)
+    const user = userEvent.setup()
+
+    renderPartidoPage()
+
+    await screen.findByText('Estadísticas')
+    expect(screen.getAllByText(/^\d+'$/).map((el) => el.textContent)).toEqual(["12'", "55'"])
+
+    await user.click(screen.getByRole('button', { name: /1er tiempo/i }))
+    expect(screen.getAllByText(/^\d+'$/).map((el) => el.textContent)).toEqual(["12'"])
+
+    await user.click(screen.getByRole('button', { name: /2do tiempo/i }))
+    expect(screen.getAllByText(/^\d+'$/).map((el) => el.textContent)).toEqual(["55'"])
+
+    await user.click(screen.getByRole('button', { name: /^todo$/i }))
+    expect(screen.getAllByText(/^\d+'$/).map((el) => el.textContent)).toEqual(["12'", "55'"])
+  })
+
+  it('renders the "Historial de enfrentamientos" section when head_to_head has prior meetings', async () => {
+    mockHappyPath(
+      makeMatch({
+        head_to_head: {
+          home_wins: 1,
+          draws: 0,
+          away_wins: 0,
+          total: 1,
+          recent: [
+            {
+              id: 5,
+              utc_date: '2025-01-01T00:00:00Z',
+              home_team_id: 1,
+              away_team_id: 2,
+              home_score: 2,
+              away_score: 0,
+            },
+          ],
+        },
+      }),
+    )
+
+    renderPartidoPage()
+
+    expect(await screen.findByText('Historial de enfrentamientos')).toBeInTheDocument()
+  })
+
+  it('hides the "Historial de enfrentamientos" section when there are no prior meetings', async () => {
+    mockHappyPath(
+      makeMatch({ head_to_head: { home_wins: 0, draws: 0, away_wins: 0, total: 0, recent: [] } }),
+    )
+
+    renderPartidoPage()
+
+    await screen.findByText('Estadísticas')
+    expect(screen.queryByText('Historial de enfrentamientos')).not.toBeInTheDocument()
+  })
+
+  it('shows head_to_head even for a scheduled (pre-match) fixture', async () => {
+    mockHappyPath(
+      makeMatch({
+        status: 'SCHEDULED',
+        home_score: null,
+        away_score: null,
+        result: null,
+        total_goals: null,
+        both_teams_scored: null,
+        xg_total: null,
+        xg_difference: null,
+        incidents: [],
+        stats: noDataStats(),
+        venue: null,
+        referee: null,
+        attendance: null,
+        bookmaker_odds: null,
+        advanced_data: noDataAdvancedData(),
+        half_time: null,
+        head_to_head: {
+          home_wins: 2,
+          draws: 1,
+          away_wins: 0,
+          total: 3,
+          recent: [
+            {
+              id: 1,
+              utc_date: '2025-01-01T00:00:00Z',
+              home_team_id: 1,
+              away_team_id: 2,
+              home_score: 1,
+              away_score: 0,
+            },
+          ],
+        },
+      }),
+    )
+
+    renderPartidoPage()
+
+    expect(await screen.findByText('Prepartido')).toBeInTheDocument()
+    expect(screen.getByText('Historial de enfrentamientos')).toBeInTheDocument()
+  })
+
+  it('shows the player stats table when player_stats is non-empty, for a finished match', async () => {
+    mockHappyPath(
+      makeMatch({
+        player_stats: {
+          home: [
+            {
+              player_id: 1,
+              name: 'Bellingham',
+              position: 'MF',
+              started: true,
+              substitute: false,
+              minutes_played: 90,
+              rating: 8.7,
+              goals: 1,
+              assists: 1,
+              xg: 0.8,
+              xa: 0.4,
+              shots: 4,
+              key_passes: 3,
+              tackles: 1,
+            },
+          ],
+          away: [],
+        },
+      }),
+    )
+
+    renderPartidoPage()
+
+    expect(await screen.findByText('Estadísticas de jugadores')).toBeInTheDocument()
+    expect(screen.getByText('Bellingham')).toBeInTheDocument()
+  })
+
+  it('hides the player stats table when player_stats is empty', async () => {
+    mockHappyPath(makeMatch({ player_stats: { home: [], away: [] } }))
+
+    renderPartidoPage()
+
+    await screen.findByText('Estadísticas')
+    expect(screen.queryByText('Estadísticas de jugadores')).not.toBeInTheDocument()
   })
 
   it('resets the prediction calculator inputs when navigating to a different match', async () => {

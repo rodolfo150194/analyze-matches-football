@@ -15,7 +15,7 @@ export function CalendarioPage() {
   // dates outside the visible week strip).
   const chips = useMemo(() => weekChips(new Date()), [])
 
-  const matchesQuery = useMatchesQuery(undefined, selectedDate)
+  const matchesQuery = useMatchesQuery({ date: selectedDate })
   const matches = matchesQuery.data?.results ?? []
 
   // Competition tag on each row (e.g. "LaLiga") mirrors Home's "Resultados

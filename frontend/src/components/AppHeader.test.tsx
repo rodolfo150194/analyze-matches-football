@@ -116,4 +116,10 @@ describe('AppHeader', () => {
 
     expect(await screen.findByText('Tabla for leagueId=1')).toBeInTheDocument()
   })
+
+  it('renders the team search box', async () => {
+    renderHeader()
+
+    expect(screen.getByRole('combobox')).toBeInTheDocument()
+  })
 })

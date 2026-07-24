@@ -21,8 +21,8 @@ export function HomePage() {
   const { selectedLeagueId } = useSelectedLeague()
 
   const leaguesQuery = useLeaguesQuery()
-  const inPlayQuery = useMatchesQuery('IN_PLAY')
-  const finishedQuery = useMatchesQuery('FINISHED')
+  const inPlayQuery = useMatchesQuery({ status: 'IN_PLAY' })
+  const finishedQuery = useMatchesQuery({ status: 'FINISHED' })
 
   const leagues = useMemo(() => leaguesQuery.data?.results ?? [], [leaguesQuery.data])
   const leagueNameById = useMemo(

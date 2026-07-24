@@ -23,6 +23,73 @@ export interface MatchIncident {
   description: string | null
   score_home: number | null
   score_away: number | null
+  player_in_name: string | null
+  player_out_name: string | null
+  assist_player_name: string | null
+}
+
+export interface MatchStatPair {
+  home: number | null
+  away: number | null
+}
+
+export interface MatchStats {
+  possession: MatchStatPair
+  shots: MatchStatPair
+  shots_on_target: MatchStatPair
+  shots_off_target: MatchStatPair
+  shots_blocked: MatchStatPair
+  corners: MatchStatPair
+  fouls: MatchStatPair
+  offsides: MatchStatPair
+  yellow_cards: MatchStatPair
+  red_cards: MatchStatPair
+  hit_woodwork: MatchStatPair
+  free_kicks_conceded: MatchStatPair
+  booking_points: MatchStatPair
+  xg: MatchStatPair
+}
+
+export interface BookmakerOdds {
+  source: 'football_data' | 'api_football'
+  pinnacle_home: number | null
+  pinnacle_draw: number | null
+  pinnacle_away: number | null
+  b365_home: number | null
+  b365_draw: number | null
+  b365_away: number | null
+  avg_home: number | null
+  avg_draw: number | null
+  avg_away: number | null
+  max_home: number | null
+  max_draw: number | null
+  max_away: number | null
+  [key: string]: number | string | null
+}
+
+export interface BestPlayerEntry {
+  player: { name: string; position: string }
+  value?: number | string
+}
+
+export interface BestPlayers {
+  bestHomeTeamPlayer?: BestPlayerEntry
+  bestAwayTeamPlayer?: BestPlayerEntry
+}
+
+export interface MomentumPoint {
+  minute: number
+  value: number
+}
+
+export interface MomentumGraph {
+  graphPoints: MomentumPoint[]
+}
+
+export interface AdvancedData {
+  momentum_graph: MomentumGraph | null
+  best_players: BestPlayers | null
+  [key: string]: unknown
 }
 
 /** `MatchDetailSerializer.get_odds` returns only de-vigged fair
@@ -46,8 +113,62 @@ export interface MatchPrediction {
   created_at: string
 }
 
+export interface HalfTimeSplit {
+  home_score_ht: number
+  away_score_ht: number
+  second_half: { home: number; away: number } | null
+}
+
+export interface HeadToHeadMeeting {
+  id: number
+  utc_date: string
+  home_team_id: number
+  away_team_id: number
+  home_score: number | null
+  away_score: number | null
+}
+
+export interface HeadToHead {
+  home_wins: number
+  draws: number
+  away_wins: number
+  total: number
+  recent: HeadToHeadMeeting[]
+}
+
+export interface PlayerMatchStats {
+  player_id: number
+  name: string
+  position: string
+  started: boolean
+  substitute: boolean
+  minutes_played: number
+  rating: number | null
+  goals: number
+  assists: number
+  xg: number | null
+  xa: number | null
+  shots: number
+  key_passes: number
+  tackles: number
+}
+
+export interface PlayerStatsBySide {
+  home: PlayerMatchStats[]
+  away: PlayerMatchStats[]
+}
+
 export interface MatchDetailFull extends MatchDetail {
   incidents: MatchIncident[]
   odds: MatchOddsProbs | null
   prediction: MatchPrediction | null
+  stats: MatchStats
+  venue: string | null
+  referee: string | null
+  attendance: number | null
+  bookmaker_odds: BookmakerOdds | null
+  advanced_data: AdvancedData
+  half_time: HalfTimeSplit | null
+  head_to_head: HeadToHead
+  player_stats: PlayerStatsBySide
 }

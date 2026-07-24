@@ -1,4 +1,4 @@
-import type { MatchDetailFull, MatchIncident } from './types'
+import type { BookmakerOdds, MatchDetailFull, MatchIncident } from './types'
 
 export interface StatRow {
   label: string
@@ -6,36 +6,33 @@ export interface StatRow {
   away: number | null
 }
 
-/**
- * `/api/matches/:id/` (`MatchDetailSerializer`) exposes only the aggregate
- * `xg_total`/`xg_difference` — NOT the per-side `possession_home/away`,
- * `shots_home/away`, `shots_on_target_home/away`, `corners_home/away`, or
- * `fouls_home/away` fields, even though the `Match` model itself HAS all of
- * those columns (confirmed by reading `predictions/models.py` directly —
- * the serializer's `fields` list simply omits them). xG is the only row
- * with real home/away numbers here, derived arithmetically from the two
- * exposed aggregates (same trick already used by Home's featured-match
- * quick-stat). The other 5 rows are `null`/`null` — rendered as "N/D"
- * rather than fabricated. Documented gap for a future backend-enrichment
- * batch: exposing the existing model columns would unlock real numbers
- * for all 6 rows.
- */
 export function matchStatRows(match: MatchDetailFull): StatRow[] {
-  let xgHome: number | null = null
-  let xgAway: number | null = null
-  if (match.xg_total !== null && match.xg_difference !== null) {
-    xgHome = (match.xg_total + match.xg_difference) / 2
-    xgAway = (match.xg_total - match.xg_difference) / 2
-  }
-
   return [
-    { label: 'Posesión', home: null, away: null },
-    { label: 'Tiros', home: null, away: null },
-    { label: 'Tiros a puerta', home: null, away: null },
-    { label: 'xG', home: xgHome, away: xgAway },
-    { label: 'Córners', home: null, away: null },
-    { label: 'Faltas', home: null, away: null },
+    { label: 'Posesión', home: match.stats.possession.home, away: match.stats.possession.away },
+    { label: 'Tiros', home: match.stats.shots.home, away: match.stats.shots.away },
+    {
+      label: 'Tiros a puerta',
+      home: match.stats.shots_on_target.home,
+      away: match.stats.shots_on_target.away,
+    },
+    { label: 'xG', home: match.stats.xg.home, away: match.stats.xg.away },
+    { label: 'Córners', home: match.stats.corners.home, away: match.stats.corners.away },
+    { label: 'Faltas', home: match.stats.fouls.home, away: match.stats.fouls.away },
   ]
+}
+
+/**
+ * Returns the first available bookmaker decimal price for a side, preferring
+ * Pinnacle (sharpest line) then Bet365, falling back to the market average
+ * and finally the market max — whichever the current data source actually
+ * populated (`football_data` has avg/max, `api_football` typically doesn't).
+ */
+export function bestBookmakerPrice(odds: BookmakerOdds, side: 'home' | 'draw' | 'away'): number | null {
+  for (const prefix of ['pinnacle', 'b365', 'avg', 'max']) {
+    const value = odds[`${prefix}_${side}`]
+    if (typeof value === 'number') return value
+  }
+  return null
 }
 
 /**
@@ -88,6 +85,7 @@ const INCIDENT_TYPE_LABEL: Record<string, string> = {
 
 export interface TimelineEntry {
   key: number
+  minute: number
   minuteLabel: string
   icon: string
   iconClassName: string
@@ -95,16 +93,15 @@ export interface TimelineEntry {
 }
 
 /**
- * `MatchIncidentSerializer` only exposes `player_name` (resolved from
- * `incident.player`) — substitutions store their in/out players on
- * `player_in`/`player_out` instead (`normalize_match_events.py` never sets
- * `player` for a substitution row), which the serializer does NOT expose
- * at all. Substitution rows can therefore never show real player names
- * from this endpoint (documented gap). Falls back to `description` (real
- * backend text, present for some incidents) first, else a constructed
- * label from incident_type + player_name (when available) + team side
- * (resolved via `is_home`, not `team_id`, so a null `team` FK — possible
- * per `on_delete=SET_NULL` — never breaks the label).
+ * Falls back to `description` (real backend text, present for some
+ * incidents) first, else a constructed label from incident_type +
+ * player_name (when available) + team side (resolved via `is_home`, not
+ * `team_id`, so a null `team` FK — possible per `on_delete=SET_NULL` —
+ * never breaks the label). Substitutions with real `player_in_name`/
+ * `player_out_name` now take priority over `description`/the generic
+ * fallback, since named substitution data is strictly better information.
+ * Goal incidents additionally surface `assist_player_name` when there is
+ * no `description` and a scorer name is known.
  */
 export function timelineEntries(
   incidents: MatchIncident[],
@@ -123,19 +120,51 @@ export function timelineEntries(
     }
     const teamName = incident.is_home ? homeTeamName : awayTeamName
     const typeLabel = INCIDENT_TYPE_LABEL[incident.incident_type] ?? incident.incident_type
-    const text =
-      incident.description ??
-      (incident.player_name
-        ? `${typeLabel}: ${incident.player_name} (${teamName})`
-        : `${typeLabel} (${teamName})`)
+
+    let text: string
+    if (incident.incident_type === 'substitution' && incident.player_in_name && incident.player_out_name) {
+      text = `Sustitución: ${incident.player_out_name} → ${incident.player_in_name} (${teamName})`
+    } else if (
+      incident.incident_type === 'goal' &&
+      !incident.description &&
+      incident.player_name &&
+      incident.assist_player_name
+    ) {
+      text = `Gol: ${incident.player_name} (${teamName}) — asistencia de ${incident.assist_player_name}`
+    } else {
+      text =
+        incident.description ??
+        (incident.player_name
+          ? `${typeLabel}: ${incident.player_name} (${teamName})`
+          : `${typeLabel} (${teamName})`)
+    }
 
     return {
       key: incident.id,
+      minute: incident.time,
       minuteLabel: incident.time_added ? `${incident.time}+${incident.time_added}'` : `${incident.time}'`,
       icon,
       iconClassName: className,
       text,
     }
   })
+}
+
+export interface TimelineHalves {
+  firstHalf: TimelineEntry[]
+  secondHalf: TimelineEntry[]
+}
+
+/**
+ * Partitions `timelineEntries()`'s output into first-half (minute <= 45,
+ * which includes 45+N added-time incidents since their `minute` is still
+ * 45) and second-half (minute > 45) buckets. Reuses each entry's own
+ * `minute` rather than re-deriving anything from the raw incidents.
+ */
+export function splitTimelineByHalf(entries: TimelineEntry[]): TimelineHalves {
+  return {
+    firstHalf: entries.filter((entry) => entry.minute <= 45),
+    secondHalf: entries.filter((entry) => entry.minute > 45),
+  }
 }
 
