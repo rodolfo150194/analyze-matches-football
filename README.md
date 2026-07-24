@@ -48,7 +48,7 @@ Trained on 8,637 matches (2020-2024) with 33 features:
 1. **Clone the repository**
 ```bash
 git clone <repository_url>
-cd football_django/backend
+cd football_django
 ```
 
 2. **Create and activate virtual environment**
