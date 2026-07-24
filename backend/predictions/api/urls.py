@@ -3,7 +3,7 @@
 `DefaultRouter` for `/api/` endpoints. Batch A2 registers `leagues`
 (+ standings action). Batch A3 registers `matches`. Batch A4 registers
 `teams`. Batch A5 registers `predictions`. Wired into
-football_django/urls.py under the `/api/` prefix.
+onesitestats/urls.py under the `/api/` prefix.
 """
 
 from rest_framework.routers import DefaultRouter

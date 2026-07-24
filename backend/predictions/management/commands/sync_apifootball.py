@@ -81,7 +81,7 @@ ODDS_FINISHED_LOOKBACK_DAYS = 3
 # API-Football fixture status short codes (`fixture.status.short`) mapped
 # onto Match.STATUS_CHOICES (tasks 3.7/3.8, PR3b). No existing mapping was
 # found anywhere in the codebase before this batch (checked futbol_predictions/
-# and football_django/). Codes not present here fall back to 'SCHEDULED' with
+# and onesitestats/). Codes not present here fall back to 'SCHEDULED' with
 # a logged warning -- the command must never crash on an unrecognized status.
 FIXTURE_STATUS_MAP = {
     'TBD': 'SCHEDULED',
