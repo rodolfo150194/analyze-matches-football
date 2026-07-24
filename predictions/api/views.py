@@ -8,19 +8,20 @@ adds the (list-only) predictions ViewSet.
 from datetime import datetime
 
 from django.db.models import Prefetch
-from rest_framework import mixins
+from rest_framework import filters, mixins
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet, ReadOnlyModelViewSet
 
-from predictions.models import Competition, Match, Prediction, Team
+from predictions.models import Competition, Match, MatchIncident, Prediction, Team
 from predictions.views import calculate_standings
 
 from .pagination import StandardPagination
 from .serializers import (
     CompetitionSerializer, MatchDetailSerializer, MatchListSerializer,
     PredictionListSerializer, StandingRowSerializer, TeamProfileSerializer,
+    TeamSearchSerializer,
 )
 from .services import current_team_stats, team_form, team_xg_trend
 from .services import upcoming_fixtures as get_upcoming_fixtures
@@ -53,6 +54,45 @@ class LeagueViewSet(ReadOnlyModelViewSet):
         serializer = StandingRowSerializer(rows, many=True)
         return Response(serializer.data)
 
+    @action(detail=True, methods=['get'])
+    def seasons(self, request, pk=None):
+        competition = self.get_object()
+        seasons = list(
+            Match.objects.filter(competition=competition)
+            .values_list('season', flat=True)
+            .distinct()
+            .order_by('-season')
+        )
+        return Response(seasons)
+
+    @action(detail=True, methods=['get'])
+    def matchdays(self, request, pk=None):
+        """All distinct matchdays for a season, unpaginated.
+
+        `/api/matches/` is paginated and ordered by `-utc_date`, so deriving
+        matchdays from a page of matches only ever surfaces the most recent
+        ones. This action lets clients enumerate every matchday for a
+        season without fetching every match.
+        """
+        competition = self.get_object()
+
+        season_param = request.query_params.get('season')
+        if season_param is None:
+            raise ValidationError({'season': 'This query parameter is required.'})
+        try:
+            season = int(season_param)
+        except (TypeError, ValueError):
+            raise ValidationError({'season': 'Must be an integer.'})
+
+        matchdays = list(
+            Match.objects.filter(competition=competition, season=season)
+            .exclude(matchday__isnull=True)
+            .values_list('matchday', flat=True)
+            .distinct()
+            .order_by('matchday')
+        )
+        return Response(matchdays)
+
 
 class MatchViewSet(ReadOnlyModelViewSet):
     pagination_class = StandardPagination
@@ -71,7 +111,12 @@ class MatchViewSet(ReadOnlyModelViewSet):
             queryset = queryset.select_related(
                 'matchodds', 'odds_apifootball',
             ).prefetch_related(
-                'incidents',
+                Prefetch(
+                    'incidents',
+                    queryset=MatchIncident.objects.select_related(
+                        'player', 'team', 'player_in', 'player_out', 'assist_player',
+                    ),
+                ),
                 Prefetch(
                     'predictions',
                     queryset=Prediction.objects.order_by('-created_at'),
@@ -94,6 +139,13 @@ class MatchViewSet(ReadOnlyModelViewSet):
             except (TypeError, ValueError):
                 raise ValidationError({'season': 'Must be an integer.'})
 
+        matchday = params.get('matchday')
+        if matchday is not None:
+            try:
+                queryset = queryset.filter(matchday=int(matchday))
+            except (TypeError, ValueError):
+                raise ValidationError({'matchday': 'Must be an integer.'})
+
         status_param = params.get('status')
         if status_param is not None:
             valid_statuses = {choice[0] for choice in Match.STATUS_CHOICES}
@@ -114,19 +166,24 @@ class MatchViewSet(ReadOnlyModelViewSet):
         return queryset
 
 
-class TeamViewSet(mixins.RetrieveModelMixin, GenericViewSet):
-    """Team profile, `GET /api/teams/:id/` only.
+class TeamViewSet(mixins.RetrieveModelMixin, mixins.ListModelMixin, GenericViewSet):
+    """Team profile (`GET /api/teams/:id/`) and search (`GET /api/teams/?search=`).
 
-    Retrieve-only (no `list`/`GET /api/teams/`): the spec's endpoint
-    contract table only documents the detail endpoint for teams (unlike
-    leagues/matches/predictions, which each have a documented list with
-    its own filters/fields) — deliberately not building an unrequested
-    list endpoint. Uses `RetrieveModelMixin` + `GenericViewSet` (not
-    `ReadOnlyModelViewSet`) so the router only exposes the detail route.
+    `list` backs the header's global team search box — `SearchFilter` over
+    name/short_name/tla, unpaginated-by-default page size is fine here since
+    result sets are small. `retrieve` keeps its richer `TeamProfileSerializer`
+    with computed context; `list` uses the lighter `TeamSearchSerializer`.
     """
 
-    queryset = Team.objects.all()
-    serializer_class = TeamProfileSerializer
+    queryset = Team.objects.order_by('name')
+    filter_backends = [filters.SearchFilter]
+    search_fields = ['name', 'short_name', 'tla']
+    pagination_class = StandardPagination
+
+    def get_serializer_class(self):
+        if self.action == 'list':
+            return TeamSearchSerializer
+        return TeamProfileSerializer
 
     def retrieve(self, request, *args, **kwargs):
         team = self.get_object()

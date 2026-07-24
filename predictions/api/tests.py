@@ -14,7 +14,7 @@ from rest_framework.test import APITestCase
 
 from predictions.models import (
     Competition, Match, MatchIncident, MatchOdds, MatchOddsApiFootball,
-    Prediction, Team, TeamStats,
+    MatchPlayerStats, Player, Prediction, Team, TeamStats,
 )
 from predictions.views import calculate_standings
 
@@ -138,6 +138,128 @@ class StandingsTests(APITestCase):
         self.assertEqual(response.status_code, 404)
 
 
+class LeagueSeasonsTests(APITestCase):
+    def setUp(self):
+        self.competition = Competition.objects.create(
+            code='PL', name='Premier League', country='England',
+            current_season=2024,
+        )
+        self.other_competition = Competition.objects.create(
+            code='PD', name='La Liga', country='Spain',
+        )
+        self.team_a = Team.objects.create(name='Team A', short_name='TMA', tla='TMA')
+        self.team_b = Team.objects.create(name='Team B', short_name='TMB', tla='TMB')
+
+        now = timezone.now()
+        Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self.team_a, away_team=self.team_b, utc_date=now,
+        )
+        Match.objects.create(
+            competition=self.competition, season=2023,
+            home_team=self.team_a, away_team=self.team_b, utc_date=now,
+        )
+        Match.objects.create(
+            competition=self.competition, season=2023,
+            home_team=self.team_b, away_team=self.team_a, utc_date=now,
+        )
+        Match.objects.create(
+            competition=self.other_competition, season=2024,
+            home_team=self.team_a, away_team=self.team_b, utc_date=now,
+        )
+
+    def test_seasons_returns_distinct_seasons_desc(self):
+        response = self.client.get(f'/api/leagues/{self.competition.id}/seasons/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), [2024, 2023])
+
+    def test_seasons_scoped_to_competition(self):
+        response = self.client.get(f'/api/leagues/{self.other_competition.id}/seasons/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), [2024])
+
+    def test_seasons_empty_when_no_matches(self):
+        empty_competition = Competition.objects.create(
+            code='NS', name='No Matches League', country='Testland',
+        )
+
+        response = self.client.get(f'/api/leagues/{empty_competition.id}/seasons/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), [])
+
+    def test_seasons_unknown_league_404(self):
+        response = self.client.get('/api/leagues/999999/seasons/')
+
+        self.assertEqual(response.status_code, 404)
+
+
+class LeagueMatchdaysTests(APITestCase):
+    """`GET /api/leagues/:id/matchdays/?season=` — all matchdays for a season,
+    unpaginated. Exists because `/api/matches/` is paginated/ordered by date,
+    so deriving matchdays from a page of matches only surfaces the most
+    recent ones."""
+
+    def setUp(self):
+        self.competition = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+        self.other_competition = Competition.objects.create(
+            code='PD', name='La Liga', country='Spain',
+        )
+        self.team_a = Team.objects.create(name='Team A', short_name='TMA', tla='TMA')
+        self.team_b = Team.objects.create(name='Team B', short_name='TMB', tla='TMB')
+
+        now = timezone.now()
+        for matchday in [1, 2, 3, 38]:
+            Match.objects.create(
+                competition=self.competition, season=2024, matchday=matchday,
+                home_team=self.team_a, away_team=self.team_b, utc_date=now,
+            )
+        Match.objects.create(
+            competition=self.competition, season=2023, matchday=1,
+            home_team=self.team_a, away_team=self.team_b, utc_date=now,
+        )
+        Match.objects.create(
+            competition=self.competition, season=2024, matchday=None,
+            home_team=self.team_a, away_team=self.team_b, utc_date=now,
+        )
+        Match.objects.create(
+            competition=self.other_competition, season=2024, matchday=5,
+            home_team=self.team_a, away_team=self.team_b, utc_date=now,
+        )
+
+    def test_matchdays_returns_all_distinct_matchdays_for_season_asc(self):
+        response = self.client.get(
+            f'/api/leagues/{self.competition.id}/matchdays/', {'season': 2024},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), [1, 2, 3, 38])
+
+    def test_matchdays_scoped_to_competition_and_season(self):
+        response = self.client.get(
+            f'/api/leagues/{self.competition.id}/matchdays/', {'season': 2023},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), [1])
+
+    def test_matchdays_missing_season_400(self):
+        response = self.client.get(f'/api/leagues/{self.competition.id}/matchdays/')
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_matchdays_unknown_league_404(self):
+        response = self.client.get(
+            '/api/leagues/999999/matchdays/', {'season': 2024},
+        )
+
+        self.assertEqual(response.status_code, 404)
+
+
 class MatchesListTests(APITestCase):
     def setUp(self):
         self.comp_a = Competition.objects.create(
@@ -173,6 +295,10 @@ class MatchesListTests(APITestCase):
             utc_date=timezone.make_aware(datetime(2025, 8, 1, 15, 0)),
             status='FINISHED', home_score=0, away_score=0,
         )
+        self.match_finished.matchday = 1
+        self.match_finished.save(update_fields=['matchday'])
+        self.match_scheduled.matchday = 2
+        self.match_scheduled.save(update_fields=['matchday'])
 
     def test_matches_list_returns_all(self):
         response = self.client.get('/api/matches/')
@@ -205,6 +331,19 @@ class MatchesListTests(APITestCase):
         data = response.json()
         self.assertEqual(data['count'], 1)
         self.assertEqual(data['results'][0]['id'], self.match_other_season.id)
+
+    def test_matches_list_filter_by_matchday(self):
+        response = self.client.get('/api/matches/', {'matchday': 2})
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data['count'], 1)
+        self.assertEqual(data['results'][0]['id'], self.match_scheduled.id)
+
+    def test_matches_list_invalid_matchday_400(self):
+        response = self.client.get('/api/matches/', {'matchday': 'not-a-number'})
+
+        self.assertEqual(response.status_code, 400)
 
     def test_matches_list_filter_by_status(self):
         response = self.client.get('/api/matches/', {'status': 'SCHEDULED'})
@@ -391,6 +530,364 @@ class MatchDetailTests(APITestCase):
         response = self.client.get('/api/matches/999999/')
 
         self.assertEqual(response.status_code, 404)
+
+    def test_match_detail_includes_stats_venue_referee_attendance(self):
+        match = Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self.team_a, away_team=self.team_b,
+            utc_date=timezone.make_aware(datetime(2026, 8, 2, 15, 0)),
+            status='FINISHED', home_score=1, away_score=0,
+            possession_home=60, possession_away=40,
+            shots_home=12, shots_away=8,
+            corners_home=5, corners_away=3,
+            xg_home=1.4, xg_away=0.6,
+            venue='Old Trafford', referee='M. Oliver', attendance=73000,
+        )
+
+        response = self.client.get(f'/api/matches/{match.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data['venue'], 'Old Trafford')
+        self.assertEqual(data['referee'], 'M. Oliver')
+        self.assertEqual(data['attendance'], 73000)
+
+        stats = data['stats']
+        self.assertEqual(stats['possession']['home'], 60)
+        self.assertEqual(stats['possession']['away'], 40)
+        self.assertEqual(stats['shots']['home'], 12)
+        self.assertEqual(stats['shots']['away'], 8)
+        self.assertEqual(stats['corners']['home'], 5)
+        self.assertEqual(stats['corners']['away'], 3)
+        self.assertAlmostEqual(stats['xg']['home'], 1.4)
+        self.assertAlmostEqual(stats['xg']['away'], 0.6)
+
+    def test_match_detail_stats_null_when_unpopulated(self):
+        match = Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self.team_a, away_team=self.team_b,
+            utc_date=timezone.make_aware(datetime(2026, 8, 3, 15, 0)),
+            status='SCHEDULED',
+        )
+
+        response = self.client.get(f'/api/matches/{match.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertIsNone(data['stats']['possession']['home'])
+        self.assertIsNone(data['stats']['shots']['away'])
+
+    def test_match_detail_bookmaker_odds_football_data_source(self):
+        match = Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self.team_a, away_team=self.team_b,
+            utc_date=timezone.make_aware(datetime(2026, 8, 4, 15, 0)),
+            status='FINISHED', home_score=1, away_score=1,
+        )
+        MatchOdds.objects.create(
+            match=match, pinnacle_home=1.90, pinnacle_draw=3.60, pinnacle_away=4.20,
+            ah_line=-0.5,
+        )
+
+        response = self.client.get(f'/api/matches/{match.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertIsNotNone(data['bookmaker_odds'])
+        self.assertEqual(data['bookmaker_odds']['source'], 'football_data')
+        self.assertAlmostEqual(data['bookmaker_odds']['pinnacle_home'], 1.90)
+        self.assertAlmostEqual(data['bookmaker_odds']['ah_line'], -0.5)
+
+    def test_match_detail_bookmaker_odds_api_football_source(self):
+        match = Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self.team_a, away_team=self.team_b,
+            utc_date=timezone.make_aware(datetime(2026, 9, 2, 15, 0)),
+            status='SCHEDULED',
+        )
+        MatchOddsApiFootball.objects.create(
+            match=match, fetched_at=timezone.now(),
+            pinnacle_home=2.00, pinnacle_draw=3.50, pinnacle_away=3.80,
+        )
+
+        response = self.client.get(f'/api/matches/{match.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertIsNotNone(data['bookmaker_odds'])
+        self.assertEqual(data['bookmaker_odds']['source'], 'api_football')
+        self.assertAlmostEqual(data['bookmaker_odds']['pinnacle_home'], 2.00)
+
+    def test_match_detail_bookmaker_odds_none_when_no_odds_row(self):
+        match = Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self.team_a, away_team=self.team_b,
+            utc_date=timezone.make_aware(datetime(2026, 10, 2, 15, 0)),
+            status='SCHEDULED',
+        )
+
+        response = self.client.get(f'/api/matches/{match.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertIsNone(data['bookmaker_odds'])
+        self.assertIsNone(data['odds'])
+
+    def test_match_detail_advanced_data_round_trips_json_blobs(self):
+        match = Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self.team_a, away_team=self.team_b,
+            utc_date=timezone.make_aware(datetime(2026, 8, 5, 15, 0)),
+            status='FINISHED', home_score=1, away_score=0,
+            momentum_graph={'graphPoints': [{'minute': 1, 'value': 0.1}]},
+        )
+
+        response = self.client.get(f'/api/matches/{match.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        advanced = data['advanced_data']
+        self.assertIn('momentum_graph', advanced)
+        self.assertIn('shotmap_data', advanced)
+        self.assertIn('best_players', advanced)
+        self.assertIn('events_data', advanced)
+        self.assertIn('lineups_data', advanced)
+        self.assertIn('players_data', advanced)
+        self.assertIn('injuries_data', advanced)
+        self.assertIn('odds_data', advanced)
+        self.assertEqual(
+            advanced['momentum_graph'],
+            {'graphPoints': [{'minute': 1, 'value': 0.1}]},
+        )
+
+    def test_match_detail_incident_includes_sub_and_assist_player_names(self):
+        match = Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self.team_a, away_team=self.team_b,
+            utc_date=timezone.make_aware(datetime(2026, 8, 6, 15, 0)),
+            status='FINISHED', home_score=1, away_score=0,
+        )
+        scorer = Player.objects.create(name='Scorer Player', short_name='Scorer', position='FW')
+        assist = Player.objects.create(name='Assist Player', short_name='Assist', position='MF')
+        player_in = Player.objects.create(name='Sub In Player', short_name='SubIn', position='MF')
+        player_out = Player.objects.create(name='Sub Out Player', short_name='SubOut', position='MF')
+        MatchIncident.objects.create(
+            match=match, team=self.team_a, player=scorer, assist_player=assist,
+            incident_type='goal', time=10, is_home=True,
+        )
+        MatchIncident.objects.create(
+            match=match, team=self.team_a, player_in=player_in, player_out=player_out,
+            incident_type='substitution', time=60, is_home=True,
+        )
+
+        response = self.client.get(f'/api/matches/{match.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        incidents = data['incidents']
+        self.assertEqual(len(incidents), 2)
+        goal_incident = incidents[0]
+        sub_incident = incidents[1]
+        self.assertEqual(goal_incident['player_name'], 'Scorer Player')
+        self.assertEqual(goal_incident['assist_player_name'], 'Assist Player')
+        self.assertIsNone(goal_incident['player_in_name'])
+        self.assertIsNone(goal_incident['player_out_name'])
+        self.assertEqual(sub_incident['player_in_name'], 'Sub In Player')
+        self.assertEqual(sub_incident['player_out_name'], 'Sub Out Player')
+
+    def test_match_detail_half_time_includes_second_half_split(self):
+        match = Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self.team_a, away_team=self.team_b,
+            utc_date=timezone.make_aware(datetime(2026, 8, 7, 15, 0)),
+            status='FINISHED', home_score=2, away_score=1,
+            home_score_ht=1, away_score_ht=0,
+        )
+
+        response = self.client.get(f'/api/matches/{match.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        half_time = response.json()['half_time']
+        self.assertEqual(half_time['home_score_ht'], 1)
+        self.assertEqual(half_time['away_score_ht'], 0)
+        self.assertEqual(half_time['second_half']['home'], 1)
+        self.assertEqual(half_time['second_half']['away'], 1)
+
+    def test_match_detail_half_time_null_when_unpopulated(self):
+        match = Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self.team_a, away_team=self.team_b,
+            utc_date=timezone.make_aware(datetime(2026, 9, 3, 15, 0)),
+            status='SCHEDULED',
+        )
+
+        response = self.client.get(f'/api/matches/{match.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.json()['half_time'])
+
+    def test_match_detail_head_to_head_aggregates_from_current_home_perspective(self):
+        match = Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self.team_a, away_team=self.team_b,
+            utc_date=timezone.make_aware(datetime(2026, 8, 8, 15, 0)),
+            status='SCHEDULED',
+        )
+        # A won at home, then B won when hosting (= A lost away), then a draw.
+        Match.objects.create(
+            competition=self.competition, season=2023,
+            home_team=self.team_a, away_team=self.team_b,
+            utc_date=timezone.make_aware(datetime(2025, 1, 1, 15, 0)),
+            status='FINISHED', home_score=3, away_score=1,
+        )
+        Match.objects.create(
+            competition=self.competition, season=2023,
+            home_team=self.team_b, away_team=self.team_a,
+            utc_date=timezone.make_aware(datetime(2025, 6, 1, 15, 0)),
+            status='FINISHED', home_score=2, away_score=0,
+        )
+        Match.objects.create(
+            competition=self.competition, season=2022,
+            home_team=self.team_a, away_team=self.team_b,
+            utc_date=timezone.make_aware(datetime(2024, 1, 1, 15, 0)),
+            status='FINISHED', home_score=1, away_score=1,
+        )
+        # Unrelated fixture (team_a vs a third team) must not be counted.
+        team_c = Team.objects.create(name='Team C', short_name='TMC', tla='TMC')
+        Match.objects.create(
+            competition=self.competition, season=2023,
+            home_team=self.team_a, away_team=team_c,
+            utc_date=timezone.make_aware(datetime(2025, 2, 1, 15, 0)),
+            status='FINISHED', home_score=5, away_score=0,
+        )
+
+        response = self.client.get(f'/api/matches/{match.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        h2h = response.json()['head_to_head']
+        self.assertEqual(h2h['total'], 3)
+        self.assertEqual(h2h['home_wins'], 1)
+        self.assertEqual(h2h['away_wins'], 1)
+        self.assertEqual(h2h['draws'], 1)
+        self.assertEqual(len(h2h['recent']), 3)
+        # Most recent first.
+        self.assertEqual(h2h['recent'][0]['home_score'], 2)
+        self.assertEqual(h2h['recent'][0]['away_score'], 0)
+
+    def test_match_detail_head_to_head_empty_when_no_prior_meetings(self):
+        match = Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self.team_a, away_team=self.team_b,
+            utc_date=timezone.make_aware(datetime(2026, 8, 9, 15, 0)),
+            status='SCHEDULED',
+        )
+
+        response = self.client.get(f'/api/matches/{match.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        h2h = response.json()['head_to_head']
+        self.assertEqual(h2h['total'], 0)
+        self.assertEqual(h2h['recent'], [])
+
+    def test_match_detail_player_stats_grouped_by_side(self):
+        match = Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self.team_a, away_team=self.team_b,
+            utc_date=timezone.make_aware(datetime(2026, 8, 10, 15, 0)),
+            status='FINISHED', home_score=1, away_score=0,
+        )
+        home_player = Player.objects.create(name='Home Star', short_name='HStar', position='FW')
+        away_player = Player.objects.create(name='Away Sub', short_name='ASub', position='MF')
+        MatchPlayerStats.objects.create(
+            match=match, player=home_player, team=self.team_a,
+            started=True, minutes_played=90, position='FW',
+            goals=1, assists=0, rating=8.2, xg=0.9, xa=0.1, shots=3, key_passes=1, tackles=0,
+        )
+        MatchPlayerStats.objects.create(
+            match=match, player=away_player, team=self.team_b,
+            started=False, substitute=True, minutes_played=20, position='MF',
+            goals=0, assists=0, rating=6.1, tackles=2,
+        )
+
+        response = self.client.get(f'/api/matches/{match.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        player_stats = response.json()['player_stats']
+        self.assertEqual(len(player_stats['home']), 1)
+        self.assertEqual(len(player_stats['away']), 1)
+        home_row = player_stats['home'][0]
+        self.assertEqual(home_row['name'], 'Home Star')
+        self.assertEqual(home_row['rating'], 8.2)
+        self.assertEqual(home_row['goals'], 1)
+        self.assertAlmostEqual(home_row['xg'], 0.9)
+        away_row = player_stats['away'][0]
+        self.assertEqual(away_row['name'], 'Away Sub')
+        self.assertTrue(away_row['substitute'])
+
+    def test_match_detail_player_stats_empty_when_none_recorded(self):
+        match = Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self.team_a, away_team=self.team_b,
+            utc_date=timezone.make_aware(datetime(2026, 8, 11, 15, 0)),
+            status='SCHEDULED',
+        )
+
+        response = self.client.get(f'/api/matches/{match.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        player_stats = response.json()['player_stats']
+        self.assertEqual(player_stats, {'home': [], 'away': []})
+
+
+class TeamSearchTests(APITestCase):
+    """`GET /api/teams/?search=` — global team search for the header search box."""
+
+    def setUp(self):
+        self.barcelona = Team.objects.create(
+            name='FC Barcelona', short_name='Barcelona', tla='BAR',
+        )
+        self.real_madrid = Team.objects.create(
+            name='Real Madrid CF', short_name='Real Madrid', tla='RMA',
+        )
+        self.bayern = Team.objects.create(
+            name='FC Bayern Munich', short_name='Bayern', tla='BAY',
+        )
+
+    def test_search_matches_name_case_insensitive(self):
+        response = self.client.get('/api/teams/', {'search': 'barc'})
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        names = [team['name'] for team in data['results']]
+        self.assertEqual(names, ['FC Barcelona'])
+
+    def test_search_matches_short_name(self):
+        response = self.client.get('/api/teams/', {'search': 'Real Madrid'})
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(len(data['results']), 1)
+        self.assertEqual(data['results'][0]['id'], self.real_madrid.id)
+
+    def test_search_matches_tla(self):
+        response = self.client.get('/api/teams/', {'search': 'BAY'})
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(len(data['results']), 1)
+        self.assertEqual(data['results'][0]['id'], self.bayern.id)
+
+    def test_search_no_query_returns_all_teams(self):
+        response = self.client.get('/api/teams/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['count'], 3)
+
+    def test_search_no_match_returns_empty(self):
+        response = self.client.get('/api/teams/', {'search': 'nonexistentteam'})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['results'], [])
 
 
 class TeamProfileTests(APITestCase):
