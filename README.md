@@ -1,4 +1,4 @@
-# Football Prediction System ⚽
+# OneSiteStats ⚽
 
 Django-based football match prediction system using Machine Learning to analyze historical data and generate predictions for upcoming matches.
 
@@ -39,7 +39,7 @@ Trained on 8,637 matches (2020-2024) with 33 features:
 
 ### Prerequisites
 
-- Python 3.10+
+- Python 3.12+
 - pip
 - Virtual environment (recommended)
 
@@ -48,7 +48,7 @@ Trained on 8,637 matches (2020-2024) with 33 features:
 1. **Clone the repository**
 ```bash
 git clone <repository_url>
-cd football_django
+cd football_django/backend
 ```
 
 2. **Create and activate virtual environment**
@@ -408,7 +408,7 @@ For better predictions:
 
 - **Data Sources**: SofaScore, Football-Data.co.uk, The Odds API
 - **ML Libraries**: scikit-learn, XGBoost, LightGBM
-- **Web Framework**: Django 5.1+
+- **Web Framework**: Django 6.0+
 - **Automation**: Playwright for web scraping
 
 ## Support
