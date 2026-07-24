@@ -16,7 +16,9 @@ from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 
 from predictions.api_football import APIFootball, DailyQuotaExhausted, RateBudget
-from predictions.models import ApiFootballSyncState, Coach, Competition, Match, MatchOdds, Team
+from predictions.models import (
+    ApiFootballSyncState, Coach, Competition, Match, MatchOdds, MatchPlayerStats, Player, Team,
+)
 
 
 class MatchSofascoreEventIdFieldTest(TestCase):
@@ -2305,3 +2307,460 @@ class ApiFootballParseVenueEntryTest(TestCase):
 
     def test_empty_dict_venue_returns_empty_dict(self):
         self.assertEqual(APIFootball.parse_venue_entry({}), {})
+
+
+# ============================================================================
+# complement_sofascore (design ADR-5): fills the SofaScore-only complement
+# fields (Match.shotmap_data/momentum_graph/best_players,
+# MatchPlayerStats.rating/xg/xa) onto Match rows already fully synced from
+# API-Football. SofascoreAPI is mocked throughout -- no real Playwright/
+# network calls, same principle as the sync_apifootball tests mocking
+# APIFootball, adapted for SofascoreAPI's async methods via mock.AsyncMock.
+# ============================================================================
+
+def _sofa_match(event_id, home_name, away_name, dt, home_id=9001, away_id=9002):
+    """Build a SofaScore get_season_matches()-shaped entry (see
+    SofascoreAPI.get_season_matches / import_sofascore_complete.extract_match_data
+    for the confirmed real shape: id/homeTeam.name/homeTeam.id/awayTeam.name/
+    awayTeam.id/startTimestamp)."""
+    return {
+        'id': event_id,
+        'homeTeam': {'id': home_id, 'name': home_name},
+        'awayTeam': {'id': away_id, 'name': away_name},
+        'startTimestamp': int(dt.timestamp()),
+        'status': {'type': 'finished'},
+    }
+
+
+def _lineup_entry(player_id, name, rating=None, xg=None, xa=None):
+    stats = {}
+    if rating is not None:
+        stats['rating'] = rating
+    if xg is not None:
+        stats['expectedGoals'] = xg
+    if xa is not None:
+        stats['expectedAssists'] = xa
+    return {'player': {'id': player_id, 'name': name}, 'statistics': stats}
+
+
+class ComplementSofascoreArgsTest(TestCase):
+    """--seasons is required (mirrors ParseSeasonsInvalidInputTest /
+    SyncApifootballCommandArgsTest style for sync_apifootball)."""
+
+    def test_missing_seasons_raises_command_error(self):
+        with self.assertRaises(CommandError):
+            call_command('complement_sofascore', '--competitions', 'PL')
+
+    def test_invalid_season_value_raises_command_error(self):
+        with self.assertRaises(CommandError):
+            call_command('complement_sofascore', '--competitions', 'PL', '--seasons', 'notanint')
+
+
+class ComplementSofascoreTestBase(TransactionTestCase):
+    """Shared setUp: mocks SofascoreAPI and pins SOFASCORE_TOURNAMENT_IDS/
+    SOFASCORE_SEASON_IDS to a small deterministic PL/2025 pair -- reused
+    directly from import_sofascore_complete.py (design decision: referenced
+    via module attribute access, `sofascore_legacy.SOFASCORE_TOURNAMENT_IDS`,
+    rather than copied by value into complement_sofascore's own namespace via
+    `from x import Y`, precisely so tests can mock.patch.dict them without
+    depending on the real IDS_SOFASCORE.json contents on disk).
+
+    `TransactionTestCase` (not `TestCase`, same rationale as
+    `ResetDatabaseBackupTest` above) is required here: the command wraps its
+    ORM calls in `sync_to_async`, which runs them on a worker thread with
+    its own SQLite connection -- under plain `TestCase`'s single
+    test-wrapping transaction, that second connection deadlocks against the
+    main thread's open transaction ("database table is locked")."""
+
+    def setUp(self):
+        self.tournament_patcher = mock.patch.dict(
+            'predictions.management.commands.import_sofascore_complete.SOFASCORE_TOURNAMENT_IDS',
+            {'PL': 17}, clear=True,
+        )
+        self.tournament_patcher.start()
+        self.addCleanup(self.tournament_patcher.stop)
+
+        self.season_patcher = mock.patch.dict(
+            'predictions.management.commands.import_sofascore_complete.SOFASCORE_SEASON_IDS',
+            {'PL': {2025: 76986}}, clear=True,
+        )
+        self.season_patcher.start()
+        self.addCleanup(self.season_patcher.stop)
+
+        self.api_patcher = mock.patch(
+            'predictions.management.commands.complement_sofascore.SofascoreAPI'
+        )
+        mock_api_class = self.api_patcher.start()
+        self.addCleanup(self.api_patcher.stop)
+        self.mock_api = mock_api_class.return_value
+        self.mock_api.close = mock.AsyncMock(return_value=None)
+        self.mock_api.get_season_matches = mock.AsyncMock(return_value=[])
+        self.mock_api.get_match_graph = mock.AsyncMock(return_value=None)
+        self.mock_api.get_match_shotmap = mock.AsyncMock(return_value=None)
+        self.mock_api.get_match_best_players = mock.AsyncMock(return_value=None)
+        self.mock_api.get_match_complete_data = mock.AsyncMock(return_value=None)
+
+        self.competition = Competition.objects.create(
+            code='PL', api_football_id=39, name='Premier League', country='England'
+        )
+        self.home = Team.objects.create(api_id=33, name='Manchester City', short_name='Man City', tla='MCI')
+        self.away = Team.objects.create(api_id=34, name='Liverpool', short_name='Liverpool', tla='LIV')
+
+
+class ComplementSofascoreLinkingTest(ComplementSofascoreTestBase):
+    """Confident fuzzy date+team-name match: links sofascore_event_id +
+    Team.sofascore_id, and writes momentum/shotmap/best_players +
+    MatchPlayerStats.rating/xg/xa from the mocked lineup payload."""
+
+    def setUp(self):
+        super().setUp()
+        self.match = Match.objects.create(
+            api_id=555, competition=self.competition, season=2025,
+            home_team=self.home, away_team=self.away, status='FINISHED',
+            utc_date=timezone.now(),
+        )
+        self.player = Player.objects.create(name='Erling Haaland', short_name='Haaland', position='FW')
+        self.mps = MatchPlayerStats.objects.create(
+            match=self.match, player=self.player, team=self.home,
+        )
+
+        self.mock_api.get_season_matches.return_value = [
+            _sofa_match(777, 'Manchester City', 'Liverpool', self.match.utc_date),
+        ]
+        self.mock_api.get_match_graph.return_value = {'graphPoints': [{'minute': 1, 'value': 0.2}]}
+        self.mock_api.get_match_shotmap.return_value = {'shotmap': [{'x': 10, 'y': 20}]}
+        self.mock_api.get_match_best_players.return_value = {'bestHome': {'id': 1}}
+        self.mock_api.get_match_complete_data.return_value = {
+            'lineups': {
+                'home': {'players': [_lineup_entry(1, 'Erling Haaland', rating=8.5, xg=1.2, xa=0.3)], 'substitutes': []},
+                'away': {'players': [], 'substitutes': []},
+            },
+        }
+
+    def test_links_sofascore_event_id(self):
+        call_command('complement_sofascore', '--competitions', 'PL', '--seasons', '2025')
+        self.match.refresh_from_db()
+        self.assertEqual(self.match.sofascore_event_id, 777)
+
+    def test_links_team_sofascore_ids(self):
+        call_command('complement_sofascore', '--competitions', 'PL', '--seasons', '2025')
+        self.home.refresh_from_db()
+        self.away.refresh_from_db()
+        self.assertEqual(self.home.sofascore_id, 9001)
+        self.assertEqual(self.away.sofascore_id, 9002)
+
+    def test_writes_complement_json_fields(self):
+        call_command('complement_sofascore', '--competitions', 'PL', '--seasons', '2025')
+        self.match.refresh_from_db()
+        self.assertEqual(self.match.momentum_graph, {'graphPoints': [{'minute': 1, 'value': 0.2}]})
+        self.assertEqual(self.match.shotmap_data, {'shotmap': [{'x': 10, 'y': 20}]})
+        self.assertEqual(self.match.best_players, {'bestHome': {'id': 1}})
+
+    def test_fills_match_player_stats(self):
+        call_command('complement_sofascore', '--competitions', 'PL', '--seasons', '2025')
+        self.mps.refresh_from_db()
+        self.assertEqual(self.mps.rating, 8.5)
+        self.assertEqual(self.mps.xg, 1.2)
+        self.assertEqual(self.mps.xa, 0.3)
+
+    def test_fetches_stats_for_the_linked_event_id(self):
+        call_command('complement_sofascore', '--competitions', 'PL', '--seasons', '2025')
+        self.mock_api.get_match_graph.assert_called_once_with(777)
+        self.mock_api.get_match_shotmap.assert_called_once_with(777)
+        self.mock_api.get_match_best_players.assert_called_once_with(777)
+        self.mock_api.get_match_complete_data.assert_called_once_with(777)
+
+
+class ComplementSofascoreEnrichErrorTest(ComplementSofascoreTestBase):
+    """Regression coverage for a real crash found running the live 2025
+    backfill: SofaScore returning a 404 for one match's momentum-graph
+    endpoint (no data available for that specific match) propagated an
+    unhandled exception out of asyncio.run and killed the whole multi-hour
+    batch process, losing every match still queued after it. A single
+    match's enrichment failing must be logged and skipped, not fatal."""
+
+    def setUp(self):
+        super().setUp()
+        self.match = Match.objects.create(
+            api_id=555, competition=self.competition, season=2025,
+            home_team=self.home, away_team=self.away, status='FINISHED',
+            utc_date=timezone.now(),
+        )
+        self.other_home = Team.objects.create(api_id=35, name='Arsenal', short_name='Arsenal', tla='ARS')
+        self.other_away = Team.objects.create(api_id=36, name='Chelsea', short_name='Chelsea', tla='CHE')
+        self.other_match = Match.objects.create(
+            api_id=556, competition=self.competition, season=2025,
+            home_team=self.other_home, away_team=self.other_away, status='FINISHED',
+            utc_date=timezone.now(),
+        )
+        self.mock_api.get_season_matches.return_value = [
+            _sofa_match(777, 'Manchester City', 'Liverpool', self.match.utc_date),
+            _sofa_match(778, 'Arsenal', 'Chelsea', self.other_match.utc_date, home_id=9003, away_id=9004),
+        ]
+        self.mock_api.get_match_graph.side_effect = Exception('Failed to fetch /event/777/graph: 404')
+
+    def test_command_does_not_crash(self):
+        # Would raise and abort the whole run before this fix.
+        call_command('complement_sofascore', '--competitions', 'PL', '--seasons', '2025')
+
+    def test_failed_match_stays_linked_but_unenriched(self):
+        call_command('complement_sofascore', '--competitions', 'PL', '--seasons', '2025')
+        self.match.refresh_from_db()
+        self.assertEqual(self.match.sofascore_event_id, 777)
+        self.assertIsNone(self.match.momentum_graph)
+
+    def test_other_matches_still_process_after_one_fails(self):
+        call_command('complement_sofascore', '--competitions', 'PL', '--seasons', '2025')
+        self.other_match.refresh_from_db()
+        self.assertEqual(self.other_match.sofascore_event_id, 778)
+
+
+class ComplementSofascoreNameMatchingTest(ComplementSofascoreTestBase):
+    """Regression coverage for a real gap found running --dry-run against
+    live SofaScore data for the full 2025 season: 106/1762 matches (3 teams,
+    100% of their fixtures all season) failed to link purely because of
+    name-string mismatches, not missing data --
+    'Alaves' (DB) vs 'Deportivo Alavés' (SofaScore, accent) and
+    'Rennes'/'Borussia Monchengladbach' (DB) vs 'Stade Rennais'/
+    'Borussia M'gladbach' (SofaScore, different name entirely)."""
+
+    def setUp(self):
+        super().setUp()
+        self.home.name = 'Alaves'
+        self.home.save(update_fields=['name'])
+        self.match = Match.objects.create(
+            api_id=555, competition=self.competition, season=2025,
+            home_team=self.home, away_team=self.away, status='FINISHED',
+            utc_date=timezone.now(),
+        )
+
+    def test_accent_only_difference_still_links(self):
+        self.mock_api.get_season_matches.return_value = [
+            _sofa_match(777, 'Deportivo Alavés', 'Liverpool', self.match.utc_date),
+        ]
+        call_command('complement_sofascore', '--competitions', 'PL', '--seasons', '2025')
+        self.match.refresh_from_db()
+        self.assertEqual(self.match.sofascore_event_id, 777)
+
+    def test_known_alias_still_links(self):
+        self.home.name = 'Borussia Monchengladbach'
+        self.home.save(update_fields=['name'])
+        self.mock_api.get_season_matches.return_value = [
+            _sofa_match(777, "Borussia M'gladbach", 'Liverpool', self.match.utc_date),
+        ]
+        call_command('complement_sofascore', '--competitions', 'PL', '--seasons', '2025')
+        self.match.refresh_from_db()
+        self.assertEqual(self.match.sofascore_event_id, 777)
+
+    def test_unrelated_name_still_rejected(self):
+        """Guard against the alias/accent leniency swallowing genuinely
+        wrong matches."""
+        self.mock_api.get_season_matches.return_value = [
+            _sofa_match(777, 'Totally Different FC', 'Liverpool', self.match.utc_date),
+        ]
+        call_command('complement_sofascore', '--competitions', 'PL', '--seasons', '2025')
+        self.match.refresh_from_db()
+        self.assertIsNone(self.match.sofascore_event_id)
+
+
+class ComplementSofascoreAmbiguousMatchTest(ComplementSofascoreTestBase):
+    """Two SofaScore candidates both score above threshold for the same
+    Match (same date window, similar team names): never guess, skip and log
+    both -- Match stays unlinked and no complement fields are written."""
+
+    def setUp(self):
+        super().setUp()
+        self.match = Match.objects.create(
+            api_id=555, competition=self.competition, season=2025,
+            home_team=self.home, away_team=self.away, status='FINISHED',
+            utc_date=timezone.now(),
+        )
+        self.mock_api.get_season_matches.return_value = [
+            _sofa_match(777, 'Manchester City', 'Liverpool', self.match.utc_date, home_id=1, away_id=2),
+            _sofa_match(778, 'Manchester City', 'Liverpool', self.match.utc_date, home_id=3, away_id=4),
+        ]
+
+    def test_match_stays_unlinked(self):
+        call_command('complement_sofascore', '--competitions', 'PL', '--seasons', '2025')
+        self.match.refresh_from_db()
+        self.assertIsNone(self.match.sofascore_event_id)
+
+    def test_no_complement_fetch_is_attempted(self):
+        call_command('complement_sofascore', '--competitions', 'PL', '--seasons', '2025')
+        self.mock_api.get_match_graph.assert_not_called()
+
+
+class ComplementSofascoreNoCandidateTest(ComplementSofascoreTestBase):
+    """No SofaScore candidate clears the threshold (wrong team names): skip
+    and log, never guess."""
+
+    def setUp(self):
+        super().setUp()
+        self.match = Match.objects.create(
+            api_id=555, competition=self.competition, season=2025,
+            home_team=self.home, away_team=self.away, status='FINISHED',
+            utc_date=timezone.now(),
+        )
+        self.mock_api.get_season_matches.return_value = [
+            _sofa_match(777, 'Totally Different FC', 'Another Club', self.match.utc_date),
+        ]
+
+    def test_match_stays_unlinked(self):
+        call_command('complement_sofascore', '--competitions', 'PL', '--seasons', '2025')
+        self.match.refresh_from_db()
+        self.assertIsNone(self.match.sofascore_event_id)
+
+
+class ComplementSofascoreIdempotencyTest(ComplementSofascoreTestBase):
+    """A Match already fully complete (sofascore_event_id + all three
+    complement fields set) is excluded from the pending queryset --
+    get_season_matches (and every per-match fetch) is never called, zero API
+    calls on re-run without --force."""
+
+    def setUp(self):
+        super().setUp()
+        self.match = Match.objects.create(
+            api_id=555, competition=self.competition, season=2025,
+            home_team=self.home, away_team=self.away, status='FINISHED',
+            utc_date=timezone.now(), sofascore_event_id=777,
+            momentum_graph={'graphPoints': []}, shotmap_data={'shotmap': []},
+            best_players={'bestHome': {}},
+        )
+
+    def test_zero_api_calls_on_rerun(self):
+        call_command('complement_sofascore', '--competitions', 'PL', '--seasons', '2025')
+        self.mock_api.get_season_matches.assert_not_called()
+        self.mock_api.get_match_graph.assert_not_called()
+        self.mock_api.get_match_complete_data.assert_not_called()
+
+
+class ComplementSofascoreFieldScopeTest(ComplementSofascoreTestBase):
+    """Complement-only field scope (hard requirement from ADR-5): an
+    existing non-null MatchPlayerStats.xg is never overwritten by SofaScore
+    data; a null rating on the same row IS filled."""
+
+    def setUp(self):
+        super().setUp()
+        self.match = Match.objects.create(
+            api_id=555, competition=self.competition, season=2025,
+            home_team=self.home, away_team=self.away, status='FINISHED',
+            utc_date=timezone.now(),
+        )
+        self.player = Player.objects.create(name='Erling Haaland', short_name='Haaland', position='FW')
+        self.mps = MatchPlayerStats.objects.create(
+            match=self.match, player=self.player, team=self.home,
+            xg=2.0,  # already sourced from API-Football, must survive untouched
+            rating=None,
+        )
+        self.mock_api.get_season_matches.return_value = [
+            _sofa_match(777, 'Manchester City', 'Liverpool', self.match.utc_date),
+        ]
+        self.mock_api.get_match_complete_data.return_value = {
+            'lineups': {
+                'home': {'players': [_lineup_entry(1, 'Erling Haaland', rating=8.5, xg=1.2, xa=0.3)], 'substitutes': []},
+                'away': {'players': [], 'substitutes': []},
+            },
+        }
+
+    def test_existing_non_null_xg_is_not_overwritten(self):
+        call_command('complement_sofascore', '--competitions', 'PL', '--seasons', '2025')
+        self.mps.refresh_from_db()
+        self.assertEqual(self.mps.xg, 2.0)
+
+    def test_existing_null_rating_is_filled(self):
+        call_command('complement_sofascore', '--competitions', 'PL', '--seasons', '2025')
+        self.mps.refresh_from_db()
+        self.assertEqual(self.mps.rating, 8.5)
+
+
+class ComplementSofascoreDryRunTest(ComplementSofascoreTestBase):
+    """--dry-run: reports a confident candidate but makes zero DB writes and
+    fetches no complement data."""
+
+    def setUp(self):
+        super().setUp()
+        self.match = Match.objects.create(
+            api_id=555, competition=self.competition, season=2025,
+            home_team=self.home, away_team=self.away, status='FINISHED',
+            utc_date=timezone.now(),
+        )
+        self.mock_api.get_season_matches.return_value = [
+            _sofa_match(777, 'Manchester City', 'Liverpool', self.match.utc_date),
+        ]
+
+    def test_makes_zero_writes(self):
+        call_command('complement_sofascore', '--competitions', 'PL', '--seasons', '2025', '--dry-run')
+        self.match.refresh_from_db()
+        self.home.refresh_from_db()
+        self.assertIsNone(self.match.sofascore_event_id)
+        self.assertIsNone(self.match.momentum_graph)
+        self.assertIsNone(self.home.sofascore_id)
+
+    def test_fetches_no_complement_data(self):
+        call_command('complement_sofascore', '--competitions', 'PL', '--seasons', '2025', '--dry-run')
+        self.mock_api.get_match_graph.assert_not_called()
+        self.mock_api.get_match_complete_data.assert_not_called()
+
+
+class ComplementSofascorePendingFilterTest(ComplementSofascoreTestBase):
+    """Only genuinely-missing matches (per the pending filter) are ever
+    considered as linking candidates: a Match with sofascore_event_id still
+    null but ALL THREE complement fields already non-null is excluded --
+    it must never appear as a fuzzy-matching candidate, and a second, truly
+    pending Match in the same pair is still processed normally."""
+
+    def setUp(self):
+        super().setUp()
+        self.complete_but_unlinked = Match.objects.create(
+            api_id=555, competition=self.competition, season=2025,
+            home_team=self.home, away_team=self.away, status='FINISHED',
+            utc_date=timezone.now(),
+            momentum_graph={'graphPoints': []}, shotmap_data={'shotmap': []},
+            best_players={'bestHome': {}},
+        )
+        self.other_home = Team.objects.create(api_id=35, name='Arsenal', short_name='Arsenal', tla='ARS')
+        self.other_away = Team.objects.create(api_id=36, name='Chelsea', short_name='Chelsea', tla='CHE')
+        self.pending_match = Match.objects.create(
+            api_id=556, competition=self.competition, season=2025,
+            home_team=self.other_home, away_team=self.other_away, status='FINISHED',
+            utc_date=timezone.now(),
+        )
+        self.mock_api.get_season_matches.return_value = [
+            _sofa_match(778, 'Arsenal', 'Chelsea', self.pending_match.utc_date),
+        ]
+
+    def test_complete_unlinked_match_is_never_linked(self):
+        call_command('complement_sofascore', '--competitions', 'PL', '--seasons', '2025')
+        self.complete_but_unlinked.refresh_from_db()
+        self.assertIsNone(self.complete_but_unlinked.sofascore_event_id)
+
+    def test_truly_pending_match_is_still_linked(self):
+        call_command('complement_sofascore', '--competitions', 'PL', '--seasons', '2025')
+        self.pending_match.refresh_from_db()
+        self.assertEqual(self.pending_match.sofascore_event_id, 778)
+
+
+class ComplementSofascoreForceReprocessTest(ComplementSofascoreTestBase):
+    """--force reprocesses a Match that already has sofascore_event_id set
+    but is missing complement data -- directly, using the known event id,
+    WITHOUT re-running fuzzy team-name matching."""
+
+    def setUp(self):
+        super().setUp()
+        self.match = Match.objects.create(
+            api_id=555, competition=self.competition, season=2025,
+            home_team=self.home, away_team=self.away, status='FINISHED',
+            utc_date=timezone.now(), sofascore_event_id=777,
+            # momentum_graph/shotmap_data/best_players still null
+        )
+        self.mock_api.get_match_graph.return_value = {'graphPoints': [{'minute': 1, 'value': 0.1}]}
+
+    def test_without_force_is_skipped_entirely(self):
+        call_command('complement_sofascore', '--competitions', 'PL', '--seasons', '2025')
+        self.mock_api.get_match_graph.assert_not_called()
+
+    def test_with_force_enriches_using_existing_event_id(self):
+        call_command('complement_sofascore', '--competitions', 'PL', '--seasons', '2025', '--force')
+        self.mock_api.get_match_graph.assert_called_once_with(777)
+        self.match.refresh_from_db()
+        self.assertEqual(self.match.momentum_graph, {'graphPoints': [{'minute': 1, 'value': 0.1}]})
