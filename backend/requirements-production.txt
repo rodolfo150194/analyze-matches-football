@@ -1,5 +1,5 @@
 # Django Framework
-Django>=4.2,<5.0
+Django>=6.0,<6.1
 asgiref>=3.7.0
 
 # Production Server
@@ -37,7 +37,6 @@ python-dotenv>=1.0.0
 pytz>=2023.3
 
 # Data Validation & Type Hints
-dataclasses>=0.6  # For Python < 3.7 compatibility
 typing-extensions>=4.7.0
 
 #Import export data
