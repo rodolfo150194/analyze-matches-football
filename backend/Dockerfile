@@ -1,5 +1,5 @@
 # Use official Python runtime as base image
-FROM python:3.11-slim
+FROM python:3.12-slim
 
 # Set environment variables
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -41,7 +41,7 @@ EXPOSE 8000
 
 # Run migrations and start gunicorn directly
 CMD python manage.py migrate --noinput && \
-    exec gunicorn football_django.wsgi:application \
+    exec gunicorn onesitestats.wsgi:application \
     --bind 0.0.0.0:8000 \
     --workers 2 \
     --threads 4 \
