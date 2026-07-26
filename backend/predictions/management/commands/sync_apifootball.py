@@ -1534,12 +1534,12 @@ class Command(BaseCommand):
     def _upsert_team(self, team_data):
         """Upsert a Team row from an API-Football `teams.home`/`teams.away`
         fixture entry, matched by `api_id` (see `run_fixtures` docstring for
-        why this is safe, unlike `Competition`). Only `name` is available at
-        the fixtures endpoint; `competition` is intentionally left unset
-        here (a team's home competition is out of scope for this batch --
-        assigning it from whichever comp+season pair happens to be processed
-        last would silently clobber teams that appear in multiple
-        competitions, e.g. Champions League)."""
+        why this is safe, unlike `Competition`). `name`/`logo` are the only
+        fields available at the fixtures endpoint; `competition` is
+        intentionally left unset here (a team's home competition is out of
+        scope for this batch -- assigning it from whichever comp+season pair
+        happens to be processed last would silently clobber teams that
+        appear in multiple competitions, e.g. Champions League)."""
         name = team_data.get('name', '')
         team, _ = Team.objects.update_or_create(
             api_id=team_data.get('id'),
@@ -1547,6 +1547,7 @@ class Command(BaseCommand):
                 'name': name,
                 'short_name': name[:50],
                 'tla': name[:3].upper() if name else '',
+                'crest_url': team_data.get('logo'),
             },
         )
         return team

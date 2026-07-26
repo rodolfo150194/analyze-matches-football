@@ -5,7 +5,8 @@ matches ViewSet. Batch A4 adds the (retrieve-only) teams ViewSet. Batch A5
 adds the (list-only) predictions ViewSet.
 """
 
-from datetime import datetime
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.db.models import Prefetch
 from rest_framework import filters, mixins
@@ -23,7 +24,7 @@ from .serializers import (
     PredictionListSerializer, StandingRowSerializer, TeamProfileSerializer,
     TeamSearchSerializer,
 )
-from .services import current_team_stats, team_form, team_xg_trend
+from .services import compute_trends_for_matches, current_team_stats, team_form, team_xg_trend
 from .services import upcoming_fixtures as get_upcoming_fixtures
 
 
@@ -161,9 +162,38 @@ class MatchViewSet(ReadOnlyModelViewSet):
                 parsed_date = datetime.strptime(date_param, '%Y-%m-%d').date()
             except ValueError:
                 raise ValidationError({'date': 'Must be in YYYY-MM-DD format.'})
-            queryset = queryset.filter(utc_date__date=parsed_date)
+
+            tz_param = params.get('tz')
+            if tz_param is not None:
+                # Interpret `date` as a calendar day in the visitor's timezone
+                # rather than the UTC day `utc_date__date` would compare
+                # against, so matches near local midnight land on the right day.
+                try:
+                    tzinfo = ZoneInfo(tz_param)
+                except (ZoneInfoNotFoundError, ValueError):
+                    raise ValidationError({'tz': 'Unknown timezone.'})
+                start_local = datetime.combine(parsed_date, time.min, tzinfo)
+                end_local = start_local + timedelta(days=1)
+                queryset = queryset.filter(utc_date__gte=start_local, utc_date__lt=end_local)
+            else:
+                queryset = queryset.filter(utc_date__date=parsed_date)
 
         return queryset
+
+    @action(detail=False, methods=['get'])
+    def trends(self, request):
+        """Per-match trend state for a day: `GET /api/matches/trends/?date=&tz=`.
+
+        Reuses `get_queryset`'s own `date`/`tz`/`competition`/... filtering
+        so this always matches whatever set of matches `/api/matches/` would
+        return for the same query params. `date` is required — without it
+        this would compute trends for every match ever imported.
+        """
+        if request.query_params.get('date') is None:
+            raise ValidationError({'date': 'This query parameter is required.'})
+
+        matches = list(self.get_queryset())
+        return Response(compute_trends_for_matches(matches))
 
 
 class TeamViewSet(mixins.RetrieveModelMixin, mixins.ListModelMixin, GenericViewSet):

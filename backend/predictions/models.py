@@ -80,6 +80,31 @@ class Team(models.Model):
         return self.name
 
 
+class TeamTrend(models.Model):
+    """Cached snapshot of a team's current-form trend rates (one row per
+    team), read/written by `predictions.api.services.get_or_compute_team_trends`
+    and `refresh_team_trends`.
+
+    Only ever represents "as of now" -- it's used exclusively for matches
+    that haven't kicked off yet, where "current form" and "form as of that
+    match's kickoff" are the same thing. Requests for already-FINISHED
+    matches never touch this table; they keep computing live against that
+    match's own kickoff time, so a stale or missing row here can't leak
+    wrong historical trend data. See `services.compute_trends_for_matches`.
+    """
+    team = models.OneToOneField(Team, on_delete=models.CASCADE, primary_key=True, related_name='trend')
+    markets = models.JSONField(help_text="{market_key: {'rate': float|None, 'has_trend': bool}}")
+    computed_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'team_trends'
+        verbose_name = 'Team Trend'
+        verbose_name_plural = 'Team Trends'
+
+    def __str__(self):
+        return f"Trend({self.team.name})"
+
+
 class Match(models.Model):
     """Partido"""
     STATUS_CHOICES = [

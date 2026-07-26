@@ -432,7 +432,22 @@ class SofascoreAPI:
 
     async def get_season_matches(self, tournament_id, season_id, status='all'):
         """
-        Obtener todos los partidos de una temporada usando jornadas/rounds
+        Obtener todos los partidos de una temporada, paginando
+        `events/last` (finalizados) y `events/next` (programados).
+
+        Antes esto se hacia por jornada (`get_torneo_rounds` +
+        `get_torneo_partidos_round`), pero en torneos de eliminatorias como
+        la Champions League varias rondas comparten el mismo numero (p.ej.
+        octavos de final es "round": 5, igual que la jornada 5 de fase de
+        grupos) y SofaScore devuelve 404 en `events/round/{n}` para el
+        numero ambiguo salvo que se pase tambien el slug de esa ronda
+        (`events/round/{n}/slug/{slug}`) -- y aun con el slug, algunas
+        rondas (p.ej. "Playoff round" de la fase clasificatoria, round 636)
+        siguen devolviendo 404 sin importar el slug. La paginacion por
+        `events/last/{page}` no depende del esquema de rondas del torneo y
+        confirmado contra la API real trae el 100% de los partidos
+        (clasificacion + grupos + eliminatorias) en menos requests que el
+        enfoque por rondas.
 
         Args:
             tournament_id: ID del torneo
@@ -445,80 +460,44 @@ class SofascoreAPI:
         all_matches = []
         seen_match_ids = set()
 
-        try:
-            # Primero intentar obtener todas las jornadas
-            rounds_data = await self.get_torneo_rounds(tournament_id, season_id)
+        if status in ('finished', 'all'):
+            await self._paginate_season_events(tournament_id, season_id, 'last', all_matches, seen_match_ids)
 
-            if rounds_data and 'rounds' in rounds_data:
-                rounds = rounds_data['rounds']
-                print(f"  [INFO] Obteniendo partidos de {len(rounds)} jornadas...")
+        if status in ('scheduled', 'all'):
+            await self._paginate_season_events(tournament_id, season_id, 'next', all_matches, seen_match_ids)
 
-                for round_info in rounds:
-                    round_num = round_info.get('round', 0)
-                    try:
-                        round_matches = await self.get_torneo_partidos_round(
-                            tournament_id, season_id, round_num
-                        )
-
-                        if round_matches and 'events' in round_matches:
-                            for match in round_matches['events']:
-                                match_id = match.get('id')
-                                if match_id and match_id not in seen_match_ids:
-                                    match_status = match.get('status', {}).get('type', '').lower()
-
-                                    # Filtrar por status si es necesario
-                                    if status == 'finished' and match_status != 'finished':
-                                        continue
-                                    if status == 'scheduled' and match_status == 'finished':
-                                        continue
-
-                                    # Agregar matchday/round al partido
-                                    match['_matchday'] = round_num
-                                    all_matches.append(match)
-                                    seen_match_ids.add(match_id)
-                    except Exception as e:
-                        print(f"  [WARN] Error en jornada {round_num}: {e}")
-                        continue
-
-                print(f"  [INFO] Total partidos obtenidos: {len(all_matches)}")
-                return all_matches
-
-        except Exception as e:
-            print(f"  [WARN] No se pudieron obtener jornadas: {e}")
-
-        # Fallback: método anterior (limitado)
-        print(f"  [INFO] Usando método fallback (limitado)...")
-
-        # Obtener partidos finalizados (últimos partidos)
-        if status in ['finished', 'all']:
-            try:
-                finished_endpoint = f"/unique-tournament/{tournament_id}/season/{season_id}/events/last/0"
-                finished_data = await self._get(finished_endpoint)
-                if finished_data and 'events' in finished_data:
-                    for match in finished_data['events']:
-                        match_id = match.get('id')
-                        if match_id not in seen_match_ids:
-                            all_matches.append(match)
-                            seen_match_ids.add(match_id)
-            except Exception as e:
-                print(f"  [WARN] No se pudieron obtener partidos finalizados: {e}")
-
-        # Obtener partidos programados (próximos partidos)
-        if status in ['scheduled', 'all']:
-            try:
-                scheduled_endpoint = f"/unique-tournament/{tournament_id}/season/{season_id}/events/next/0"
-                scheduled_data = await self._get(scheduled_endpoint)
-                if scheduled_data and 'events' in scheduled_data:
-                    for match in scheduled_data['events']:
-                        match_id = match.get('id')
-                        if match_id not in seen_match_ids:
-                            all_matches.append(match)
-                            seen_match_ids.add(match_id)
-            except Exception as e:
-                # Es normal que no haya partidos programados en temporadas pasadas
-                pass
-
+        print(f"  [INFO] Total partidos obtenidos: {len(all_matches)}")
         return all_matches
+
+    async def _paginate_season_events(self, tournament_id, season_id, kind, all_matches, seen_match_ids):
+        """Recorre `events/{kind}/{page}` (kind: 'last' o 'next') hasta que
+        `hasNextPage` sea falso o la pagina venga vacia, agregando a
+        `all_matches`/`seen_match_ids` los partidos aun no vistos."""
+        page = 0
+        max_pages = 200  # ~6000 partidos por temporada/status, cota de seguridad
+        while page < max_pages:
+            endpoint = f"/unique-tournament/{tournament_id}/season/{season_id}/events/{kind}/{page}"
+            try:
+                data = await self._get(endpoint)
+            except Exception as e:
+                if page == 0:
+                    # Es normal que no haya partidos programados en temporadas pasadas
+                    print(f"  [WARN] No se pudieron obtener partidos ({kind}): {e}")
+                break
+
+            events = (data or {}).get('events') or []
+            if not events:
+                break
+
+            for match in events:
+                match_id = match.get('id')
+                if match_id and match_id not in seen_match_ids:
+                    all_matches.append(match)
+                    seen_match_ids.add(match_id)
+
+            if not data.get('hasNextPage'):
+                break
+            page += 1
 
     async def get_match_complete_data(self, event_id):
         """

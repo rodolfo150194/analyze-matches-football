@@ -10,7 +10,7 @@ from rest_framework import serializers
 
 from predictions.models import (
     Competition, Match, MatchIncident, MatchOdds, MatchOddsApiFootball,
-    MatchPlayerStats, Prediction, Team, TeamStats,
+    MatchPlayerStats, Player, Prediction, Team, TeamStats,
 )
 
 
@@ -352,25 +352,36 @@ class TeamStatsSerializer(serializers.ModelSerializer):
         exclude = ['id', 'team', 'competition']
 
 
+class PlayerMiniSerializer(serializers.ModelSerializer):
+    """Squad-list row, nested in a team profile."""
+
+    class Meta:
+        model = Player
+        fields = ['id', 'name', 'short_name', 'position', 'photo']
+
+
 class TeamProfileSerializer(serializers.ModelSerializer):
     """`Team` detail for `GET /api/teams/:id/`.
 
     `team_stats`/`form`/`xg_trend`/`upcoming_fixtures` are computed in
     `predictions/api/services.py` and injected via serializer `context`
     by `TeamViewSet.retrieve`, rather than recomputed here — keeps this
-    serializer thin/testable per design.
+    serializer thin/testable per design. `squad` is a plain FK reverse
+    relation (`Player.team`), no computation needed, so it reads directly
+    off `obj` instead of going through that context/services indirection.
     """
 
     team_stats = serializers.SerializerMethodField()
     form = serializers.SerializerMethodField()
     xg_trend = serializers.SerializerMethodField()
     upcoming_fixtures = serializers.SerializerMethodField()
+    squad = serializers.SerializerMethodField()
 
     class Meta:
         model = Team
         fields = [
             'id', 'name', 'short_name', 'tla', 'crest_url',
-            'team_stats', 'form', 'xg_trend', 'upcoming_fixtures',
+            'team_stats', 'form', 'xg_trend', 'upcoming_fixtures', 'squad',
         ]
 
     def get_team_stats(self, obj):
@@ -382,6 +393,10 @@ class TeamProfileSerializer(serializers.ModelSerializer):
 
     def get_xg_trend(self, obj):
         return self.context.get('xg_trend', [])
+
+    def get_squad(self, obj):
+        players = obj.players.order_by('position', 'name')
+        return PlayerMiniSerializer(players, many=True).data
 
     def get_upcoming_fixtures(self, obj):
         fixtures = self.context.get('upcoming_fixtures', [])

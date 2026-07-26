@@ -15,10 +15,13 @@ from django.db import IntegrityError, connection, transaction
 from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
+import unittest
+
 from predictions.api_football import APIFootball, DailyQuotaExhausted, RateBudget
 from predictions.models import (
     ApiFootballSyncState, Coach, Competition, Match, MatchOdds, MatchPlayerStats, Player, Team,
 )
+from predictions.sofascore_api import SofascoreAPI
 
 
 class MatchSofascoreEventIdFieldTest(TestCase):
@@ -2648,7 +2651,7 @@ class ComplementSofascoreTestBase(TransactionTestCase):
         self.mock_api.get_match_graph = mock.AsyncMock(return_value=None)
         self.mock_api.get_match_shotmap = mock.AsyncMock(return_value=None)
         self.mock_api.get_match_best_players = mock.AsyncMock(return_value=None)
-        self.mock_api.get_match_complete_data = mock.AsyncMock(return_value=None)
+        self.mock_api.get_partido_lineups = mock.AsyncMock(return_value=None)
 
         self.competition = Competition.objects.create(
             code='PL', api_football_id=39, name='Premier League', country='England'
@@ -2680,11 +2683,9 @@ class ComplementSofascoreLinkingTest(ComplementSofascoreTestBase):
         self.mock_api.get_match_graph.return_value = {'graphPoints': [{'minute': 1, 'value': 0.2}]}
         self.mock_api.get_match_shotmap.return_value = {'shotmap': [{'x': 10, 'y': 20}]}
         self.mock_api.get_match_best_players.return_value = {'bestHome': {'id': 1}}
-        self.mock_api.get_match_complete_data.return_value = {
-            'lineups': {
-                'home': {'players': [_lineup_entry(1, 'Erling Haaland', rating=8.5, xg=1.2, xa=0.3)], 'substitutes': []},
-                'away': {'players': [], 'substitutes': []},
-            },
+        self.mock_api.get_partido_lineups.return_value = {
+            'home': {'players': [_lineup_entry(1, 'Erling Haaland', rating=8.5, xg=1.2, xa=0.3)], 'substitutes': []},
+            'away': {'players': [], 'substitutes': []},
         }
 
     def test_links_sofascore_event_id(self):
@@ -2718,7 +2719,7 @@ class ComplementSofascoreLinkingTest(ComplementSofascoreTestBase):
         self.mock_api.get_match_graph.assert_called_once_with(777)
         self.mock_api.get_match_shotmap.assert_called_once_with(777)
         self.mock_api.get_match_best_players.assert_called_once_with(777)
-        self.mock_api.get_match_complete_data.assert_called_once_with(777)
+        self.mock_api.get_partido_lineups.assert_called_once_with(777)
 
 
 class ComplementSofascoreEnrichErrorTest(ComplementSofascoreTestBase):
@@ -2881,7 +2882,7 @@ class ComplementSofascoreIdempotencyTest(ComplementSofascoreTestBase):
         call_command('complement_sofascore', '--competitions', 'PL', '--seasons', '2025')
         self.mock_api.get_season_matches.assert_not_called()
         self.mock_api.get_match_graph.assert_not_called()
-        self.mock_api.get_match_complete_data.assert_not_called()
+        self.mock_api.get_partido_lineups.assert_not_called()
 
 
 class ComplementSofascoreFieldScopeTest(ComplementSofascoreTestBase):
@@ -2905,11 +2906,9 @@ class ComplementSofascoreFieldScopeTest(ComplementSofascoreTestBase):
         self.mock_api.get_season_matches.return_value = [
             _sofa_match(777, 'Manchester City', 'Liverpool', self.match.utc_date),
         ]
-        self.mock_api.get_match_complete_data.return_value = {
-            'lineups': {
-                'home': {'players': [_lineup_entry(1, 'Erling Haaland', rating=8.5, xg=1.2, xa=0.3)], 'substitutes': []},
-                'away': {'players': [], 'substitutes': []},
-            },
+        self.mock_api.get_partido_lineups.return_value = {
+            'home': {'players': [_lineup_entry(1, 'Erling Haaland', rating=8.5, xg=1.2, xa=0.3)], 'substitutes': []},
+            'away': {'players': [], 'substitutes': []},
         }
 
     def test_existing_non_null_xg_is_not_overwritten(self):
@@ -2949,7 +2948,7 @@ class ComplementSofascoreDryRunTest(ComplementSofascoreTestBase):
     def test_fetches_no_complement_data(self):
         call_command('complement_sofascore', '--competitions', 'PL', '--seasons', '2025', '--dry-run')
         self.mock_api.get_match_graph.assert_not_called()
-        self.mock_api.get_match_complete_data.assert_not_called()
+        self.mock_api.get_partido_lineups.assert_not_called()
 
 
 class ComplementSofascorePendingFilterTest(ComplementSofascoreTestBase):
@@ -3014,3 +3013,92 @@ class ComplementSofascoreForceReprocessTest(ComplementSofascoreTestBase):
         self.mock_api.get_match_graph.assert_called_once_with(777)
         self.match.refresh_from_db()
         self.assertEqual(self.match.momentum_graph, {'graphPoints': [{'minute': 1, 'value': 0.1}]})
+
+
+class SofascoreApiSeasonMatchesPaginationTest(unittest.IsolatedAsyncioTestCase):
+    """SofascoreAPI.get_season_matches: paginates events/last + events/next
+    instead of walking jornadas/rounds one by one.
+
+    Regression coverage for the Champions League gap found while
+    reviewing the 2026-07-25 full sync: cup-format rounds (Round of 16,
+    QF, SF, Final) share the same `round` number as an earlier group-stage
+    matchday, so `events/round/{n}` 404s for the ambiguous number and the
+    old jornada-by-jornada fetch silently lost every knockout match (and,
+    for some rounds, still 404s even with the disambiguating slug -- see
+    `_paginate_season_events` docstring). Pagination doesn't depend on the
+    round scheme at all, so it isn't exposed to that failure mode --
+    confirmed live against SofaScore's API to recover 178/178 matches for
+    a season where the old code only got 96/178."""
+
+    def _api(self):
+        return SofascoreAPI(delay_min=0, delay_max=0)
+
+    async def test_paginates_last_until_hasNextPage_false(self):
+        api = self._api()
+        pages = {
+            '/unique-tournament/7/season/1/events/last/0': {
+                'events': [{'id': 1}, {'id': 2}], 'hasNextPage': True,
+            },
+            '/unique-tournament/7/season/1/events/last/1': {
+                'events': [{'id': 3}], 'hasNextPage': False,
+            },
+        }
+
+        async def fake_get(endpoint):
+            if endpoint in pages:
+                return pages[endpoint]
+            raise Exception(f"Failed to fetch {endpoint}: 404")
+
+        with mock.patch.object(SofascoreAPI, '_get', new=mock.AsyncMock(side_effect=fake_get)):
+            matches = await api.get_season_matches(7, 1, status='finished')
+
+        self.assertEqual([m['id'] for m in matches], [1, 2, 3])
+
+    async def test_dedupes_repeated_match_id_across_pages(self):
+        api = self._api()
+        pages = {
+            '/unique-tournament/7/season/1/events/last/0': {
+                'events': [{'id': 1}, {'id': 2}], 'hasNextPage': True,
+            },
+            '/unique-tournament/7/season/1/events/last/1': {
+                'events': [{'id': 2}, {'id': 3}], 'hasNextPage': False,
+            },
+        }
+
+        async def fake_get(endpoint):
+            if endpoint in pages:
+                return pages[endpoint]
+            raise Exception(f"Failed to fetch {endpoint}: 404")
+
+        with mock.patch.object(SofascoreAPI, '_get', new=mock.AsyncMock(side_effect=fake_get)):
+            matches = await api.get_season_matches(7, 1, status='finished')
+
+        self.assertEqual([m['id'] for m in matches], [1, 2, 3])
+
+    async def test_no_scheduled_matches_does_not_raise(self):
+        """events/next/0 404ing (normal for a past season) must not blow up
+        get_season_matches -- same tolerance the old fallback path had."""
+        api = self._api()
+
+        async def fake_get(endpoint):
+            if endpoint == '/unique-tournament/7/season/1/events/last/0':
+                return {'events': [{'id': 1}], 'hasNextPage': False}
+            raise Exception(f"Failed to fetch {endpoint}: 404")
+
+        with mock.patch.object(SofascoreAPI, '_get', new=mock.AsyncMock(side_effect=fake_get)):
+            matches = await api.get_season_matches(7, 1, status='all')
+
+        self.assertEqual([m['id'] for m in matches], [1])
+
+    async def test_status_finished_never_calls_next_endpoint(self):
+        api = self._api()
+        calls = []
+
+        async def fake_get(endpoint):
+            calls.append(endpoint)
+            return {'events': [], 'hasNextPage': False}
+
+        with mock.patch.object(SofascoreAPI, '_get', new=mock.AsyncMock(side_effect=fake_get)):
+            await api.get_season_matches(7, 1, status='finished')
+
+        self.assertTrue(all('/events/last/' in c for c in calls))

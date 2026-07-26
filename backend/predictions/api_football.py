@@ -141,6 +141,17 @@ class APIFootball:
             'SA': 135,     # Serie A
             'FL1': 61,     # Ligue 1
             'CL': 2,       # Champions League
+            'EL': 3,       # Europa League
+            'ECL': 848,    # Europa Conference League
+            'MLS': 253,    # MLS
+            'DNK': 119,    # Superliga (Denmark)
+            'NOR': 103,    # Eliteserien (Norway)
+            'SCO': 179,    # Premiership (Scotland)
+            'HNL': 210,    # HNL (Croatia)
+            'NED': 88,     # Eredivisie (Netherlands)
+            'POR': 94,     # Primeira Liga (Portugal)
+            'BEL': 144,    # Jupiler Pro League (Belgium)
+            'TUR': 203,    # Süper Lig (Turkey)
         }
 
     def _wait_if_needed(self):

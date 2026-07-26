@@ -6,15 +6,17 @@ matches list+detail tests. Batch A4 adds team profile tests. Predictions
 endpoint is added in batch A5.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
+from unittest import mock
 
 from django.test import override_settings
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
+from predictions.api.services import TREND_MARKET_KEYS, refresh_team_trends
 from predictions.models import (
     Competition, Match, MatchIncident, MatchOdds, MatchOddsApiFootball,
-    MatchPlayerStats, Player, Prediction, Team, TeamStats,
+    MatchPlayerStats, Player, Prediction, Team, TeamStats, TeamTrend,
 )
 from predictions.views import calculate_standings
 
@@ -385,6 +387,71 @@ class MatchesListTests(APITestCase):
 
         self.assertEqual(response.status_code, 400)
 
+    def test_matches_list_filter_by_date_without_tz_uses_utc_day(self):
+        # 01:00 UTC on 2026-08-02 stays on the UTC calendar day 2026-08-02.
+        match = Match.objects.create(
+            competition=self.comp_a, season=2024,
+            home_team=self.team_a, away_team=self.team_b,
+            utc_date=timezone.make_aware(datetime(2026, 8, 2, 1, 0)),
+            status='SCHEDULED',
+        )
+
+        response = self.client.get('/api/matches/', {'date': '2026-08-02'})
+
+        self.assertEqual(response.status_code, 200)
+        ids = {row['id'] for row in response.json()['results']}
+        self.assertIn(match.id, ids)
+
+    def test_matches_list_filter_by_date_and_tz_excludes_next_utc_day_match(self):
+        # 01:00 UTC on 2026-08-02 is 22:00 on 2026-08-01 in
+        # America/Argentina/Buenos_Aires (UTC-3) - belongs to the local day
+        # before, so it must not appear when querying that local day as UTC.
+        match = Match.objects.create(
+            competition=self.comp_a, season=2024,
+            home_team=self.team_a, away_team=self.team_b,
+            utc_date=timezone.make_aware(datetime(2026, 8, 2, 1, 0)),
+            status='SCHEDULED',
+        )
+
+        response = self.client.get('/api/matches/', {
+            'date': '2026-08-02',
+            'tz': 'America/Argentina/Buenos_Aires',
+        })
+
+        self.assertEqual(response.status_code, 200)
+        ids = {row['id'] for row in response.json()['results']}
+        self.assertNotIn(match.id, ids)
+
+    def test_matches_list_filter_by_date_and_tz_includes_correct_local_day_match(self):
+        match = Match.objects.create(
+            competition=self.comp_a, season=2024,
+            home_team=self.team_a, away_team=self.team_b,
+            utc_date=timezone.make_aware(datetime(2026, 8, 2, 1, 0)),
+            status='SCHEDULED',
+        )
+
+        response = self.client.get('/api/matches/', {
+            'date': '2026-08-01',
+            'tz': 'America/Argentina/Buenos_Aires',
+        })
+
+        self.assertEqual(response.status_code, 200)
+        ids = {row['id'] for row in response.json()['results']}
+        self.assertIn(match.id, ids)
+
+    def test_matches_list_invalid_tz_400(self):
+        response = self.client.get('/api/matches/', {
+            'date': '2026-08-01',
+            'tz': 'Not/AZone',
+        })
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_matches_list_tz_without_date_is_ignored(self):
+        response = self.client.get('/api/matches/', {'tz': 'America/Argentina/Buenos_Aires'})
+
+        self.assertEqual(response.status_code, 200)
+
     def test_matches_list_invalid_season_400(self):
         response = self.client.get('/api/matches/', {'season': 'not-a-number'})
 
@@ -406,6 +473,245 @@ class MatchesListTests(APITestCase):
         self.assertEqual(data['count'], 24)
         self.assertEqual(len(data['results']), 20)
         self.assertIsNotNone(data['next'])
+
+
+class MatchTrendsTests(APITestCase):
+    """`GET /api/matches/trends/` — see `predictions/api/services.py` for the
+    hit-rate/streak methodology (window=10, min sample=5, threshold=0.7).
+    """
+
+    def setUp(self):
+        # Trends for a not-yet-kicked-off match are computed against
+        # `timezone.now()` (read/written through the `TeamTrend` cache, see
+        # `services.get_or_compute_team_trends`), not the match's own
+        # `utc_date` — so "now" has to be frozen to fall inside this test's
+        # fictional timeline (target match on 2026-09-01, history matches
+        # dated backwards from 2026-08-01) for the cache path to see the
+        # same history a real "now" would only see in September 2026.
+        now_patcher = mock.patch(
+            'django.utils.timezone.now',
+            return_value=timezone.make_aware(datetime(2026, 9, 1, 12, 0)),
+        )
+        now_patcher.start()
+        self.addCleanup(now_patcher.stop)
+
+        self.comp = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+        self.team_home = Team.objects.create(name='Home FC', short_name='HFC', tla='HFC')
+        self.team_away = Team.objects.create(name='Away FC', short_name='AFC', tla='AFC')
+        self.opponent = Team.objects.create(name='Opponent FC', short_name='OFC', tla='OFC')
+
+        self.target_match = Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team_home, away_team=self.team_away,
+            utc_date=timezone.make_aware(datetime(2026, 9, 1, 15, 0)),
+            status='SCHEDULED',
+        )
+
+    def _finished(self, team, is_home, days_ago, **stats):
+        """A FINISHED match `days_ago` days before the target match, from `team`'s perspective."""
+        kwargs = dict(
+            competition=self.comp, season=2024,
+            utc_date=timezone.make_aware(datetime(2026, 8, 1, 15, 0)) - timedelta(days=days_ago),
+            status='FINISHED',
+        )
+        if is_home:
+            return Match.objects.create(home_team=team, away_team=self.opponent, **kwargs, **stats)
+        # Flip home/away-suffixed stat kwargs so `**stats` always describes `team`'s own side.
+        flipped = {}
+        for key, value in stats.items():
+            if key.endswith('_home'):
+                flipped[key[:-5] + '_away'] = value
+            elif key.endswith('_away'):
+                flipped[key[:-5] + '_home'] = value
+            else:
+                flipped[key] = value
+        return Match.objects.create(home_team=self.opponent, away_team=team, **kwargs, **flipped)
+
+    def test_requires_date_param_400(self):
+        response = self.client.get('/api/matches/trends/')
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_response_shape_has_every_market_for_the_days_matches(self):
+        response = self.client.get('/api/matches/trends/', {'date': '2026-09-01'})
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        match_trends = data[str(self.target_match.id)]
+        for key in (
+            'over_15', 'over_25', 'btts', 'corners', 'cards',
+            'shots_on_target', 'win_streak', 'lose_streak',
+        ):
+            self.assertIn(key, match_trends)
+            self.assertEqual(
+                set(match_trends[key].keys()),
+                {'home', 'away', 'home_active', 'away_active', 'both'},
+            )
+
+    def test_over_25_hit_rate_and_both_flag(self):
+        # Home team: 7/10 recent matches over 2.5 goals -> exactly at threshold.
+        for i in range(7):
+            self._finished(self.team_home, True, days_ago=i + 1, home_score=2, away_score=1)
+        for i in range(7, 10):
+            self._finished(self.team_home, True, days_ago=i + 1, home_score=1, away_score=0)
+        # Away team: same strong 7/10 record -> both teams clear the threshold.
+        for i in range(7):
+            self._finished(self.team_away, False, days_ago=i + 1, home_score=2, away_score=1)
+        for i in range(7, 10):
+            self._finished(self.team_away, False, days_ago=i + 1, home_score=1, away_score=0)
+
+        response = self.client.get('/api/matches/trends/', {'date': '2026-09-01'})
+
+        over_25 = response.json()[str(self.target_match.id)]['over_25']
+        self.assertAlmostEqual(over_25['home'], 0.7)
+        self.assertAlmostEqual(over_25['away'], 0.7)
+        self.assertTrue(over_25['both'])
+
+    def test_both_false_when_only_one_team_clears_the_threshold(self):
+        for i in range(7):
+            self._finished(self.team_home, True, days_ago=i + 1, home_score=2, away_score=1)
+        for i in range(7, 10):
+            self._finished(self.team_home, True, days_ago=i + 1, home_score=1, away_score=0)
+        # Away team: weak record, 0/10 over 2.5.
+        for i in range(10):
+            self._finished(self.team_away, False, days_ago=i + 1, home_score=0, away_score=0)
+
+        response = self.client.get('/api/matches/trends/', {'date': '2026-09-01'})
+
+        over_25 = response.json()[str(self.target_match.id)]['over_25']
+        self.assertAlmostEqual(over_25['away'], 0.0)
+        self.assertTrue(over_25['home_active'])
+        self.assertFalse(over_25['away_active'])
+        self.assertFalse(over_25['both'])
+
+    def test_rate_is_none_below_minimum_sample(self):
+        for i in range(3):
+            self._finished(self.team_home, True, days_ago=i + 1, home_score=3, away_score=0)
+
+        response = self.client.get('/api/matches/trends/', {'date': '2026-09-01'})
+
+        over_25 = response.json()[str(self.target_match.id)]['over_25']
+        self.assertIsNone(over_25['home'])
+
+    def test_corners_only_counts_matches_with_corners_populated(self):
+        # 5 matches with corners data (all over the 9-corner bar), interleaved
+        # with 5 stat-less matches that must not count toward the sample.
+        for i in range(5):
+            self._finished(
+                self.team_home, True, days_ago=2 * i + 1,
+                home_score=1, away_score=0, corners_home=6, corners_away=5,
+            )
+            self._finished(self.team_home, True, days_ago=2 * i + 2, home_score=1, away_score=0)
+
+        response = self.client.get('/api/matches/trends/', {'date': '2026-09-01'})
+
+        corners = response.json()[str(self.target_match.id)]['corners']
+        self.assertAlmostEqual(corners['home'], 1.0)
+
+    def test_win_streak_rate_reflects_current_consecutive_wins(self):
+        # 4 consecutive wins, most recent first (lowest days_ago = most recent).
+        for i in range(4):
+            self._finished(self.team_home, True, days_ago=i + 1, home_score=2, away_score=0)
+        # Then a loss further back, which must not extend the streak.
+        self._finished(self.team_home, True, days_ago=5, home_score=0, away_score=2)
+
+        response = self.client.get('/api/matches/trends/', {'date': '2026-09-01'})
+
+        win_streak = response.json()[str(self.target_match.id)]['win_streak']
+        self.assertAlmostEqual(win_streak['home'], 4 / 5)
+
+    def test_only_computes_trends_for_matches_the_date_filter_returns(self):
+        other_day_match = Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team_home, away_team=self.team_away,
+            utc_date=timezone.make_aware(datetime(2026, 9, 2, 15, 0)),
+            status='SCHEDULED',
+        )
+
+        response = self.client.get('/api/matches/trends/', {'date': '2026-09-01'})
+
+        data = response.json()
+        self.assertIn(str(self.target_match.id), data)
+        self.assertNotIn(str(other_day_match.id), data)
+
+
+class TeamTrendCacheTests(APITestCase):
+    """`TeamTrend` (`services.get_or_compute_team_trends`/`refresh_team_trends`) —
+    the read-through cache in front of trend computation for not-yet-kicked-off
+    matches. Already-FINISHED matches never touch it (see `MatchTrendsTests`,
+    all of which compute correctly with no `TeamTrend` rows at all).
+    """
+
+    def setUp(self):
+        now_patcher = mock.patch(
+            'django.utils.timezone.now',
+            return_value=timezone.make_aware(datetime(2026, 9, 1, 12, 0)),
+        )
+        now_patcher.start()
+        self.addCleanup(now_patcher.stop)
+
+        self.comp = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+        self.team_home = Team.objects.create(name='Home FC', short_name='HFC', tla='HFC')
+        self.team_away = Team.objects.create(name='Away FC', short_name='AFC', tla='AFC')
+        self.upcoming = Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team_home, away_team=self.team_away,
+            utc_date=timezone.make_aware(datetime(2026, 9, 1, 15, 0)),
+            status='SCHEDULED',
+        )
+        self.finished = Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team_home, away_team=self.team_away,
+            utc_date=timezone.make_aware(datetime(2026, 8, 1, 15, 0)),
+            status='FINISHED', home_score=1, away_score=0,
+        )
+
+    def test_upcoming_match_populates_the_cache(self):
+        self.assertFalse(TeamTrend.objects.filter(team_id=self.team_home.id).exists())
+
+        self.client.get('/api/matches/trends/', {'date': '2026-09-01'})
+
+        self.assertTrue(TeamTrend.objects.filter(team_id=self.team_home.id).exists())
+        self.assertTrue(TeamTrend.objects.filter(team_id=self.team_away.id).exists())
+
+    def test_upcoming_match_reuses_a_warm_cache_instead_of_recomputing(self):
+        # A distinctive value no real computation would produce (there's no
+        # match history here at all, so a fresh compute returns `None` for
+        # every market, below TREND_MIN_SAMPLE) -- if the response carries
+        # this value through, the endpoint used the cached row verbatim
+        # instead of recomputing.
+        seeded = {key: {'rate': 0.42, 'has_trend': False} for key in TREND_MARKET_KEYS}
+        TeamTrend.objects.create(team=self.team_home, markets=seeded)
+
+        response = self.client.get('/api/matches/trends/', {'date': '2026-09-01'})
+
+        over_15 = response.json()[str(self.upcoming.id)]['over_15']
+        self.assertAlmostEqual(over_15['home'], 0.42)
+
+    def test_finished_match_never_creates_or_uses_a_cache_row(self):
+        response = self.client.get('/api/matches/trends/', {'date': '2026-08-01'})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(str(self.finished.id), response.json())
+        self.assertFalse(TeamTrend.objects.filter(team_id=self.team_home.id).exists())
+        self.assertFalse(TeamTrend.objects.filter(team_id=self.team_away.id).exists())
+
+    def test_refresh_team_trends_upserts_rows(self):
+        refresh_team_trends([self.team_home.id, self.team_away.id])
+
+        self.assertEqual(TeamTrend.objects.count(), 2)
+        first_computed_at = TeamTrend.objects.get(team_id=self.team_home.id).computed_at
+
+        refresh_team_trends([self.team_home.id])
+
+        self.assertEqual(TeamTrend.objects.count(), 2)
+        self.assertGreaterEqual(
+            TeamTrend.objects.get(team_id=self.team_home.id).computed_at, first_computed_at,
+        )
 
 
 class MatchDetailTests(APITestCase):

@@ -65,8 +65,9 @@ from django.db import IntegrityError, transaction
 from django.db.models import Q
 from thefuzz import fuzz
 
+from predictions.api.services import refresh_team_trends
 from predictions.management.commands import import_sofascore_complete as sofascore_legacy
-from predictions.models import Competition, Match, MatchPlayerStats
+from predictions.models import Competition, Match, MatchPlayerStats, Team
 from predictions.sofascore_api import SofascoreAPI
 
 
@@ -196,9 +197,23 @@ class Command(BaseCommand):
             'errors': [],
         }
 
-        self.api = SofascoreAPI()
+        self.api = SofascoreAPI(delay_min=1, delay_max=3)
         asyncio.run(self._run(competitions, seasons, threshold, dry_run, force))
         self._print_summary()
+
+        # Refresh the `TeamTrend` cache for every team in these
+        # competitions/seasons — corners/cards/shots-on-target (three of the
+        # six trend markets) come from this command, so a run here can
+        # change trend rates even when sync_apifootball didn't. See
+        # `services.refresh_team_trends`.
+        if not dry_run:
+            team_ids = list(
+                Team.objects.filter(
+                    Q(home_matches__competition__code__in=competitions, home_matches__season__in=seasons) |
+                    Q(away_matches__competition__code__in=competitions, away_matches__season__in=seasons)
+                ).distinct().values_list('id', flat=True)
+            )
+            refresh_team_trends(team_ids)
 
     # -- arg parsing (mirrors sync_apifootball's _parse_seasons/_parse_competitions) --
 
@@ -417,8 +432,13 @@ class Command(BaseCommand):
                 setattr(match, key, value)
             await sync_to_async(match.save)(update_fields=list(fields.keys()))
 
-        complete_data = await self.api.get_match_complete_data(event_id)
-        lineups = (complete_data or {}).get('lineups')
+        try:
+            lineups = await self.api.get_partido_lineups(event_id)
+        except Exception as exc:
+            self.stdout.write(self.style.WARNING(
+                f"  [WARN] No lineups for {match} (event {event_id}): {exc}"
+            ))
+            lineups = None
         if lineups:
             await self._fill_player_stats(match, lineups, threshold)
 
