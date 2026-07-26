@@ -42,6 +42,12 @@ When your changes create orphans:
 
 The test: Every changed line should trace directly to the user's request.
 
+### Comments and docstrings
+
+- Keep docstrings short: 1-3 lines. State what the method does and, if not obvious, why.
+- Only add a comment/docstring when the method is genuinely complex (non-obvious logic, tricky edge case, non-trivial "why"). Trivial methods need no docstring.
+- Do not restate what the code already makes obvious. Do not add prose-length rationale blocks to code comments.
+
 ## 4. Goal-Driven Execution
 
 **Define success criteria. Loop until verified.**
