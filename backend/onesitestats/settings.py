@@ -204,3 +204,26 @@ LOGOUT_REDIRECT_URL = '/login/'
 # invocation. Unset/non-int is handled by sync_scheduled itself (logs an
 # error and skips the tick instead of crashing).
 SYNC_SEASON = os.getenv('SYNC_SEASON')
+
+# Console logging so match-detail and Sofascore fetches (predictions.api.views,
+# predictions.sofascore_api) are visible in real time, e.g. via `docker logs`.
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'formatters': {
+        'verbose': {
+            'format': '{asctime} {levelname} {name}: {message}',
+            'style': '{',
+        },
+    },
+    'handlers': {
+        'console': {
+            'class': 'logging.StreamHandler',
+            'formatter': 'verbose',
+        },
+    },
+    'root': {
+        'handlers': ['console'],
+        'level': 'INFO',
+    },
+}

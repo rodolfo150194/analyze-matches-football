@@ -5,6 +5,9 @@ from datetime import datetime, timedelta
 import pandas as pd
 import time
 import random
+import logging
+
+logger = logging.getLogger(__name__)
 
 BASE_URL = "https://www.sofascore.com/api/v1"
 
@@ -67,20 +70,24 @@ class SofascoreAPI:
         await self._wait_if_needed()  # Rate limiting
 
         url = f"{BASE_URL}{endpoint}"
+        logger.info("Sofascore GET %s", endpoint)
         response = await self.page.goto(url)
         if response.status == 200:
             return await response.json()
         else:
+            logger.warning("Sofascore GET %s failed: status %s", endpoint, response.status)
             raise Exception(f"Failed to fetch {endpoint}: {response.status}")
 
     async def _raw_get(self, url):
         await self._init_browser()
         await self._wait_if_needed()  # Rate limiting
 
+        logger.info("Sofascore GET %s", url)
         response = await self.page.goto(url)
         if response.status == 200:
             return await response.json()
         else:
+            logger.warning("Sofascore GET %s failed: status %s", url, response.status)
             raise Exception(f"Failed to fetch {url}: {response.status}")
 
     async def close(self):
@@ -396,7 +403,7 @@ class SofascoreAPI:
 
             # Verificar si hay más páginas
             total_pages = data.get('pages', 1)
-            print(f"  Página {page}/{total_pages} - {len(data['results'])} jugadores obtenidos")
+            logger.info("Página %s/%s - %s jugadores obtenidos", page, total_pages, len(data['results']))
 
             if page >= total_pages:
                 break
@@ -466,7 +473,7 @@ class SofascoreAPI:
         if status in ('scheduled', 'all'):
             await self._paginate_season_events(tournament_id, season_id, 'next', all_matches, seen_match_ids)
 
-        print(f"  [INFO] Total partidos obtenidos: {len(all_matches)}")
+        logger.info("Total partidos obtenidos: %s", len(all_matches))
         return all_matches
 
     async def _paginate_season_events(self, tournament_id, season_id, kind, all_matches, seen_match_ids):
@@ -482,7 +489,7 @@ class SofascoreAPI:
             except Exception as e:
                 if page == 0:
                     # Es normal que no haya partidos programados en temporadas pasadas
-                    print(f"  [WARN] No se pudieron obtener partidos ({kind}): {e}")
+                    logger.warning("No se pudieron obtener partidos (%s): %s", kind, e)
                 break
 
             events = (data or {}).get('events') or []
@@ -515,23 +522,26 @@ class SofascoreAPI:
             # Detalles básicos del partido
             result['details'] = await self.get_partido_detalles(event_id)
         except Exception as e:
-            print(f"  [WARN] Error obteniendo detalles de {event_id}: {e}")
+            logger.warning("Error obteniendo detalles de %s: %s", event_id, e)
             result['details'] = None
 
         try:
             # Estadísticas del partido
             result['statistics'] = await self.get_partido_estadisticas(event_id)
         except Exception as e:
-            print(f"  [WARN] Error obteniendo estadísticas de {event_id}: {e}")
+            logger.warning("Error obteniendo estadísticas de %s: %s", event_id, e)
             result['statistics'] = None
 
         try:
             # Lineups
             result['lineups'] = await self.get_partido_lineups(event_id)
         except Exception as e:
-            print(f"  [WARN] Error obteniendo lineups de {event_id}: {e}")
+            logger.warning("Error obteniendo lineups de %s: %s", event_id, e)
             result['lineups'] = None
 
+        logger.info("Datos completos de partido %s obtenidos (details=%s, statistics=%s, lineups=%s)",
+                     event_id, result['details'] is not None, result['statistics'] is not None,
+                     result['lineups'] is not None)
         return result
 
 

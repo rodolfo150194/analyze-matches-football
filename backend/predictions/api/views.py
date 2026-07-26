@@ -5,6 +5,7 @@ matches ViewSet. Batch A4 adds the (retrieve-only) teams ViewSet. Batch A5
 adds the (list-only) predictions ViewSet.
 """
 
+import logging
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -26,6 +27,8 @@ from .serializers import (
 )
 from .services import compute_trends_for_matches, current_team_stats, team_form, team_xg_trend
 from .services import upcoming_fixtures as get_upcoming_fixtures
+
+logger = logging.getLogger(__name__)
 
 
 class LeagueViewSet(ReadOnlyModelViewSet):
@@ -179,6 +182,13 @@ class MatchViewSet(ReadOnlyModelViewSet):
                 queryset = queryset.filter(utc_date__date=parsed_date)
 
         return queryset
+
+    def retrieve(self, request, *args, **kwargs):
+        match_id = kwargs.get('pk')
+        logger.info("Fetching match detail id=%s", match_id)
+        response = super().retrieve(request, *args, **kwargs)
+        logger.info("Match detail id=%s returned status=%s", match_id, response.status_code)
+        return response
 
     @action(detail=False, methods=['get'])
     def trends(self, request):
