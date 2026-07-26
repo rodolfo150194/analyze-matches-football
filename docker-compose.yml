@@ -22,6 +22,20 @@ services:
       - db
     restart: unless-stopped
 
+  scheduler:
+    build: ./backend
+    command: sh -c 'while true; do python manage.py sync_scheduled || true; sleep ${SYNC_INTERVAL_SECONDS:-900}; done'
+    environment:
+      - DEBUG=False
+      - SECRET_KEY=${SECRET_KEY:-your-secret-key-here}
+      - ALLOWED_HOSTS=${ALLOWED_HOSTS:-localhost,127.0.0.1}
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-futbol_db}:${POSTGRES_PASSWORD:-futbol_db}@db:5432/${POSTGRES_DB:-futbol_db}
+      - API_KEY_FOOTBALL=${API_KEY_FOOTBALL}
+      - SYNC_SEASON=${SYNC_SEASON:-2025}
+    depends_on:
+      - db
+    restart: unless-stopped
+
   db:
     image: postgres:15-alpine
     volumes:
