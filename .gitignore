@@ -16,3 +16,23 @@ salvas/
 .DS_Store
 Thumbs.db
 nul
+
+# Repo clutter that regularly accumulates outside the real app dirs
+__pycache__/
+node_modules/
+.atl/
+graphify-out/
+*.pid
+db.sqlite3
+db.sqlite3.bak-*
+db.sqlite3.old_*
+db.sqlite3.backup*
+
+# Stale duplicate dirs left over from the backend/ split refactor (dead
+# code -- the real ones are backend/predictions/ and backend/onesitestats/)
+/predictions/
+/onesitestats/
+
+# Content not ready to commit yet
+/docs/
+/design_handoff_football_stats/
