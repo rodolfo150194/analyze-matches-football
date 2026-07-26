@@ -65,6 +65,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db.models import Q
 from django.utils import timezone
 
+from predictions.api.services import refresh_team_trends
 from predictions.api_football import APIFootball, DailyQuotaExhausted
 from predictions.models import ApiFootballSyncState, Coach, Competition, HeadToHead, Match, Player, PlayerStats, Standing, Team, TeamStats
 
@@ -174,6 +175,23 @@ class Command(BaseCommand):
             'full': self.run_full,
         }
         dispatch[action](competitions=competitions, seasons=seasons, resume=resume, dry_run=dry_run, matchday=matchday)
+
+        if not dry_run:
+            self._refresh_trends(competitions, seasons)
+
+    def _refresh_trends(self, competitions, seasons):
+        """Refresh TeamTrend cache for teams in competitions/seasons.
+        Extracted from handle() (PR1, sdd/live-match-sync) so
+        sync_scheduled can call it once per tick instead of duplicating
+        this loop."""
+        competition_codes = [code for code, _ in self._iter_competitions(competitions)]
+        team_ids = list(
+            Team.objects.filter(
+                Q(home_matches__competition__code__in=competition_codes, home_matches__season__in=seasons) |
+                Q(away_matches__competition__code__in=competition_codes, away_matches__season__in=seasons)
+            ).distinct().values_list('id', flat=True)
+        )
+        refresh_team_trends(team_ids)
 
     def _parse_competitions(self, raw):
         if not raw:

@@ -890,6 +890,54 @@ class SyncLeaguesCoverageCheckpointTest(TestCase):
         self.assertEqual(ApiFootballSyncState.objects.filter(phase='fixtures').count(), 2)
 
 
+class SyncApifootballRefreshTrendsTest(TestCase):
+    """Approval test for the handle() -> _refresh_trends() extraction
+    (sdd/live-match-sync PR1)."""
+
+    def setUp(self):
+        self.api_patcher = mock.patch(
+            'predictions.management.commands.sync_apifootball.APIFootball'
+        )
+        mock_api_class = self.api_patcher.start()
+        self.addCleanup(self.api_patcher.stop)
+        self.mock_api = mock_api_class.return_value
+        self.mock_api.LEAGUE_MAP = {'PL': 39}
+        self.mock_api.get_league_info.return_value = {}
+        self.mock_api.get_league_coverage.return_value = True
+
+        self.trends_patcher = mock.patch(
+            'predictions.management.commands.sync_apifootball.refresh_team_trends'
+        )
+        self.mock_refresh_trends = self.trends_patcher.start()
+        self.addCleanup(self.trends_patcher.stop)
+
+        competition = Competition.objects.create(
+            code='PL', api_football_id=39, name='Premier League', country='England'
+        )
+        home = Team.objects.create(api_id=33, name='Home', short_name='Home', tla='HOM')
+        away = Team.objects.create(api_id=34, name='Away', short_name='Away', tla='AWY')
+        Match.objects.create(
+            api_id=555, competition=competition, season=2024,
+            home_team=home, away_team=away, status='SCHEDULED',
+            utc_date=timezone.now(),
+        )
+        self.expected_team_ids = sorted([home.id, away.id])
+
+    def test_refreshes_team_trends_for_teams_in_scope_after_action(self):
+        call_command('sync_apifootball', 'leagues', '--competitions', 'PL', '--seasons', '2024')
+
+        self.mock_refresh_trends.assert_called_once()
+        called_team_ids = sorted(self.mock_refresh_trends.call_args[0][0])
+        self.assertEqual(called_team_ids, self.expected_team_ids)
+
+    def test_dry_run_skips_trend_refresh(self):
+        call_command(
+            'sync_apifootball', 'leagues', '--competitions', 'PL', '--seasons', '2024', '--dry-run',
+        )
+
+        self.mock_refresh_trends.assert_not_called()
+
+
 # ============================================================================
 # PR3a review fix-pass (post-hoc, same batch): items found by an independent
 # fresh-context review of the PR3a diff. See
