@@ -198,3 +198,9 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 LOGIN_URL = '/login/'
 LOGIN_REDIRECT_URL = '/matches/'
 LOGOUT_REDIRECT_URL = '/login/'
+
+# Season sync_scheduled resolves ApiFootballSyncState rows against (design
+# ADR-1, sdd/live-match-sync). `--season` on the command overrides this per
+# invocation. Unset/non-int is handled by sync_scheduled itself (logs an
+# error and skips the tick instead of crashing).
+SYNC_SEASON = os.getenv('SYNC_SEASON')

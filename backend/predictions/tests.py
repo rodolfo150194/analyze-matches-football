@@ -12,7 +12,7 @@ from unittest import mock
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import IntegrityError, connection, transaction
-from django.test import TestCase, TransactionTestCase
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
 from predictions.api_football import APIFootball, DailyQuotaExhausted, RateBudget
@@ -936,6 +936,208 @@ class SyncApifootballRefreshTrendsTest(TestCase):
         )
 
         self.mock_refresh_trends.assert_not_called()
+
+
+# ============================================================================
+# sync_scheduled (sdd/live-match-sync PR2): settings.SYNC_SEASON + scope
+# resolution (Phase 2) and the command's core orchestration logic (Phase 3).
+# See sdd/live-match-sync/spec and /design (ADR-1..ADR-4) for the full
+# rationale -- summarized in each test's docstring below.
+# ============================================================================
+
+
+class SyncScheduledSettingsTest(TestCase):
+    """Phase 2 task 2.1: settings.SYNC_SEASON exists (read from the
+    SYNC_SEASON env var, same os.getenv convention as SECRET_KEY/DEBUG/
+    ALLOWED_HOSTS in settings.py)."""
+
+    def test_settings_module_defines_sync_season(self):
+        from django.conf import settings
+
+        self.assertTrue(hasattr(settings, 'SYNC_SEASON'))
+
+
+class SyncScheduledAllowlistTest(TestCase):
+    """Spec: 'Fixed Action Allowlist and Order' -- exactly fixtures/detail/
+    standings/odds, in that order, and nothing else (task 3.1)."""
+
+    def test_scheduled_actions_allowlist_is_exact_and_ordered(self):
+        from predictions.management.commands.sync_scheduled import SCHEDULED_ACTIONS
+
+        self.assertEqual(SCHEDULED_ACTIONS, ('fixtures', 'detail', 'standings', 'odds'))
+
+
+class SyncScheduledScopeResolutionTest(TestCase):
+    """Phase 2 tasks 2.2-2.4: season/competition resolution (design ADR-1)."""
+
+    def setUp(self):
+        self.competition = Competition.objects.create(
+            code='PL', api_football_id=39, name='Premier League', country='England'
+        )
+        ApiFootballSyncState.objects.create(
+            competition=self.competition, season=2024, phase='fixtures',
+        )
+
+        self.sync_cmd_patcher = mock.patch(
+            'predictions.management.commands.sync_scheduled.SyncApifootballCommand'
+        )
+        mock_sync_cmd_class = self.sync_cmd_patcher.start()
+        self.addCleanup(self.sync_cmd_patcher.stop)
+        self.mock_cmd = mock_sync_cmd_class.return_value
+
+        self.api_patcher = mock.patch(
+            'predictions.management.commands.sync_scheduled.APIFootball'
+        )
+        self.mock_api_class = self.api_patcher.start()
+        self.addCleanup(self.api_patcher.stop)
+
+    def test_resolve_competitions_ignores_coverage_ok_and_status(self):
+        """design ADR-1: 'Do NOT filter coverage_ok=True' / 'Do NOT filter
+        status' -- a halted_budget, coverage_ok=False row must still be
+        picked up, while a different season or a non-'fixtures' phase must
+        not."""
+        from predictions.management.commands.sync_scheduled import Command
+
+        competition_pd = Competition.objects.create(
+            code='PD', api_football_id=140, name='La Liga', country='Spain'
+        )
+        ApiFootballSyncState.objects.create(
+            competition=competition_pd, season=2024, phase='fixtures',
+            coverage_ok=False, status=ApiFootballSyncState.STATUS_HALTED_BUDGET,
+        )
+        # Decoys: different season, and a non-'fixtures' phase for the same
+        # season -- neither should be picked up.
+        ApiFootballSyncState.objects.create(competition=competition_pd, season=2025, phase='fixtures')
+        ApiFootballSyncState.objects.create(competition=self.competition, season=2024, phase='detail')
+
+        cmd = Command()
+        result = cmd._resolve_competitions(2024)
+
+        self.assertEqual(sorted(result), ['PD', 'PL'])
+
+    def test_season_cli_override_takes_precedence_over_settings(self):
+        with override_settings(SYNC_SEASON='2099'):
+            call_command('sync_scheduled', '--season', '2024')
+
+        self.mock_cmd.run_fixtures.assert_called_once_with(
+            competitions=['PL'], seasons=[2024], resume=False, dry_run=False, matchday=None,
+        )
+
+    @override_settings(SYNC_SEASON=None)
+    def test_missing_sync_season_logs_error_and_exits_cleanly_without_constructing_api(self):
+        call_command('sync_scheduled')
+
+        self.mock_api_class.assert_not_called()
+
+    @override_settings(SYNC_SEASON='not-an-int')
+    def test_non_integer_sync_season_logs_error_and_exits_cleanly_without_constructing_api(self):
+        call_command('sync_scheduled')
+
+        self.mock_api_class.assert_not_called()
+
+    @override_settings(SYNC_SEASON='2030')
+    def test_zero_resolved_competitions_logs_error_and_exits_cleanly_without_constructing_api(self):
+        # 2030 has no ApiFootballSyncState rows in this test's fixtures.
+        call_command('sync_scheduled')
+
+        self.mock_api_class.assert_not_called()
+
+
+class SyncScheduledCoreLogicTest(TestCase):
+    """Phase 3 tasks 3.2-3.6: fixed order, single shared Command instance
+    with `.api` set before any run_* call, per-action exception isolation,
+    single `_refresh_trends` call (design ADR-2/ADR-3)."""
+
+    def setUp(self):
+        self.competition = Competition.objects.create(
+            code='PL', api_football_id=39, name='Premier League', country='England'
+        )
+        ApiFootballSyncState.objects.create(
+            competition=self.competition, season=2024, phase='fixtures',
+        )
+
+        self.sync_cmd_patcher = mock.patch(
+            'predictions.management.commands.sync_scheduled.SyncApifootballCommand'
+        )
+        mock_sync_cmd_class = self.sync_cmd_patcher.start()
+        self.addCleanup(self.sync_cmd_patcher.stop)
+        self.mock_sync_cmd_class = mock_sync_cmd_class
+        self.mock_cmd = mock_sync_cmd_class.return_value
+
+        self.api_patcher = mock.patch(
+            'predictions.management.commands.sync_scheduled.APIFootball'
+        )
+        mock_api_class = self.api_patcher.start()
+        self.addCleanup(self.api_patcher.stop)
+        self.mock_api = mock_api_class.return_value
+
+    @override_settings(SYNC_SEASON='2024')
+    def test_instantiates_sync_apifootball_command_exactly_once(self):
+        call_command('sync_scheduled')
+
+        self.mock_sync_cmd_class.assert_called_once()
+
+    @override_settings(SYNC_SEASON='2024')
+    def test_api_is_set_on_the_shared_instance_before_any_run_call(self):
+        """design ADR-2 gotcha: self.api is normally only assigned inside
+        sync_apifootball.Command.handle(), never __init__ -- sync_scheduled
+        must set it manually before calling any run_*."""
+        seen_api_at_call_time = []
+        self.mock_cmd.run_fixtures.side_effect = (
+            lambda **kw: seen_api_at_call_time.append(self.mock_cmd.api)
+        )
+
+        call_command('sync_scheduled')
+
+        self.assertEqual(seen_api_at_call_time, [self.mock_api])
+
+    @override_settings(SYNC_SEASON='2024')
+    def test_runs_the_four_actions_in_fixed_order(self):
+        call_order = []
+        self.mock_cmd.run_fixtures.side_effect = lambda **kw: call_order.append('fixtures')
+        self.mock_cmd.run_detail.side_effect = lambda **kw: call_order.append('detail')
+        self.mock_cmd.run_standings.side_effect = lambda **kw: call_order.append('standings')
+        self.mock_cmd.run_odds.side_effect = lambda **kw: call_order.append('odds')
+
+        call_command('sync_scheduled')
+
+        self.assertEqual(call_order, ['fixtures', 'detail', 'standings', 'odds'])
+        self.mock_cmd.run_fixtures.assert_called_once_with(
+            competitions=['PL'], seasons=[2024], resume=False, dry_run=False, matchday=None,
+        )
+        self.mock_cmd.run_odds.assert_called_once_with(
+            competitions=['PL'], seasons=[2024], resume=False, dry_run=False, matchday=None,
+        )
+
+    @override_settings(SYNC_SEASON='2024')
+    def test_exception_in_one_action_does_not_stop_the_others(self):
+        """spec: 'Per-Action Exception Isolation' -- an unexpected exception
+        from run_detail must not prevent run_standings/run_odds from being
+        attempted, and the command must still exit 0 (call_command must not
+        raise)."""
+        self.mock_cmd.run_detail.side_effect = RuntimeError('boom')
+
+        call_command('sync_scheduled')
+
+        self.mock_cmd.run_fixtures.assert_called_once()
+        self.mock_cmd.run_detail.assert_called_once()
+        self.mock_cmd.run_standings.assert_called_once()
+        self.mock_cmd.run_odds.assert_called_once()
+
+    @override_settings(SYNC_SEASON='2024')
+    def test_refreshes_trends_once_after_all_four_actions(self):
+        call_command('sync_scheduled')
+
+        self.mock_cmd._refresh_trends.assert_called_once_with(['PL'], [2024])
+
+    @override_settings(SYNC_SEASON='2024')
+    def test_dry_run_forwarded_to_every_action_and_skips_trend_refresh(self):
+        call_command('sync_scheduled', '--dry-run')
+
+        self.mock_cmd.run_fixtures.assert_called_once_with(
+            competitions=['PL'], seasons=[2024], resume=False, dry_run=True, matchday=None,
+        )
+        self.mock_cmd._refresh_trends.assert_not_called()
 
 
 # ============================================================================
