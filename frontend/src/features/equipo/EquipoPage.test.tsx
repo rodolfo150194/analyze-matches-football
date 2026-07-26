@@ -68,6 +68,7 @@ function makeTeam(overrides: Partial<TeamProfile> = {}): TeamProfile {
         result: null,
       },
     ],
+    squad: [],
     ...overrides,
   }
 }

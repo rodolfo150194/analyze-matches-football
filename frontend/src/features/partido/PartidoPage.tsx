@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useLeaguesQuery } from '../../api/leagues'
 import { ApiError } from '../../api/client'
-import { getInitials } from '../../components/initials'
+import { TeamCrest } from '../../components/TeamCrest'
 import { scoreLabel } from '../home/selectors'
 import { useMatchDetailFullQuery } from './api'
 import { computeEdges } from './calculator'
@@ -164,17 +164,21 @@ export function PartidoPage() {
       <div className="mb-10 grid grid-cols-[1fr_auto_1fr] items-center gap-8">
         <div className="flex items-center justify-end gap-5 text-right">
           <span className="font-display text-2xl font-semibold">{match.home_team.name}</span>
-          <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full border border-border-strong bg-panel font-display text-lg font-bold text-accent">
-            {getInitials(match.home_team.name)}
-          </span>
+          <TeamCrest
+            crestUrl={match.home_team.crest_url}
+            name={match.home_team.name}
+            className="h-14 w-14 bg-panel text-lg"
+          />
         </div>
         <div className="whitespace-nowrap font-display text-5xl font-bold tracking-tight">
           {scoreLabel(match)}
         </div>
         <div className="flex items-center gap-5">
-          <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full border border-border-strong bg-panel font-display text-lg font-bold text-accent">
-            {getInitials(match.away_team.name)}
-          </span>
+          <TeamCrest
+            crestUrl={match.away_team.crest_url}
+            name={match.away_team.name}
+            className="h-14 w-14 bg-panel text-lg"
+          />
           <span className="font-display text-2xl font-semibold">{match.away_team.name}</span>
         </div>
       </div>

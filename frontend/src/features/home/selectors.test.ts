@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { scoreLabel, selectFeaturedMatch, selectLiveMatches, statusLabel, topStandingsRows } from './selectors'
-import type { MatchListItem, StandingRow } from './types'
+import {
+  filterCountryGroupsByTrend,
+  groupMatchesByCountryLeague,
+  matchTrendIndicator,
+  scoreLabel,
+  statusLabel,
+} from './selectors'
+import type { Competition } from '../../api/types'
+import type { MatchListItem, MatchTrends, MatchTrendsByMatch } from './types'
 
 function makeMatch(overrides: Partial<MatchListItem>): MatchListItem {
   return {
@@ -19,68 +26,72 @@ function makeMatch(overrides: Partial<MatchListItem>): MatchListItem {
   }
 }
 
-function makeStandingRow(position: number): StandingRow {
+function makeCompetition(overrides: Partial<Competition>): Competition {
   return {
-    position,
-    team_id: position,
-    team: { name: `Team ${position}`, short_name: `T${position}`, tla: `T${position}`, crest_url: null },
-    played: 10,
-    won: 5,
-    drawn: 2,
-    lost: 3,
-    goals_for: 15,
-    goals_against: 10,
-    goal_difference: 5,
-    points: 17,
-    team_stats: null,
+    id: 1,
+    name: 'Premier League',
+    code: 'PL',
+    country: 'England',
+    country_code: 'GB',
+    country_flag: null,
+    logo_url: null,
+    current_season: 2025,
+    ...overrides,
   }
 }
 
-describe('selectFeaturedMatch', () => {
-  it('prefers an IN_PLAY match over anything else', () => {
+describe('groupMatchesByCountryLeague', () => {
+  it('groups matches under their country and league', () => {
+    const premierLeague = makeCompetition({ id: 1, name: 'Premier League', country: 'England' })
+    const laLiga = makeCompetition({ id: 2, name: 'LaLiga', country: 'Spain' })
     const matches = [
-      makeMatch({ id: 1, status: 'FINISHED', utc_date: '2026-01-05T00:00:00Z' }),
-      makeMatch({ id: 2, status: 'IN_PLAY', utc_date: '2026-01-03T00:00:00Z' }),
-      makeMatch({ id: 3, status: 'SCHEDULED', utc_date: '2026-01-10T00:00:00Z' }),
+      makeMatch({ id: 1, competition_id: 1 }),
+      makeMatch({ id: 2, competition_id: 2 }),
     ]
 
-    expect(selectFeaturedMatch(matches)?.id).toBe(2)
+    const groups = groupMatchesByCountryLeague(matches, [premierLeague, laLiga])
+
+    expect(groups.map((g) => g.country)).toEqual(['England', 'Spain'])
+    expect(groups[0].leagues[0].competition.name).toBe('Premier League')
+    expect(groups[0].leagues[0].matches.map((m) => m.id)).toEqual([1])
   })
 
-  it('falls back to the most recently played FINISHED match when nothing is live', () => {
+  it('groups multiple leagues from the same country together', () => {
+    const premierLeague = makeCompetition({ id: 1, name: 'Premier League', country: 'England' })
+    const championship = makeCompetition({ id: 2, name: 'Championship', country: 'England' })
     const matches = [
-      makeMatch({ id: 1, status: 'FINISHED', utc_date: '2026-01-01T00:00:00Z' }),
-      makeMatch({ id: 2, status: 'FINISHED', utc_date: '2026-01-05T00:00:00Z' }),
+      makeMatch({ id: 1, competition_id: 1 }),
+      makeMatch({ id: 2, competition_id: 2 }),
     ]
 
-    expect(selectFeaturedMatch(matches)?.id).toBe(2)
+    const groups = groupMatchesByCountryLeague(matches, [premierLeague, championship])
+
+    expect(groups).toHaveLength(1)
+    expect(groups[0].country).toBe('England')
+    // Sorted alphabetically within the country: Championship before Premier League.
+    expect(groups[0].leagues.map((l) => l.competition.name)).toEqual(['Championship', 'Premier League'])
   })
 
-  it('returns null when there are no matches at all', () => {
-    expect(selectFeaturedMatch([])).toBeNull()
-  })
-
-  it('returns null when only SCHEDULED matches exist (no reliable "soonest" ordering from the API)', () => {
+  it('sorts matches within a league by kickoff time ascending', () => {
+    const competition = makeCompetition({ id: 1 })
     const matches = [
-      makeMatch({ id: 1, status: 'SCHEDULED', utc_date: '2027-05-30T00:00:00Z' }),
-      makeMatch({ id: 2, status: 'SCHEDULED', utc_date: '2027-05-30T00:00:00Z' }),
+      makeMatch({ id: 1, competition_id: 1, utc_date: '2026-01-01T18:00:00Z' }),
+      makeMatch({ id: 2, competition_id: 1, utc_date: '2026-01-01T12:00:00Z' }),
     ]
 
-    expect(selectFeaturedMatch(matches)).toBeNull()
-  })
-})
+    const groups = groupMatchesByCountryLeague(matches, [competition])
 
-describe('selectLiveMatches', () => {
-  it('excludes the featured match id and caps the result at the limit', () => {
-    const matches = [1, 2, 3, 4, 5, 6].map((id) => makeMatch({ id }))
-
-    expect(selectLiveMatches(matches, 3, 4).map((m) => m.id)).toEqual([1, 2, 4, 5])
+    expect(groups[0].leagues[0].matches.map((m) => m.id)).toEqual([2, 1])
   })
 
-  it('keeps all matches when featuredMatchId is null', () => {
-    const matches = [1, 2].map((id) => makeMatch({ id }))
+  it('skips matches whose competition is not in the provided list', () => {
+    const matches = [makeMatch({ id: 1, competition_id: 999 })]
 
-    expect(selectLiveMatches(matches, null, 5).map((m) => m.id)).toEqual([1, 2])
+    expect(groupMatchesByCountryLeague(matches, [])).toEqual([])
+  })
+
+  it('returns an empty list when there are no matches', () => {
+    expect(groupMatchesByCountryLeague([], [makeCompetition({})])).toEqual([])
   })
 })
 
@@ -120,16 +131,89 @@ describe('statusLabel', () => {
   })
 })
 
-describe('topStandingsRows', () => {
-  it('returns only the first N rows, preserving order', () => {
-    const rows = [1, 2, 3, 4, 5].map(makeStandingRow)
+function makeTrendValue(overrides: Partial<MatchTrends['over_25']> = {}): MatchTrends['over_25'] {
+  return { home: 0.8, away: 0.8, home_active: true, away_active: true, both: true, ...overrides }
+}
 
-    expect(topStandingsRows(rows).map((r) => r.position)).toEqual([1, 2, 3, 4])
+function makeMatchTrends(overrides: Partial<MatchTrends> = {}): MatchTrends {
+  const inactive = makeTrendValue({ home: 0, away: 0, home_active: false, away_active: false, both: false })
+  return {
+    over_15: inactive,
+    over_25: inactive,
+    btts: inactive,
+    corners: inactive,
+    cards: inactive,
+    shots_on_target: inactive,
+    win_streak: inactive,
+    lose_streak: inactive,
+    ...overrides,
+  }
+}
+
+describe('matchTrendIndicator', () => {
+  it('returns null when the match has no trends data (still loading)', () => {
+    expect(matchTrendIndicator(makeMatch({ id: 1 }), {}, 'over_25')).toBeNull()
   })
 
-  it('returns fewer rows than the limit when input is smaller', () => {
-    const rows = [1, 2].map(makeStandingRow)
+  it('returns null when neither team clears the threshold', () => {
+    const trends: MatchTrendsByMatch = { 1: makeMatchTrends() }
+    expect(matchTrendIndicator(makeMatch({ id: 1 }), trends, 'over_25')).toBeNull()
+  })
 
-    expect(topStandingsRows(rows).map((r) => r.position)).toEqual([1, 2])
+  it('returns both: true when both teams clear the threshold', () => {
+    const trends: MatchTrendsByMatch = {
+      1: makeMatchTrends({ over_25: makeTrendValue({ both: true }) }),
+    }
+    expect(matchTrendIndicator(makeMatch({ id: 1 }), trends, 'over_25')).toEqual({
+      active: true,
+      both: true,
+    })
+  })
+
+  it('returns both: false when only one team clears the threshold', () => {
+    const trends: MatchTrendsByMatch = {
+      1: makeMatchTrends({
+        over_25: makeTrendValue({ home_active: true, away_active: false, both: false }),
+      }),
+    }
+    expect(matchTrendIndicator(makeMatch({ id: 1 }), trends, 'over_25')).toEqual({
+      active: true,
+      both: false,
+    })
+  })
+})
+
+describe('filterCountryGroupsByTrend', () => {
+  const premierLeague = makeCompetition({ id: 1, name: 'Premier League', country: 'England' })
+
+  it('returns the groups unchanged when no trend is selected', () => {
+    const matches = [makeMatch({ id: 1, competition_id: 1 })]
+    const groups = groupMatchesByCountryLeague(matches, [premierLeague])
+
+    expect(filterCountryGroupsByTrend(groups, {}, null)).toBe(groups)
+  })
+
+  it('drops matches without an active trend for the selected market', () => {
+    const matches = [
+      makeMatch({ id: 1, competition_id: 1 }),
+      makeMatch({ id: 2, competition_id: 1 }),
+    ]
+    const groups = groupMatchesByCountryLeague(matches, [premierLeague])
+    const trends: MatchTrendsByMatch = {
+      1: makeMatchTrends({ over_25: makeTrendValue({ both: true }) }),
+      2: makeMatchTrends(),
+    }
+
+    const filtered = filterCountryGroupsByTrend(groups, trends, 'over_25')
+
+    expect(filtered[0].leagues[0].matches.map((m) => m.id)).toEqual([1])
+  })
+
+  it('drops a league/country section entirely when it has no matching matches', () => {
+    const matches = [makeMatch({ id: 1, competition_id: 1 })]
+    const groups = groupMatchesByCountryLeague(matches, [premierLeague])
+    const trends: MatchTrendsByMatch = { 1: makeMatchTrends() }
+
+    expect(filterCountryGroupsByTrend(groups, trends, 'over_25')).toEqual([])
   })
 })

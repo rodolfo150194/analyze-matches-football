@@ -5,7 +5,7 @@ import { MemoryRouter, Route, Routes, useParams } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { apiClient } from '../../api/client'
 import { CalendarioPage } from './CalendarioPage'
-import type { Paginated } from '../../api/types'
+import type { Competition, Paginated } from '../../api/types'
 import type { MatchListItem } from '../home/types'
 
 vi.mock('../../api/client', () => ({
@@ -31,10 +31,25 @@ function renderCalendarioPage() {
         <Routes>
           <Route path="/calendario" element={<CalendarioPage />} />
           <Route path="/partido/:matchId" element={<RouteEcho />} />
+          <Route path="/tabla/:leagueId" element={<RouteEcho />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
   )
+}
+
+function makeCompetition(overrides: Partial<Competition>): Competition {
+  return {
+    id: 1,
+    name: 'LaLiga',
+    code: 'PD',
+    country: 'Spain',
+    country_code: 'ES',
+    country_flag: null,
+    logo_url: null,
+    current_season: 2026,
+    ...overrides,
+  }
 }
 
 function makeMatch(overrides: Partial<MatchListItem>): MatchListItem {
@@ -54,12 +69,26 @@ function makeMatch(overrides: Partial<MatchListItem>): MatchListItem {
   }
 }
 
-function emptyResponse(): Paginated<MatchListItem> {
+function leaguesResponse(...competitions: Competition[]): Paginated<Competition> {
+  return { count: competitions.length, next: null, previous: null, results: competitions }
+}
+
+function emptyMatches(): Paginated<MatchListItem> {
   return { count: 0, next: null, previous: null, results: [] }
 }
 
-function responseWith(...matches: MatchListItem[]): Paginated<MatchListItem> {
+function matchesResponse(...matches: MatchListItem[]): Paginated<MatchListItem> {
   return { count: matches.length, next: null, previous: null, results: matches }
+}
+
+const laLiga = makeCompetition({ id: 1, name: 'LaLiga', country: 'Spain' })
+
+function mockHappyPath(matches: Paginated<MatchListItem>) {
+  mockedApiClient.mockImplementation((path: string) => {
+    if (path === '/leagues/') return Promise.resolve(leaguesResponse(laLiga))
+    if (path === '/matches/') return Promise.resolve(matches)
+    return Promise.reject(new Error(`unexpected apiClient call: ${path}`))
+  })
 }
 
 describe('CalendarioPage', () => {
@@ -80,7 +109,7 @@ describe('CalendarioPage', () => {
   })
 
   it('shows the empty-state message when there are no matches for the selected date', async () => {
-    mockedApiClient.mockResolvedValue(emptyResponse())
+    mockHappyPath(emptyMatches())
 
     renderCalendarioPage()
 
@@ -88,33 +117,37 @@ describe('CalendarioPage', () => {
   })
 
   it('fetches matches filtered by the default (today) date, formatted as YYYY-MM-DD', async () => {
-    mockedApiClient.mockResolvedValue(emptyResponse())
+    mockHappyPath(emptyMatches())
 
     renderCalendarioPage()
 
     await screen.findByText('No hay partidos programados este día.')
 
-    const [path, params] = mockedApiClient.mock.calls[0]
+    const [path, params] = mockedApiClient.mock.calls.find(([p]) => p === '/matches/')!
     expect(path).toBe('/matches/')
-    expect(params).toMatchObject({ status: undefined })
     expect(params?.date).toMatch(/^\d{4}-\d{2}-\d{2}$/)
   })
 
-  it('renders a flat list of matches for the selected date', async () => {
-    mockedApiClient.mockResolvedValue(
-      responseWith(makeMatch({ id: 10 }), makeMatch({ id: 11, home_team: { id: 3, name: 'Arsenal', tla: 'ARS', crest_url: null }, away_team: { id: 4, name: 'Chelsea', tla: 'CHE', crest_url: null } })),
+  it('renders match cards grouped by country/league for the selected date', async () => {
+    mockHappyPath(
+      matchesResponse(
+        makeMatch({ id: 10 }),
+        makeMatch({ id: 11, home_team: { id: 3, name: 'Arsenal', tla: 'ARS', crest_url: null }, away_team: { id: 4, name: 'Chelsea', tla: 'CHE', crest_url: null } }),
+      ),
     )
 
     renderCalendarioPage()
 
-    expect(await screen.findByText('Real Madrid')).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Spain' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'LaLiga' })).toBeInTheDocument()
+    expect(screen.getByText('Real Madrid')).toBeInTheDocument()
     expect(screen.getByText('Barcelona')).toBeInTheDocument()
     expect(screen.getByText('Arsenal')).toBeInTheDocument()
     expect(screen.getByText('Chelsea')).toBeInTheDocument()
   })
 
-  it('navigates to the match detail when a row is clicked', async () => {
-    mockedApiClient.mockResolvedValue(responseWith(makeMatch({ id: 42 })))
+  it('navigates to the match detail when a card is clicked', async () => {
+    mockHappyPath(matchesResponse(makeMatch({ id: 42 })))
     const user = userEvent.setup()
 
     renderCalendarioPage()
@@ -125,19 +158,19 @@ describe('CalendarioPage', () => {
   })
 
   it('selecting a date chip refetches matches for that date and highlights the chip', async () => {
-    mockedApiClient.mockResolvedValue(emptyResponse())
+    mockHappyPath(emptyMatches())
     const user = userEvent.setup()
 
     renderCalendarioPage()
     await screen.findByText('No hay partidos programados este día.')
 
     mockedApiClient.mockClear()
-    mockedApiClient.mockResolvedValue(responseWith(makeMatch({ id: 77 })))
+    mockHappyPath(matchesResponse(makeMatch({ id: 77 })))
 
-    // Exactly one of the 8 chips is selected (aria-pressed="true") by
-    // default (today); pick any other (unselected) chip to click.
+    // DateStrip shows 11 chips (5 before + selected + 5 after); exactly one
+    // (today, the default) is selected.
     const unselectedChips = screen.getAllByRole('button', { pressed: false })
-    expect(unselectedChips).toHaveLength(7)
+    expect(unselectedChips).toHaveLength(10)
 
     await user.click(unselectedChips[0])
 
@@ -146,21 +179,21 @@ describe('CalendarioPage', () => {
   })
 
   it('selecting a date via the native date input drives the same selectedDate state as the chips', async () => {
-    mockedApiClient.mockResolvedValue(emptyResponse())
+    mockHappyPath(emptyMatches())
     const user = userEvent.setup()
 
     renderCalendarioPage()
     await screen.findByText('No hay partidos programados este día.')
 
     mockedApiClient.mockClear()
-    mockedApiClient.mockResolvedValue(responseWith(makeMatch({ id: 99 })))
+    mockHappyPath(matchesResponse(makeMatch({ id: 99 })))
 
     const dateInput = screen.getByLabelText(/seleccionar fecha/i)
     await user.clear(dateInput)
     await user.type(dateInput, '2026-12-25')
 
     expect(await screen.findByText('Real Madrid')).toBeInTheDocument()
-    const lastCallParams = mockedApiClient.mock.calls.at(-1)?.[1]
-    expect(lastCallParams?.date).toBe('2026-12-25')
+    const lastMatchesCall = mockedApiClient.mock.calls.filter(([p]) => p === '/matches/').at(-1)
+    expect(lastMatchesCall?.[1]?.date).toBe('2026-12-25')
   })
 })

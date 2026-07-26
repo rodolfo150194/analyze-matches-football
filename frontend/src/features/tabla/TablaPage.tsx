@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useLeaguesQuery, useMatchdaysQuery, useSeasonsQuery } from '../../api/leagues'
 import { useStandingsQuery } from '../../api/standings'
+import { TeamCrest } from '../../components/TeamCrest'
 import { useMatchesQuery } from '../home/api'
 import { statusLabel } from '../home/selectors'
 import { isTopZone } from './selectors'
@@ -27,7 +28,16 @@ function StandingsRow({ row }: { row: StandingRow }) {
       }`}
     >
       <span className="text-sm font-bold text-text-muted">{row.position}</span>
-      <span className="text-sm font-semibold">{row.team.name}</span>
+      <span className="flex min-w-0 items-center gap-2.5 text-sm font-semibold">
+        <TeamCrest
+          crestUrl={row.team.crest_url}
+          name={row.team.name}
+          className="h-5 w-5 shrink-0 bg-white text-[9px]"
+          textColor="text-bg"
+          decorative
+        />
+        <span className="truncate">{row.team.name}</span>
+      </span>
       <span className="text-center text-sm text-text-secondary">{row.played}</span>
       <span className="text-center text-sm text-text-secondary">{row.won}</span>
       <span className="text-center text-sm text-text-secondary">{row.drawn}</span>
@@ -62,13 +72,31 @@ function FixtureRow({ match }: { match: MatchListItem }) {
         {statusLabel(match).text}
       </span>
       <span className="flex flex-col gap-1.5">
-        <span className="flex justify-between text-sm font-semibold">
-          <span>{match.home_team.name}</span>
-          <span className="font-display">{match.home_score ?? '-'}</span>
+        <span className="flex items-center justify-between gap-3 text-sm font-semibold">
+          <span className="flex min-w-0 items-center gap-2">
+            <TeamCrest
+              crestUrl={match.home_team.crest_url}
+              name={match.home_team.name}
+              className="h-5 w-5 shrink-0 bg-white text-[9px]"
+              textColor="text-bg"
+              decorative
+            />
+            <span className="truncate">{match.home_team.name}</span>
+          </span>
+          <span className="font-display shrink-0">{match.home_score ?? '-'}</span>
         </span>
-        <span className="flex justify-between text-sm font-semibold">
-          <span>{match.away_team.name}</span>
-          <span className="font-display">{match.away_score ?? '-'}</span>
+        <span className="flex items-center justify-between gap-3 text-sm font-semibold">
+          <span className="flex min-w-0 items-center gap-2">
+            <TeamCrest
+              crestUrl={match.away_team.crest_url}
+              name={match.away_team.name}
+              className="h-5 w-5 shrink-0 bg-white text-[9px]"
+              textColor="text-bg"
+              decorative
+            />
+            <span className="truncate">{match.away_team.name}</span>
+          </span>
+          <span className="font-display shrink-0">{match.away_score ?? '-'}</span>
         </span>
       </span>
       <span className="whitespace-nowrap text-xs text-text-muted">

@@ -10,3 +10,25 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+html {
+  scroll-behavior: smooth;
+}
+
+.scrollbar-theme {
+  scrollbar-width: thin;
+  scrollbar-color: #232b20 transparent;
+}
+
+.scrollbar-theme::-webkit-scrollbar {
+  width: 6px;
+}
+
+.scrollbar-theme::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.scrollbar-theme::-webkit-scrollbar-thumb {
+  background-color: #232b20;
+  border-radius: 4px;
+}

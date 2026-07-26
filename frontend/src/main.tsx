@@ -5,16 +5,13 @@ import { BrowserRouter } from 'react-router-dom'
 import './index.css'
 import App from './App.tsx'
 import { queryClient } from './app/query-client'
-import { SelectedLeagueProvider } from './app/selected-league-context'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <SelectedLeagueProvider>
-        <BrowserRouter>
-          <App />
-        </BrowserRouter>
-      </SelectedLeagueProvider>
+      <BrowserRouter>
+        <App />
+      </BrowserRouter>
     </QueryClientProvider>
   </StrictMode>,
 )

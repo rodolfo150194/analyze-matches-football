@@ -1,61 +1,65 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { useSelectedLeague } from '../../app/selected-league-context'
 import { useLeaguesQuery } from '../../api/leagues'
-import { useStandingsQuery } from '../../api/standings'
-import { getInitials } from '../../components/initials'
-import { useMatchDetailQuery, useMatchesQuery } from './api'
-import { scoreLabel, selectFeaturedMatch, selectLiveMatches, statusLabel, topStandingsRows } from './selectors'
+import { TeamCrest } from '../../components/TeamCrest'
+import { fromDateKey, toDateKey } from '../calendario/selectors'
+import { CompetitionsSidebar } from './CompetitionsSidebar'
+import { DateStrip } from './DateStrip'
+import { MatchCard } from './MatchCard'
+import { TrendFilter } from './TrendFilter'
+import { useMatchTrendsQuery, useMatchesQuery } from './api'
+import {
+  filterCountryGroupsByTrend,
+  groupCompetitionsByCountry,
+  groupMatchesByCountryLeague,
+  matchStrongTrendBadge,
+  matchTrendIndicator,
+} from './selectors'
+import type { TrendMarketKey } from './types'
 
-function QuickStat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="text-center">
-      <div className="mb-1 text-[11px] uppercase tracking-[0.06em] text-text-secondary">{label}</div>
-      <div className="font-display text-base font-semibold">{value}</div>
-    </div>
-  )
+function formatLongDate(dateKey: string): string {
+  return fromDateKey(dateKey).toLocaleDateString('es-ES', { day: 'numeric', month: 'long' })
 }
 
 export function HomePage() {
   const navigate = useNavigate()
-  const { selectedLeagueId } = useSelectedLeague()
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  const [selectedDate, setSelectedDate] = useState(() => toDateKey(new Date()))
+  const isToday = selectedDate === toDateKey(new Date())
+  const [activeTrend, setActiveTrend] = useState<TrendMarketKey | null>(null)
 
   const leaguesQuery = useLeaguesQuery()
-  const inPlayQuery = useMatchesQuery({ status: 'IN_PLAY' })
-  const finishedQuery = useMatchesQuery({ status: 'FINISHED' })
+  const matchesQuery = useMatchesQuery({ date: selectedDate, tz: timeZone, pageSize: 200 })
+  // Always fetched (not just while a trend filter chip is active) — the
+  // >=80% "tendencia clara" badge on each MatchCard needs trend data
+  // regardless of any active filter.
+  const trendsQuery = useMatchTrendsQuery({ date: selectedDate, tz: timeZone })
 
   const leagues = useMemo(() => leaguesQuery.data?.results ?? [], [leaguesQuery.data])
-  const leagueNameById = useMemo(
-    () => new Map(leagues.map((league) => [league.id, league.name])),
-    [leagues],
+  const matches = useMemo(() => matchesQuery.data?.results ?? [], [matchesQuery.data])
+  const trendsByMatch = useMemo(() => trendsQuery.data ?? {}, [trendsQuery.data])
+  const countryGroups = useMemo(
+    () => groupMatchesByCountryLeague(matches, leagues),
+    [matches, leagues],
   )
+  const visibleCountryGroups = useMemo(
+    () => filterCountryGroupsByTrend(countryGroups, trendsByMatch, activeTrend),
+    [countryGroups, trendsByMatch, activeTrend],
+  )
+  const allCountryGroups = useMemo(() => groupCompetitionsByCountry(leagues), [leagues])
+  const matchCounts = useMemo(() => {
+    const counts = new Map<number, number>()
+    for (const countryGroup of countryGroups) {
+      for (const leagueGroup of countryGroup.leagues) {
+        counts.set(leagueGroup.competition.id, leagueGroup.matches.length)
+      }
+    }
+    return counts
+  }, [countryGroups])
 
-  // No league selected yet in the header Context: default to the first
-  // league from the API rather than leaving the standings panel empty.
-  const effectiveLeagueId = selectedLeagueId ?? leagues[0]?.id ?? null
-  const effectiveLeague = leagues.find((league) => league.id === effectiveLeagueId) ?? null
-  const season = effectiveLeague?.current_season ?? null
-
-  const standingsQuery = useStandingsQuery(effectiveLeagueId, season)
-
-  const matches = [...(inPlayQuery.data?.results ?? []), ...(finishedQuery.data?.results ?? [])]
-  const featuredMatch = selectFeaturedMatch(matches)
-  const liveMatches = selectLiveMatches(matches, featuredMatch?.id ?? null)
-
-  // Split xG is derivable from the detail endpoint's aggregate xg_total /
-  // xg_difference. Posesión and Tiros have no equivalent field anywhere in
-  // the API (list or detail) — shown as "N/D" rather than fabricated.
-  const featuredDetailQuery = useMatchDetailQuery(featuredMatch?.id ?? null)
-  const detail = featuredDetailQuery.data
-  let xgLabel = 'N/D'
-  if (detail && detail.xg_total !== null && detail.xg_difference !== null) {
-    const xgHome = (detail.xg_total + detail.xg_difference) / 2
-    const xgAway = (detail.xg_total - detail.xg_difference) / 2
-    xgLabel = `${xgHome.toFixed(1)} – ${xgAway.toFixed(1)}`
-  }
-
-  const isLoading = inPlayQuery.isLoading || finishedQuery.isLoading || leaguesQuery.isLoading
-  const isError = inPlayQuery.isError || finishedQuery.isError || leaguesQuery.isError
+  const isLoading = leaguesQuery.isLoading || matchesQuery.isLoading
+  const isError = leaguesQuery.isError || matchesQuery.isError
+  const trendsLoading = activeTrend !== null && trendsQuery.isLoading
 
   if (isLoading) {
     return (
@@ -76,150 +80,87 @@ export function HomePage() {
   }
 
   return (
-    <div className="mx-auto max-w-6xl px-6 py-10 sm:px-10 sm:py-14">
+    <div className="mx-auto max-w-7xl px-6 py-10 sm:px-10 sm:py-14">
       <h2 className="mb-6 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
-        Partido destacado
+        {isToday ? 'Partidos de hoy' : `Partidos del ${formatLongDate(selectedDate)}`}
       </h2>
 
-      {featuredMatch ? (
-        <button
-          type="button"
-          onClick={() => navigate(`/partido/${featuredMatch.id}`)}
-          aria-label={`Ver partido ${featuredMatch.home_team.name} vs ${featuredMatch.away_team.name}`}
-          className="mb-16 w-full rounded-card border border-border-strong bg-panel p-11 text-left"
-        >
-          <div className="mb-7 flex items-center gap-3">
-            <span
-              className={`text-xs font-bold uppercase tracking-[0.08em] ${statusLabel(featuredMatch).className}`}
-            >
-              {statusLabel(featuredMatch).text}
-            </span>
-            <span className="h-1 w-1 rounded-full bg-draw" />
-            <span className="text-xs font-semibold text-text-secondary">
-              {leagueNameById.get(featuredMatch.competition_id) ?? ''}
-            </span>
+      <DateStrip selectedDate={selectedDate} onSelectDate={setSelectedDate} />
+
+      <TrendFilter activeTrend={activeTrend} onSelectTrend={setActiveTrend} />
+
+      <div className="flex items-start gap-10">
+        <CompetitionsSidebar countryGroups={allCountryGroups} matchCounts={matchCounts} />
+
+        {trendsLoading ? (
+          <p className="text-sm text-text-secondary">Cargando tendencias…</p>
+        ) : visibleCountryGroups.length === 0 ? (
+          <p className="text-sm text-text-secondary">
+            {activeTrend !== null
+              ? 'Ningún partido cumple esta tendencia hoy.'
+              : isToday
+                ? 'No hay partidos programados para hoy.'
+                : 'No hay partidos programados para este día.'}
+          </p>
+        ) : (
+          <div className="flex min-w-0 flex-1 flex-col gap-12">
+            {visibleCountryGroups.map((countryGroup) => (
+              <section key={countryGroup.country}>
+                <div className="mb-5 flex items-center gap-2">
+                  {countryGroup.countryFlag && (
+                    <img src={countryGroup.countryFlag} alt="" className="h-4 w-6 object-contain" />
+                  )}
+                  <h3 className="font-display text-base font-bold">{countryGroup.country}</h3>
+                </div>
+
+                <div className="flex flex-col gap-8">
+                  {countryGroup.leagues.map((leagueGroup) => (
+                    <div
+                      key={leagueGroup.competition.id}
+                      id={`liga-${leagueGroup.competition.id}`}
+                      className="scroll-mt-24"
+                    >
+                      <div className="mb-3 flex items-baseline justify-between">
+                        <h4 className="flex items-center gap-2 text-sm font-semibold text-text-secondary">
+                          <TeamCrest
+                            crestUrl={leagueGroup.competition.logo_url}
+                            name={leagueGroup.competition.name}
+                            className="h-7 w-7 shrink-0 bg-white text-[10px]"
+                            padding="p-0"
+                            decorative
+                          />
+                          {leagueGroup.competition.name}
+                        </h4>
+                        <Link
+                          to={`/tabla/${leagueGroup.competition.id}`}
+                          className="text-xs font-bold text-accent"
+                        >
+                          Ver tabla &rarr;
+                        </Link>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                        {leagueGroup.matches.map((match) => (
+                          <MatchCard
+                            key={match.id}
+                            match={match}
+                            onClick={() => navigate(`/partido/${match.id}`)}
+                            trend={
+                              activeTrend !== null
+                                ? matchTrendIndicator(match, trendsByMatch, activeTrend)
+                                : null
+                            }
+                            badge={matchStrongTrendBadge(match, trendsByMatch)}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            ))}
           </div>
-
-          <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-8">
-            <div className="flex items-center justify-end gap-5 text-right">
-              <span className="font-display text-2xl font-semibold">
-                {featuredMatch.home_team.name}
-              </span>
-              <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full border border-border-strong bg-bg font-display text-lg font-bold text-accent">
-                {getInitials(featuredMatch.home_team.name)}
-              </span>
-            </div>
-            <div className="whitespace-nowrap font-display text-5xl font-bold tracking-tight">
-              {scoreLabel(featuredMatch)}
-            </div>
-            <div className="flex items-center gap-5">
-              <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full border border-border-strong bg-bg font-display text-lg font-bold text-accent">
-                {getInitials(featuredMatch.away_team.name)}
-              </span>
-              <span className="font-display text-2xl font-semibold">
-                {featuredMatch.away_team.name}
-              </span>
-            </div>
-          </div>
-
-          <div className="mt-8 flex justify-center gap-10 border-t border-border-subtle pt-7">
-            <QuickStat label="xG" value={xgLabel} />
-            <QuickStat label="Posesión" value="N/D" />
-            <QuickStat label="Tiros" value="N/D" />
-          </div>
-        </button>
-      ) : (
-        <p className="mb-16 text-sm text-text-secondary">No hay partidos para destacar todavía.</p>
-      )}
-
-      <div className="grid items-start gap-14 lg:grid-cols-[1.5fr_1fr]">
-        <section>
-          <h2 className="mb-5 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
-            Resultados en vivo
-          </h2>
-          {liveMatches.length === 0 ? (
-            <p className="text-sm text-text-secondary">No hay más partidos para mostrar.</p>
-          ) : (
-            <div className="flex flex-col gap-px overflow-hidden rounded-card border border-border-subtle bg-border-subtle">
-              {liveMatches.map((match) => (
-                <button
-                  key={match.id}
-                  type="button"
-                  onClick={() => navigate(`/partido/${match.id}`)}
-                  aria-label={`Ver partido ${match.home_team.name} vs ${match.away_team.name}`}
-                  className="grid grid-cols-[70px_1fr_auto] items-center gap-4 bg-panel-alt px-6 py-4 text-left hover:bg-row-hover"
-                >
-                  <span
-                    className={`text-xs font-bold uppercase tracking-[0.04em] ${statusLabel(match).className}`}
-                  >
-                    {statusLabel(match).text}
-                  </span>
-                  <span className="flex flex-col gap-1.5">
-                    <span className="flex justify-between text-sm font-semibold">
-                      <span>{match.home_team.name}</span>
-                      <span className="font-display">{match.home_score ?? '-'}</span>
-                    </span>
-                    <span className="flex justify-between text-sm font-semibold">
-                      <span>{match.away_team.name}</span>
-                      <span className="font-display">{match.away_score ?? '-'}</span>
-                    </span>
-                  </span>
-                  <span className="whitespace-nowrap text-xs text-text-muted">
-                    {leagueNameById.get(match.competition_id) ?? ''}
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <section>
-          <div className="mb-5 flex items-baseline justify-between">
-            <h2 className="font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
-              {effectiveLeague?.name ?? 'Tabla'}
-            </h2>
-            {effectiveLeagueId !== null && (
-              <Link to={`/tabla/${effectiveLeagueId}`} className="text-xs font-bold text-accent">
-                Ver todo &rarr;
-              </Link>
-            )}
-          </div>
-
-          {effectiveLeagueId === null && (
-            <p className="text-sm text-text-secondary">No hay competiciones disponibles.</p>
-          )}
-          {effectiveLeagueId !== null && season === null && (
-            <p className="text-sm text-text-secondary">
-              Esta competición no tiene una temporada configurada.
-            </p>
-          )}
-          {standingsQuery.isLoading && (
-            <p className="text-sm text-text-secondary">Cargando tabla…</p>
-          )}
-          {standingsQuery.isError && (
-            <p className="text-sm text-loss">No se pudo cargar la tabla.</p>
-          )}
-          {standingsQuery.data && standingsQuery.data.length === 0 && (
-            <p className="text-sm text-text-secondary">Todavía no hay tabla de posiciones.</p>
-          )}
-          {standingsQuery.data && standingsQuery.data.length > 0 && (
-            <div className="overflow-hidden rounded-card border border-border-subtle">
-              {topStandingsRows(standingsQuery.data).map((row) => (
-                <button
-                  key={row.team_id}
-                  type="button"
-                  onClick={() => navigate(`/equipo/${row.team_id}`)}
-                  aria-label={`Ver equipo ${row.team.name}`}
-                  className="flex w-full items-center gap-3 border-b border-border-subtle bg-panel-alt px-4 py-3 text-left last:border-b-0 hover:bg-row-hover"
-                >
-                  <span className="w-5 text-sm font-bold text-text-muted">{row.position}</span>
-                  <span className="flex-1 text-sm font-semibold">{row.team.name}</span>
-                  <span className="font-display text-sm font-bold text-accent">{row.points}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </section>
+        )}
       </div>
     </div>
   )

@@ -19,6 +19,14 @@ export interface XgTrendItem {
   xg_against: number
 }
 
+export interface SquadPlayer {
+  id: number
+  name: string
+  short_name: string
+  position: string
+  photo: string | null
+}
+
 export interface TeamProfile {
   id: number
   name: string
@@ -29,4 +37,5 @@ export interface TeamProfile {
   form: string
   xg_trend: XgTrendItem[]
   upcoming_fixtures: MatchListItem[]
+  squad: SquadPlayer[]
 }

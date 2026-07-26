@@ -1,8 +1,44 @@
+import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ApiError } from '../../api/client'
 import { getInitials } from '../../components/initials'
+import { TeamCrest } from '../../components/TeamCrest'
 import { useTeamProfileQuery } from './api'
 import { formSquares, xgTrendBars } from './selectors'
+import type { SquadPlayer } from './types'
+
+const POSITION_LABEL: Record<string, string> = {
+  GK: 'Arquero',
+  DF: 'Defensor',
+  MF: 'Mediocampista',
+  FW: 'Delantero',
+}
+
+function PlayerCard({ player }: { player: SquadPlayer }) {
+  const [failed, setFailed] = useState(false)
+  const showPhoto = player.photo !== null && !failed
+
+  return (
+    <div className="flex items-center gap-3 rounded-card border border-border-subtle bg-panel-alt p-3">
+      <span className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border-strong bg-panel font-display text-xs font-bold text-accent">
+        {showPhoto ? (
+          <img
+            src={player.photo ?? undefined}
+            alt={player.name}
+            className="h-full w-full object-cover"
+            onError={() => setFailed(true)}
+          />
+        ) : (
+          getInitials(player.name)
+        )}
+      </span>
+      <div className="min-w-0">
+        <div className="truncate text-sm font-semibold">{player.short_name || player.name}</div>
+        <div className="text-[11px] text-text-muted">{POSITION_LABEL[player.position] ?? player.position}</div>
+      </div>
+    </div>
+  )
+}
 
 function StatCard({ label, value }: { label: string; value: string }) {
   return (
@@ -65,9 +101,7 @@ export function EquipoPage() {
       </button>
 
       <div className="mb-10 flex items-center gap-6">
-        <span className="flex h-[84px] w-[84px] shrink-0 items-center justify-center rounded-full border border-border-strong bg-panel font-display text-2xl font-bold text-accent">
-          {getInitials(team.name)}
-        </span>
+        <TeamCrest crestUrl={team.crest_url} name={team.name} className="h-[84px] w-[84px] bg-panel text-2xl" />
         <h1 className="font-display text-[34px] font-bold tracking-tight">{team.name}</h1>
       </div>
 
@@ -153,6 +187,21 @@ export function EquipoPage() {
             </div>
           )}
         </div>
+      </div>
+
+      <div className="mt-14">
+        <h2 className="mb-5 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
+          Plantilla
+        </h2>
+        {team.squad.length === 0 ? (
+          <p className="text-sm text-text-secondary">No hay jugadores cargados para este equipo.</p>
+        ) : (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {team.squad.map((player) => (
+              <PlayerCard key={player.id} player={player} />
+            ))}
+          </div>
+        )}
       </div>
     </div>
   )

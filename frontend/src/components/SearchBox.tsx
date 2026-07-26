@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useTeamSearchQuery } from '../api/teams'
+import { TeamCrest } from './TeamCrest'
 
 const DEBOUNCE_MS = 300
 
@@ -77,9 +78,16 @@ export function SearchBox() {
               role="option"
               aria-selected={false}
               onClick={() => selectTeam(team.id)}
-              className="block w-full rounded px-3 py-2 text-left text-sm text-text-primary hover:bg-row-hover"
+              className="flex w-full items-center gap-2.5 rounded px-3 py-2 text-left text-sm text-text-primary hover:bg-row-hover"
             >
-              {team.name}
+              <TeamCrest
+                crestUrl={team.crest_url}
+                name={team.name}
+                className="h-6 w-6 shrink-0 bg-white text-[9px]"
+                textColor="text-bg"
+                decorative
+              />
+              <span className="truncate">{team.name}</span>
             </button>
           ))}
         </div>

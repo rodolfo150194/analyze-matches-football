@@ -1,13 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useParams } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { SelectedLeagueProvider } from '../../app/selected-league-context'
 import { apiClient } from '../../api/client'
 import { HomePage } from './HomePage'
 import type { Competition, Paginated } from '../../api/types'
-import type { MatchDetail, MatchListItem, StandingRow } from './types'
+import type { MatchListItem, MatchTrendsByMatch } from './types'
 
 vi.mock('../../api/client', () => ({
   apiClient: vi.fn(),
@@ -28,36 +27,44 @@ function renderHomePage() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={queryClient}>
-      <SelectedLeagueProvider>
-        <MemoryRouter initialEntries={['/']}>
-          <Routes>
-            <Route path="/" element={<HomePage />} />
-            <Route path="/partido/:matchId" element={<RouteEcho />} />
-            <Route path="/equipo/:teamId" element={<RouteEcho />} />
-            <Route path="/tabla/:leagueId" element={<RouteEcho />} />
-          </Routes>
-        </MemoryRouter>
-      </SelectedLeagueProvider>
+      <MemoryRouter initialEntries={['/']}>
+        <Routes>
+          <Route path="/" element={<HomePage />} />
+          <Route path="/partido/:matchId" element={<RouteEcho />} />
+          <Route path="/tabla/:leagueId" element={<RouteEcho />} />
+        </Routes>
+      </MemoryRouter>
     </QueryClientProvider>,
   )
 }
 
+const premierLeague: Competition = {
+  id: 1,
+  name: 'Premier League',
+  code: 'PL',
+  country: 'England',
+  country_code: 'GB',
+  country_flag: null,
+  logo_url: null,
+  current_season: 2025,
+}
+
+const laLiga: Competition = {
+  id: 2,
+  name: 'LaLiga',
+  code: 'PD',
+  country: 'Spain',
+  country_code: 'ES',
+  country_flag: null,
+  logo_url: null,
+  current_season: 2025,
+}
+
 const leaguesResponse: Paginated<Competition> = {
-  count: 1,
+  count: 2,
   next: null,
   previous: null,
-  results: [
-    {
-      id: 1,
-      name: 'Premier League',
-      code: 'PL',
-      country: 'England',
-      country_code: 'GB',
-      country_flag: null,
-      logo_url: null,
-      current_season: 2025,
-    },
-  ],
+  results: [premierLeague, laLiga],
 }
 
 const inPlayMatch: MatchListItem = {
@@ -74,80 +81,31 @@ const inPlayMatch: MatchListItem = {
   result: 'H',
 }
 
-const finishedMatch: MatchListItem = {
+const scheduledMatch: MatchListItem = {
   id: 11,
-  competition_id: 1,
+  competition_id: 2,
   season: 2025,
   matchday: 20,
   home_team: { id: 3, name: 'Arsenal', tla: 'ARS', crest_url: null },
   away_team: { id: 4, name: 'Chelsea', tla: 'CHE', crest_url: null },
-  utc_date: '2026-07-22T15:00:00Z',
-  status: 'FINISHED',
-  home_score: 1,
-  away_score: 1,
-  result: 'D',
+  utc_date: '2026-07-23T20:00:00Z',
+  status: 'SCHEDULED',
+  home_score: null,
+  away_score: null,
+  result: null,
 }
 
-const inPlayResponse: Paginated<MatchListItem> = {
-  count: 1,
+const matchesResponse: Paginated<MatchListItem> = {
+  count: 2,
   next: null,
   previous: null,
-  results: [inPlayMatch],
+  results: [inPlayMatch, scheduledMatch],
 }
-
-const finishedResponse: Paginated<MatchListItem> = {
-  count: 1,
-  next: null,
-  previous: null,
-  results: [finishedMatch],
-}
-
-const matchDetailResponse: MatchDetail = {
-  ...inPlayMatch,
-  total_goals: 3,
-  both_teams_scored: true,
-  xg_total: 3.7,
-  xg_difference: 0.9,
-}
-
-const standingsResponse: StandingRow[] = [
-  {
-    position: 1,
-    team_id: 1,
-    team: { name: 'Real Madrid', short_name: 'Real Madrid', tla: 'RMA', crest_url: null },
-    played: 20,
-    won: 15,
-    drawn: 3,
-    lost: 2,
-    goals_for: 40,
-    goals_against: 15,
-    goal_difference: 25,
-    points: 48,
-    team_stats: null,
-  },
-  {
-    position: 2,
-    team_id: 3,
-    team: { name: 'Arsenal', short_name: 'Arsenal', tla: 'ARS', crest_url: null },
-    played: 20,
-    won: 14,
-    drawn: 4,
-    lost: 2,
-    goals_for: 38,
-    goals_against: 18,
-    goal_difference: 20,
-    points: 46,
-    team_stats: null,
-  },
-]
 
 function mockHappyPath() {
-  mockedApiClient.mockImplementation((path: string, params?: Record<string, unknown>) => {
+  mockedApiClient.mockImplementation((path: string) => {
     if (path === '/leagues/') return Promise.resolve(leaguesResponse)
-    if (path.includes('/standings/')) return Promise.resolve(standingsResponse)
-    if (path === '/matches/' && params?.status === 'IN_PLAY') return Promise.resolve(inPlayResponse)
-    if (path === '/matches/' && params?.status === 'FINISHED') return Promise.resolve(finishedResponse)
-    if (path.startsWith('/matches/')) return Promise.resolve(matchDetailResponse)
+    if (path === '/matches/') return Promise.resolve(matchesResponse)
     return Promise.reject(new Error(`unexpected apiClient call: ${path}`))
   })
 }
@@ -172,128 +130,161 @@ describe('HomePage', () => {
     expect(await screen.findByText(/no se pudieron cargar/i)).toBeInTheDocument()
   })
 
-  it('renders the featured match, live matches strip, and top standings on the happy path', async () => {
+  it('shows an explicit empty state when there are no matches today', async () => {
+    mockedApiClient.mockImplementation((path: string) => {
+      if (path === '/leagues/') return Promise.resolve(leaguesResponse)
+      if (path === '/matches/') {
+        return Promise.resolve({ count: 0, next: null, previous: null, results: [] })
+      }
+      return Promise.reject(new Error(`unexpected apiClient call: ${path}`))
+    })
+
+    renderHomePage()
+
+    expect(await screen.findByText(/no hay partidos programados para hoy/i)).toBeInTheDocument()
+  })
+
+  it('groups matches by country and league on the happy path', async () => {
     mockHappyPath()
 
     renderHomePage()
 
-    expect(await screen.findByText('Partido destacado')).toBeInTheDocument()
-    expect(screen.getByText('EN VIVO')).toBeInTheDocument()
+    expect(await screen.findByText('Partidos de hoy')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'England' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Spain' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Premier League' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'LaLiga' })).toBeInTheDocument()
+
     expect(screen.getByText('Real Madrid')).toBeInTheDocument()
     expect(screen.getByText('Barcelona')).toBeInTheDocument()
-    expect(screen.getByText('2 – 1')).toBeInTheDocument()
+    expect(screen.getByText('EN VIVO')).toBeInTheDocument()
 
     expect(screen.getByText('Arsenal')).toBeInTheDocument()
     expect(screen.getByText('Chelsea')).toBeInTheDocument()
-
-    expect(screen.getByRole('heading', { name: 'Premier League' })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /ver todo/i })).toHaveAttribute('href', '/tabla/1')
-
-    // xg_total: 3.7, xg_difference: 0.9 -> home=(3.7+0.9)/2=2.3, away=(3.7-0.9)/2=1.4
-    expect(await screen.findByText('2.3 – 1.4')).toBeInTheDocument()
   })
 
-  it('shows a loading message for standings while the query is in flight', async () => {
-    mockedApiClient.mockImplementation((path: string, params?: Record<string, unknown>) => {
-      if (path === '/leagues/') return Promise.resolve(leaguesResponse)
-      if (path.includes('/standings/')) return new Promise(() => {})
-      if (path === '/matches/' && params?.status === 'IN_PLAY') return Promise.resolve(inPlayResponse)
-      if (path === '/matches/' && params?.status === 'FINISHED') return Promise.resolve(finishedResponse)
-      if (path.startsWith('/matches/')) return Promise.resolve(matchDetailResponse)
-      return Promise.reject(new Error(`unexpected apiClient call: ${path}`))
-    })
+  it('links each league group to its own /tabla/:leagueId', async () => {
+    mockHappyPath()
 
     renderHomePage()
 
-    expect(await screen.findByText(/cargando tabla/i)).toBeInTheDocument()
+    await screen.findByRole('heading', { name: 'Premier League' })
+    const hrefs = screen.getAllByRole('link', { name: /ver tabla/i }).map((link) => link.getAttribute('href'))
+    expect(hrefs).toEqual(expect.arrayContaining(['/tabla/1', '/tabla/2']))
   })
 
-  it('shows an error message when the standings request fails', async () => {
-    mockedApiClient.mockImplementation((path: string, params?: Record<string, unknown>) => {
-      if (path === '/leagues/') return Promise.resolve(leaguesResponse)
-      if (path.includes('/standings/')) return Promise.reject(new Error('standings error'))
-      if (path === '/matches/' && params?.status === 'IN_PLAY') return Promise.resolve(inPlayResponse)
-      if (path === '/matches/' && params?.status === 'FINISHED') return Promise.resolve(finishedResponse)
-      if (path.startsWith('/matches/')) return Promise.resolve(matchDetailResponse)
-      return Promise.reject(new Error(`unexpected apiClient call: ${path}`))
-    })
-
-    renderHomePage()
-
-    expect(await screen.findByText(/no se pudo cargar la tabla/i)).toBeInTheDocument()
-  })
-
-  it('shows an explicit message instead of a blank panel when standings has no rows yet', async () => {
-    mockedApiClient.mockImplementation((path: string, params?: Record<string, unknown>) => {
-      if (path === '/leagues/') return Promise.resolve(leaguesResponse)
-      if (path.includes('/standings/')) return Promise.resolve([])
-      if (path === '/matches/' && params?.status === 'IN_PLAY') return Promise.resolve(inPlayResponse)
-      if (path === '/matches/' && params?.status === 'FINISHED') return Promise.resolve(finishedResponse)
-      if (path.startsWith('/matches/')) return Promise.resolve(matchDetailResponse)
-      return Promise.reject(new Error(`unexpected apiClient call: ${path}`))
-    })
-
-    renderHomePage()
-
-    expect(await screen.findByText(/todavía no hay tabla de posiciones/i)).toBeInTheDocument()
-  })
-
-  it('navigates to the match detail when the featured match hero is clicked', async () => {
+  it('navigates to the match detail when a match row is clicked', async () => {
     mockHappyPath()
     const user = userEvent.setup()
 
     renderHomePage()
 
-    await screen.findByText('Partido destacado')
+    await screen.findByText('Real Madrid')
     await user.click(screen.getByRole('button', { name: /ver partido real madrid vs barcelona/i }))
 
     expect(await screen.findByText(/matchId=10/)).toBeInTheDocument()
   })
 
-  it('navigates to the match detail when a live match row is clicked', async () => {
-    mockHappyPath()
-    const user = userEvent.setup()
-
-    renderHomePage()
-
-    await screen.findByText('Arsenal')
-    await user.click(screen.getByRole('button', { name: /ver partido arsenal vs chelsea/i }))
-
-    expect(await screen.findByText(/matchId=11/)).toBeInTheDocument()
-  })
-
-  it('navigates to the team page when a standings row is clicked', async () => {
-    mockHappyPath()
-    const user = userEvent.setup()
-
-    renderHomePage()
-
-    await user.click(await screen.findByRole('button', { name: /ver equipo arsenal/i }))
-
-    expect(await screen.findByText(/teamId=3/)).toBeInTheDocument()
-  })
-
-  it('shows an explicit message instead of a silent blank when the league has no configured season', async () => {
-    // Discovered against the real dev DB: every Competition currently has
-    // current_season = null, which disables the standings query entirely
-    // (no loading/error/data) — this must never render as nothing at all.
-    mockedApiClient.mockImplementation((path: string, params?: Record<string, unknown>) => {
-      if (path === '/leagues/') {
-        return Promise.resolve({
-          ...leaguesResponse,
-          results: [{ ...leaguesResponse.results[0], current_season: null }],
-        })
-      }
-      if (path === '/matches/' && params?.status === 'IN_PLAY') return Promise.resolve(inPlayResponse)
-      if (path === '/matches/' && params?.status === 'FINISHED') return Promise.resolve(finishedResponse)
-      if (path.startsWith('/matches/')) return Promise.resolve(matchDetailResponse)
+  it('skips matches whose competition is missing from the leagues list', async () => {
+    mockedApiClient.mockImplementation((path: string) => {
+      if (path === '/leagues/') return Promise.resolve({ ...leaguesResponse, results: [premierLeague] })
+      if (path === '/matches/') return Promise.resolve(matchesResponse)
       return Promise.reject(new Error(`unexpected apiClient call: ${path}`))
     })
 
     renderHomePage()
 
-    expect(
-      await screen.findByText(/no tiene una temporada configurada/i),
-    ).toBeInTheDocument()
+    await screen.findByText('Real Madrid')
+    expect(screen.queryByText('Arsenal')).not.toBeInTheDocument()
+  })
+})
+
+const inactiveTrend = { home: 0, away: 0, home_active: false, away_active: false, both: false }
+
+const trendsResponse: MatchTrendsByMatch = {
+  [inPlayMatch.id]: {
+    over_15: inactiveTrend,
+    over_25: { home: 0.9, away: 0.8, home_active: true, away_active: true, both: true },
+    btts: inactiveTrend,
+    corners: inactiveTrend,
+    cards: inactiveTrend,
+    shots_on_target: inactiveTrend,
+    win_streak: inactiveTrend,
+    lose_streak: inactiveTrend,
+  },
+  [scheduledMatch.id]: {
+    over_15: inactiveTrend,
+    over_25: inactiveTrend,
+    btts: inactiveTrend,
+    corners: inactiveTrend,
+    cards: inactiveTrend,
+    shots_on_target: inactiveTrend,
+    win_streak: inactiveTrend,
+    lose_streak: inactiveTrend,
+  },
+}
+
+function mockHappyPathWithTrends() {
+  mockedApiClient.mockImplementation((path: string) => {
+    if (path === '/leagues/') return Promise.resolve(leaguesResponse)
+    if (path === '/matches/') return Promise.resolve(matchesResponse)
+    if (path === '/matches/trends/') return Promise.resolve(trendsResponse)
+    return Promise.reject(new Error(`unexpected apiClient call: ${path}`))
+  })
+}
+
+describe('HomePage trend filter', () => {
+  it('fetches trends even without a trend chip selected, for the strong-trend badge', async () => {
+    mockHappyPathWithTrends()
+
+    renderHomePage()
+
+    await screen.findByText('Real Madrid')
+    expect(mockedApiClient.mock.calls.some(([path]) => path === '/matches/trends/')).toBe(true)
+  })
+
+  it('selecting a trend chip fetches trends and filters out matches without it', async () => {
+    mockHappyPathWithTrends()
+    const user = userEvent.setup()
+
+    renderHomePage()
+    await screen.findByText('Real Madrid')
+
+    await user.click(screen.getByRole('button', { name: '+2.5 Goles' }))
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '+2.5 Goles' })).toHaveAttribute('aria-pressed', 'true')
+    })
+    await waitFor(() => expect(screen.queryByText('Arsenal')).not.toBeInTheDocument())
+    expect(screen.getByText('Real Madrid')).toBeInTheDocument()
+  })
+
+  it('shows the amber "both teams" dot for a match where both teams clear the threshold', async () => {
+    mockHappyPathWithTrends()
+    const user = userEvent.setup()
+
+    renderHomePage()
+    await screen.findByText('Real Madrid')
+
+    await user.click(screen.getByRole('button', { name: '+2.5 Goles' }))
+
+    expect(await screen.findByTitle('Ambos equipos con tendencia')).toBeInTheDocument()
+  })
+
+  it('clicking the active chip again clears the filter', async () => {
+    mockHappyPathWithTrends()
+    const user = userEvent.setup()
+
+    renderHomePage()
+    await screen.findByText('Real Madrid')
+
+    const chip = screen.getByRole('button', { name: '+2.5 Goles' })
+    await user.click(chip)
+    await waitFor(() => expect(screen.queryByText('Arsenal')).not.toBeInTheDocument())
+
+    await user.click(chip)
+
+    expect(chip).toHaveAttribute('aria-pressed', 'false')
+    await waitFor(() => expect(screen.getByText('Arsenal')).toBeInTheDocument())
   })
 })

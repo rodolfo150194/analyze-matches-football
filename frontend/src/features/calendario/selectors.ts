@@ -19,24 +19,28 @@ export function toDateKey(date: Date): string {
   return `${year}-${month}-${day}`
 }
 
-/**
- * 8 date chips: the Monday on/before `referenceDate` through the following
- * Monday inclusive. Matches the design handoff's own hardcoded `CAL_DAYS`
- * range (`2026-07-20`..`2026-07-27`, an 8-day Mon->Mon span for a Thursday
- * "today") rather than a plain 7-day Mon-Sun week — documented choice since
- * the handoff doesn't spell out the exact rule, only that range.
- */
-export function weekChips(referenceDate: Date): DateChip[] {
-  const weekday = referenceDate.getDay() // 0 = Sunday .. 6 = Saturday
-  const diffToMonday = weekday === 0 ? -6 : 1 - weekday
-  const monday = new Date(
-    referenceDate.getFullYear(),
-    referenceDate.getMonth(),
-    referenceDate.getDate() + diffToMonday,
-  )
+/** Inverse of `toDateKey`: parses local calendar components, not UTC — `new Date('YYYY-MM-DD')` parses as UTC midnight and can land on the wrong local day. */
+export function fromDateKey(dateKey: string): Date {
+  const [year, month, day] = dateKey.split('-').map(Number)
+  return new Date(year, month - 1, day)
+}
 
-  return Array.from({ length: 8 }, (_, i) => {
-    const day = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i)
+/** `dateKey` shifted by `days` (negative to go back), still a local `YYYY-MM-DD`. */
+export function shiftDateKey(dateKey: string, days: number): string {
+  const date = fromDateKey(dateKey)
+  return toDateKey(new Date(date.getFullYear(), date.getMonth(), date.getDate() + days))
+}
+
+/**
+ * `daysBefore + 1 + daysAfter` date chips centered on `centerDate` — unlike
+ * `weekChips`'s fixed Mon-Mon range, this recenters around whatever date is
+ * currently selected. Used by Home's date navigator.
+ */
+export function dateRangeChips(centerDate: Date, daysBefore: number, daysAfter: number): DateChip[] {
+  const totalDays = daysBefore + daysAfter + 1
+  return Array.from({ length: totalDays }, (_, i) => {
+    const offset = i - daysBefore
+    const day = new Date(centerDate.getFullYear(), centerDate.getMonth(), centerDate.getDate() + offset)
     return {
       dateKey: toDateKey(day),
       weekdayLabel: day
