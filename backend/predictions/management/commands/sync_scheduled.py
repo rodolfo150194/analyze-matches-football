@@ -5,6 +5,12 @@ competitions resueltos automaticamente, sin intervencion humana
 (sdd/live-match-sync). Pensado para correr en loop desde el servicio
 `scheduler` de docker-compose (ver design ADR-1..ADR-4).
 
+Despues de 'odds' corre normalize_match_odds para las mismas competitions,
+asi Match.odds_data (JSON crudo) queda normalizado en MatchOddsApiFootball
+en el mismo tick -- si no, el endpoint de detalle nunca ve cuotas para
+partidos SCHEDULED (get_odds/get_bookmaker_odds leen de ahi, no del JSON
+crudo).
+
 Uso:
     python manage.py sync_scheduled
     python manage.py sync_scheduled --season 2024
@@ -14,6 +20,7 @@ Uso:
 import traceback
 
 from django.conf import settings
+from django.core.management import call_command
 from django.core.management.base import BaseCommand
 
 from predictions.api_football import APIFootball
@@ -82,6 +89,19 @@ class Command(BaseCommand):
                     f"exception, continuing to the next action"
                 ))
                 self.stderr.write(traceback.format_exc())
+
+        try:
+            call_command(
+                'normalize_match_odds',
+                competitions=','.join(competitions),
+                dry_run=dry_run,
+            )
+        except Exception:
+            self.stderr.write(self.style.ERROR(
+                "sync_scheduled: 'normalize_match_odds' raised an unexpected "
+                "exception, continuing"
+            ))
+            self.stderr.write(traceback.format_exc())
 
         if not dry_run:
             cmd._refresh_trends(competitions, seasons)
