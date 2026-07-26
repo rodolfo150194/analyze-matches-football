@@ -13,7 +13,7 @@ from django.test import override_settings
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
-from predictions.api.services import TREND_MARKET_KEYS, refresh_team_trends
+from predictions.api.services import TREND_MARKET_KEYS, _team_recent_pool, refresh_team_trends
 from predictions.models import (
     Competition, Match, MatchIncident, MatchOdds, MatchOddsApiFootball,
     MatchPlayerStats, Player, Prediction, Team, TeamStats, TeamTrend,
@@ -635,6 +635,368 @@ class MatchTrendsTests(APITestCase):
         data = response.json()
         self.assertIn(str(self.target_match.id), data)
         self.assertNotIn(str(other_day_match.id), data)
+
+
+class TendenciasPoolTests(APITestCase):
+    """Service-level: `_team_recent_pool`'s venue filter and pool sizing
+    (`GET /api/matches/:id/tendencias/` see `MatchTendenciasTests` below).
+    """
+
+    def setUp(self):
+        self.comp = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+        self.team = Team.objects.create(name='Home FC', short_name='HFC', tla='HFC')
+        self.opponent = Team.objects.create(name='Opponent FC', short_name='OFC', tla='OFC')
+        self.before_date = timezone.make_aware(datetime(2026, 9, 1, 15, 0))
+
+    def _finished(self, is_home, days_ago):
+        kwargs = dict(
+            competition=self.comp, season=2024,
+            utc_date=self.before_date - timedelta(days=days_ago),
+            status='FINISHED', home_score=1, away_score=0,
+        )
+        if is_home:
+            return Match.objects.create(home_team=self.team, away_team=self.opponent, **kwargs)
+        return Match.objects.create(home_team=self.opponent, away_team=self.team, **kwargs)
+
+    def test_venue_all_is_the_default_and_unchanged(self):
+        for i in range(3):
+            self._finished(True, days_ago=i + 1)
+        for i in range(3):
+            self._finished(False, days_ago=i + 10)
+
+        pool = _team_recent_pool(self.team.id, self.before_date)
+
+        self.assertEqual(len(pool), 6)
+
+    def test_venue_home_excludes_away_matches(self):
+        for i in range(3):
+            self._finished(True, days_ago=i + 1)
+        for i in range(3):
+            self._finished(False, days_ago=i + 10)
+
+        pool = _team_recent_pool(self.team.id, self.before_date, venue='home')
+
+        self.assertEqual(len(pool), 3)
+        for match in pool:
+            self.assertEqual(match.home_team_id, self.team.id)
+
+    def test_venue_away_returns_last_n_away_matches_not_last_n_overall(self):
+        # 15 home matches (most recent), then 5 away matches further back --
+        # a naive "slice the all-venue pool" implementation would starve the
+        # away sample instead of returning all 5.
+        for i in range(15):
+            self._finished(True, days_ago=i + 1)
+        for i in range(5):
+            self._finished(False, days_ago=i + 20)
+
+        pool = _team_recent_pool(self.team.id, self.before_date, limit=5, venue='away')
+
+        self.assertEqual(len(pool), 5)
+        for match in pool:
+            self.assertEqual(match.away_team_id, self.team.id)
+
+    def test_pool_excludes_matches_at_or_after_before_date(self):
+        on_or_after = Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team, away_team=self.opponent,
+            utc_date=self.before_date, status='FINISHED', home_score=1, away_score=0,
+        )
+        before = self._finished(True, days_ago=1)
+
+        pool = _team_recent_pool(self.team.id, self.before_date)
+
+        ids = {match.id for match in pool}
+        self.assertIn(before.id, ids)
+        self.assertNotIn(on_or_after.id, ids)
+
+
+class MatchTendenciasTests(APITestCase):
+    """`GET /api/matches/:id/tendencias/` — see `services.match_tendencias`."""
+
+    def setUp(self):
+        self.comp = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+        self.team_home = Team.objects.create(name='Home FC', short_name='HFC', tla='HFC')
+        self.team_away = Team.objects.create(name='Away FC', short_name='AFC', tla='AFC')
+        self.opponent = Team.objects.create(name='Opponent FC', short_name='OFC', tla='OFC')
+
+        self.target_match = Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team_home, away_team=self.team_away,
+            utc_date=timezone.make_aware(datetime(2026, 9, 1, 15, 0)),
+            status='SCHEDULED',
+        )
+
+    def _finished(self, team, is_home, days_ago, **stats):
+        """A FINISHED match `days_ago` days before the target match, from `team`'s perspective."""
+        kwargs = dict(
+            competition=self.comp, season=2024,
+            utc_date=timezone.make_aware(datetime(2026, 8, 1, 15, 0)) - timedelta(days=days_ago),
+            status='FINISHED',
+        )
+        if is_home:
+            return Match.objects.create(home_team=team, away_team=self.opponent, **kwargs, **stats)
+        # Flip home/away-suffixed stat kwargs so `**stats` always describes `team`'s own side.
+        flipped = {}
+        for key, value in stats.items():
+            if key.endswith('_home'):
+                flipped[key[:-5] + '_away'] = value
+            elif key.endswith('_away'):
+                flipped[key[:-5] + '_home'] = value
+            else:
+                flipped[key] = value
+        return Match.objects.create(home_team=self.opponent, away_team=team, **kwargs, **flipped)
+
+    def test_unknown_match_returns_404(self):
+        response = self.client.get('/api/matches/999999/tendencias/')
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_defaults_to_last_10_and_venue_all(self):
+        response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data['last'], 10)
+        self.assertEqual(data['venue'], 'all')
+
+    def test_invalid_last_returns_400(self):
+        response = self.client.get(
+            f'/api/matches/{self.target_match.id}/tendencias/', {'last': '7'},
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_invalid_venue_returns_400(self):
+        response = self.client.get(
+            f'/api/matches/{self.target_match.id}/tendencias/', {'venue': 'neutral'},
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_only_counts_finished_matches_before_kickoff(self):
+        self._finished(self.team_home, True, days_ago=1, home_score=1, away_score=0)
+        # Scheduled (not finished) -- must not count.
+        Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team_home, away_team=self.opponent,
+            utc_date=timezone.make_aware(datetime(2026, 8, 1, 15, 0)) - timedelta(days=2),
+            status='SCHEDULED',
+        )
+        # Finished but at/after kickoff -- must not count.
+        Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team_home, away_team=self.opponent,
+            utc_date=self.target_match.utc_date,
+            status='FINISHED', home_score=2, away_score=0,
+        )
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+        self.assertEqual(response.json()['home']['matches'], 1)
+
+    def test_wins_draws_losses_from_each_teams_perspective(self):
+        self._finished(self.team_home, True, days_ago=1, home_score=2, away_score=0)  # win
+        self._finished(self.team_home, True, days_ago=2, home_score=1, away_score=1)  # draw
+        self._finished(self.team_home, True, days_ago=3, home_score=0, away_score=1)  # loss
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+        home = response.json()['home']
+        self.assertEqual(home['wins'], 1)
+        self.assertEqual(home['draws'], 1)
+        self.assertEqual(home['losses'], 1)
+
+    def test_goals_for_and_against_totals_and_averages(self):
+        self._finished(self.team_home, True, days_ago=1, home_score=2, away_score=1)
+        self._finished(self.team_home, True, days_ago=2, home_score=3, away_score=0)
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+        home = response.json()['home']
+        self.assertEqual(home['goals_for'], {'total': 5, 'avg': 2.5})
+        self.assertEqual(home['goals_against'], {'total': 1, 'avg': 0.5})
+
+    def test_clean_sheets_and_failed_to_score(self):
+        self._finished(self.team_home, True, days_ago=1, home_score=2, away_score=0)  # clean sheet
+        self._finished(self.team_home, True, days_ago=2, home_score=0, away_score=1)  # failed to score
+        self._finished(self.team_home, True, days_ago=3, home_score=1, away_score=1)  # neither
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+        home = response.json()['home']
+        self.assertEqual(home['clean_sheets'], 1)
+        self.assertEqual(home['failed_to_score'], 1)
+
+    def test_form_is_last_five_results_most_recent_last(self):
+        # days_ago=1 is the most recent match.
+        self._finished(self.team_home, True, days_ago=1, home_score=1, away_score=0)  # W
+        self._finished(self.team_home, True, days_ago=2, home_score=1, away_score=1)  # D
+        self._finished(self.team_home, True, days_ago=3, home_score=0, away_score=1)  # L
+        self._finished(self.team_home, True, days_ago=4, home_score=1, away_score=0)  # W
+        self._finished(self.team_home, True, days_ago=5, home_score=1, away_score=0)  # W
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+        self.assertEqual(response.json()['home']['form'], ['W', 'W', 'L', 'D', 'W'])
+
+    def test_form_shorter_than_five_when_fewer_matches(self):
+        self._finished(self.team_home, True, days_ago=1, home_score=1, away_score=0)  # W (most recent)
+        self._finished(self.team_home, True, days_ago=2, home_score=0, away_score=0)  # D
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+        self.assertEqual(response.json()['home']['form'], ['D', 'W'])
+
+    def test_form_respects_venue_filter(self):
+        self._finished(self.team_home, True, days_ago=1, home_score=1, away_score=0)  # home win
+        # Away match for team_home: opponent is home_team (home_score=2 is
+        # the opponent's, away_score=0 is team_home's) -- a loss.
+        self._finished(self.team_home, False, days_ago=2, home_score=2, away_score=0)
+
+        response = self.client.get(
+            f'/api/matches/{self.target_match.id}/tendencias/', {'venue': 'home'},
+        )
+
+        self.assertEqual(response.json()['home']['form'], ['W'])
+
+    def test_goals_scored_distribution_over_under_thresholds(self):
+        self._finished(self.team_home, True, days_ago=1, home_score=0, away_score=0)
+        self._finished(self.team_home, True, days_ago=2, home_score=1, away_score=0)
+        self._finished(self.team_home, True, days_ago=3, home_score=2, away_score=0)
+        self._finished(self.team_home, True, days_ago=4, home_score=4, away_score=0)
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+        dist = response.json()['home']['goals_scored_distribution']
+        self.assertEqual(dist, {
+            'at_least_1': 3, 'over_15': 2, 'under_15': 2,
+            'over_25': 1, 'under_25': 3, 'over_35': 1, 'under_35': 3,
+        })
+
+    def test_goals_conceded_distribution_over_under_thresholds(self):
+        self._finished(self.team_home, True, days_ago=1, home_score=0, away_score=0)
+        self._finished(self.team_home, True, days_ago=2, home_score=0, away_score=1)
+        self._finished(self.team_home, True, days_ago=3, home_score=0, away_score=2)
+        self._finished(self.team_home, True, days_ago=4, home_score=0, away_score=4)
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+        dist = response.json()['home']['goals_conceded_distribution']
+        self.assertEqual(dist, {
+            'at_least_1': 3, 'over_15': 2, 'under_15': 2,
+            'over_25': 1, 'under_25': 3, 'over_35': 1, 'under_35': 3,
+        })
+
+    def test_match_total_distribution_and_btts_count(self):
+        self._finished(self.team_home, True, days_ago=1, home_score=1, away_score=0)  # total 1, btts False
+        self._finished(self.team_home, True, days_ago=2, home_score=1, away_score=1)  # total 2, btts True
+        self._finished(self.team_home, True, days_ago=3, home_score=2, away_score=1)  # total 3, btts True
+        self._finished(self.team_home, True, days_ago=4, home_score=3, away_score=2)  # total 5, btts True
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+        totals = response.json()['home']['match_totals']
+        self.assertEqual(totals, {
+            'over_15': 3, 'under_15': 1,
+            'over_25': 2, 'under_25': 2,
+            'over_35': 1, 'under_35': 3,
+            'btts': 3,
+        })
+
+    def test_yellow_cards_and_corners_computed_over_covered_matches_only(self):
+        self._finished(
+            self.team_home, True, days_ago=1, home_score=1, away_score=0,
+            yellow_cards_home=2, yellow_cards_away=1, corners_home=5, corners_away=3,
+        )
+        self._finished(self.team_home, True, days_ago=2, home_score=1, away_score=0)  # no stats
+        self._finished(
+            self.team_home, True, days_ago=3, home_score=1, away_score=0,
+            yellow_cards_home=3, yellow_cards_away=1, corners_home=6, corners_away=3,
+        )
+        self._finished(self.team_home, True, days_ago=4, home_score=1, away_score=0)  # no stats
+        self._finished(
+            self.team_home, True, days_ago=5, home_score=1, away_score=0,
+            yellow_cards_home=4, yellow_cards_away=1, corners_home=7, corners_away=3,
+        )
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+        home = response.json()['home']
+        self.assertEqual(home['yellow_cards'], {'total': 9, 'avg': 3.0, 'matches': 3})
+        self.assertEqual(home['corners'], {'total': 18, 'avg': 6.0, 'matches': 3})
+
+    def test_yellow_cards_null_when_no_match_has_the_stat(self):
+        self._finished(self.team_home, True, days_ago=1, home_score=1, away_score=0)
+        self._finished(self.team_home, True, days_ago=2, home_score=0, away_score=0)
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+        home = response.json()['home']
+        self.assertIsNone(home['yellow_cards'])
+        self.assertIsNone(home['corners'])
+
+    def test_rank_matches_calculate_standings_position(self):
+        self._finished(self.team_home, True, days_ago=1, home_score=3, away_score=0)
+        self._finished(self.team_home, True, days_ago=2, home_score=3, away_score=0)
+        self._finished(self.team_away, False, days_ago=1, home_score=1, away_score=1)
+
+        expected = {row['team_id']: row['position'] for row in calculate_standings(self.comp, 2024)}
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+        data = response.json()
+        self.assertEqual(data['home']['rank'], expected.get(self.team_home.id))
+        self.assertEqual(data['away']['rank'], expected.get(self.team_away.id))
+
+    def test_rank_is_null_when_team_has_no_finished_matches_this_season(self):
+        response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+        data = response.json()
+        self.assertIsNone(data['home']['rank'])
+        self.assertIsNone(data['away']['rank'])
+
+    def test_empty_pool_returns_zero_counts_and_null_averages(self):
+        response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+        home = response.json()['home']
+        self.assertEqual(home['matches'], 0)
+        self.assertEqual(home['wins'], 0)
+        self.assertEqual(home['draws'], 0)
+        self.assertEqual(home['losses'], 0)
+        self.assertEqual(home['goals_for'], {'total': 0, 'avg': None})
+        self.assertEqual(home['goals_against'], {'total': 0, 'avg': None})
+        self.assertEqual(home['clean_sheets'], 0)
+        self.assertEqual(home['failed_to_score'], 0)
+        self.assertIsNone(home['yellow_cards'])
+        self.assertIsNone(home['corners'])
+        self.assertEqual(home['form'], [])
+
+    def test_last_20_and_last_5_windows_change_the_counts(self):
+        for i in range(8):
+            self._finished(self.team_home, True, days_ago=i + 1, home_score=1, away_score=0)
+
+        response_5 = self.client.get(
+            f'/api/matches/{self.target_match.id}/tendencias/', {'last': '5'},
+        )
+        response_20 = self.client.get(
+            f'/api/matches/{self.target_match.id}/tendencias/', {'last': '20'},
+        )
+
+        self.assertEqual(response_5.json()['home']['matches'], 5)
+        self.assertEqual(response_20.json()['home']['matches'], 8)
+
+    def test_query_count_is_constant_across_windows(self):
+        for i in range(15):
+            self._finished(self.team_home, True, days_ago=i + 1, home_score=1, away_score=0)
+
+        with self.assertNumQueries(5):
+            self.client.get(
+                f'/api/matches/{self.target_match.id}/tendencias/', {'last': '20'},
+            )
 
 
 class TeamTrendCacheTests(APITestCase):
@@ -1509,6 +1871,7 @@ class CrossCuttingApiTests(APITestCase):
             f'/api/leagues/{self.competition.id}/',
             '/api/matches/',
             f'/api/matches/{self.match.id}/',
+            f'/api/matches/{self.match.id}/tendencias/',
             f'/api/teams/{self.team_a.id}/',
             '/api/predictions/',
         ]
@@ -1530,6 +1893,7 @@ class CrossCuttingApiTests(APITestCase):
             f'/api/leagues/{self.competition.id}/standings/',
             '/api/matches/',
             f'/api/matches/{self.match.id}/',
+            f'/api/matches/{self.match.id}/tendencias/',
             f'/api/teams/{self.team_a.id}/',
             '/api/predictions/',
         ]

@@ -1,4 +1,10 @@
-import type { BookmakerOdds, MatchDetailFull, MatchIncident } from './types'
+import type {
+  BookmakerOdds,
+  MatchDetailFull,
+  MatchIncident,
+  TendenciasGoalDistribution,
+  TendenciasMatchTotals,
+} from './types'
 
 export interface StatRow {
   label: string
@@ -33,22 +39,6 @@ export function bestBookmakerPrice(odds: BookmakerOdds, side: 'home' | 'draw' | 
     if (typeof value === 'number') return value
   }
   return null
-}
-
-/**
- * `/api/matches/:id/` has no per-team season aggregate at all (points,
- * goals-for/against per match) — that lives in `/api/teams/:id/`'s
- * `TeamStats`, a different endpoint this screen deliberately does not
- * fetch (would require 2 extra requests per page load, out of scope for
- * this batch). All 3 Prepartido rows are honestly `null`/`null` ("N/D")
- * rather than fabricated. Documented gap for a future batch.
- */
-export function prepartidoRows(): StatRow[] {
-  return [
-    { label: 'Puntos', home: null, away: null },
-    { label: 'Goles a favor / partido', home: null, away: null },
-    { label: 'Goles en contra / partido', home: null, away: null },
-  ]
 }
 
 export function statBarPct(home: number, away: number): { homePct: number; awayPct: number } {
@@ -166,5 +156,94 @@ export function splitTimelineByHalf(entries: TimelineEntry[]): TimelineHalves {
     firstHalf: entries.filter((entry) => entry.minute <= 45),
     secondHalf: entries.filter((entry) => entry.minute > 45),
   }
+}
+
+export type TendenciasFilter = 'all' | 'over' | 'under'
+
+export interface TendenciasRow {
+  label: string
+  home: number | string
+  away: number | string
+  isPromedio: boolean
+}
+
+/**
+ * Threshold rows shared by "Goles Anotados"/"Goles Recibidos"/"Totales" —
+ * under the `'all'` filter both the over and under row render per
+ * threshold; `'over'`/`'under'` narrow to just that flavor.
+ */
+const GOAL_THRESHOLDS: { key: 'over_15' | 'over_25' | 'over_35'; label: string }[] = [
+  { key: 'over_15', label: '1.5' },
+  { key: 'over_25', label: '2.5' },
+  { key: 'over_35', label: '3.5' },
+]
+
+function underKey(overKey: 'over_15' | 'over_25' | 'over_35'): 'under_15' | 'under_25' | 'under_35' {
+  return overKey.replace('over', 'under') as 'under_15' | 'under_25' | 'under_35'
+}
+
+/**
+ * Builds the "Goles Anotados"/"Goles Recibidos" row list: a Promedio row
+ * (unaffected by `filter`, `'N/D'` when the average isn't computable), an
+ * always-shown "Al menos 1" row, then over/under threshold rows narrowed by
+ * `filter`.
+ */
+export function goalsDistributionRows(
+  homeAvg: number | null,
+  awayAvg: number | null,
+  homeDist: TendenciasGoalDistribution,
+  awayDist: TendenciasGoalDistribution,
+  filter: TendenciasFilter,
+): TendenciasRow[] {
+  const rows: TendenciasRow[] = [
+    {
+      label: 'Promedio',
+      home: homeAvg !== null ? homeAvg.toFixed(2) : 'N/D',
+      away: awayAvg !== null ? awayAvg.toFixed(2) : 'N/D',
+      isPromedio: true,
+    },
+    { label: 'Al menos 1', home: homeDist.at_least_1, away: awayDist.at_least_1, isPromedio: false },
+  ]
+
+  for (const { key, label } of GOAL_THRESHOLDS) {
+    if (filter === 'all' || filter === 'over') {
+      rows.push({ label: `Over ${label}`, home: homeDist[key], away: awayDist[key], isPromedio: false })
+    }
+    if (filter === 'all' || filter === 'under') {
+      const uKey = underKey(key)
+      rows.push({ label: `Under ${label}`, home: homeDist[uKey], away: awayDist[uKey], isPromedio: false })
+    }
+  }
+
+  return rows
+}
+
+/**
+ * Builds the "Totales" row list from each team's own `match_totals`
+ * (over/under total-goals rate across that team's last N matches) plus a
+ * BTTS row. Kept as a home/away pair — like every other Tendencias row —
+ * rather than collapsing to one team's numbers, since the two samples are
+ * genuinely independent (each team's own match history).
+ */
+export function matchTotalsRows(
+  homeTotals: TendenciasMatchTotals,
+  awayTotals: TendenciasMatchTotals,
+  filter: TendenciasFilter,
+): TendenciasRow[] {
+  const rows: TendenciasRow[] = []
+
+  for (const { key, label } of GOAL_THRESHOLDS) {
+    if (filter === 'all' || filter === 'over') {
+      rows.push({ label: `Over ${label}`, home: homeTotals[key], away: awayTotals[key], isPromedio: false })
+    }
+    if (filter === 'all' || filter === 'under') {
+      const uKey = underKey(key)
+      rows.push({ label: `Under ${label}`, home: homeTotals[uKey], away: awayTotals[uKey], isPromedio: false })
+    }
+  }
+
+  rows.push({ label: 'Ambos anotan', home: homeTotals.btts, away: awayTotals.btts, isPromedio: false })
+
+  return rows
 }
 

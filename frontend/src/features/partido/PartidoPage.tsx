@@ -3,6 +3,8 @@ import { Link, useParams } from 'react-router-dom'
 import { useLeaguesQuery } from '../../api/leagues'
 import { ApiError } from '../../api/client'
 import { TeamCrest } from '../../components/TeamCrest'
+import { Tabs, type TabDefinition } from '../../components/Tabs'
+import { tabButtonId, tabPanelId } from '../../components/tabIds'
 import { scoreLabel } from '../home/selectors'
 import { useMatchDetailFullQuery } from './api'
 import { computeEdges } from './calculator'
@@ -12,10 +14,10 @@ import { MomentumChart } from './MomentumChart'
 import { HalfTimeSplit } from './HalfTimeSplit'
 import { HeadToHead } from './HeadToHead'
 import { PlayerStatsTable } from './PlayerStatsTable'
+import { TendenciasTab } from './TendenciasTab'
 import {
   bestBookmakerPrice,
   matchStatRows,
-  prepartidoRows,
   splitTimelineByHalf,
   statBarPct,
   timelineEntries,
@@ -87,6 +89,8 @@ function StatRowView({ row }: { row: StatRow }) {
   )
 }
 
+type PartidoTabId = 'resumen' | 'tendencias' | 'jugadores' | 'h2h' | 'predicciones'
+
 export function PartidoPage() {
   const { matchId: matchIdParam } = useParams<{ matchId: string }>()
   const matchId = matchIdParam ? Number(matchIdParam) : null
@@ -94,6 +98,7 @@ export function PartidoPage() {
   const matchQuery = useMatchDetailFullQuery(matchId)
   const leaguesQuery = useLeaguesQuery()
   const [halfFilter, setHalfFilter] = useState<'all' | 'first' | 'second'>('all')
+  const [activeTab, setActiveTab] = useState<PartidoTabId | null>(null)
 
   const leagueNameById = useMemo(
     () => new Map((leaguesQuery.data?.results ?? []).map((league) => [league.id, league.name])),
@@ -141,8 +146,17 @@ export function PartidoPage() {
   const edges = match.odds && model ? computeEdges(match.odds, model) : null
   const bestLabel = { home: match.home_team.name, draw: 'Empate', away: match.away_team.name }
 
+  const tabs: TabDefinition[] = [
+    ...(hasStats ? [{ id: 'resumen', label: 'Resumen' }] : []),
+    { id: 'tendencias', label: 'Tendencias' },
+    ...(hasStats ? [{ id: 'jugadores', label: 'Jugadores' }] : []),
+    { id: 'h2h', label: 'H2H' },
+    { id: 'predicciones', label: 'Predicciones' },
+  ]
+  const resolvedTab: PartidoTabId = activeTab ?? (hasStats ? 'resumen' : 'tendencias')
+
   return (
-    <div className="mx-auto max-w-4xl px-6 py-10 sm:px-10 sm:py-14">
+    <div className="mx-auto max-w-6xl px-6 py-10 sm:px-10 sm:py-14">
       <Link to="/" className="mb-6 inline-block text-sm text-text-secondary">
         &larr; Volver
       </Link>
@@ -161,181 +175,187 @@ export function PartidoPage() {
         )}
       </div>
 
-      <div className="mb-10 grid grid-cols-[1fr_auto_1fr] items-center gap-8">
-        <div className="flex items-center justify-end gap-5 text-right">
-          <span className="font-display text-2xl font-semibold">{match.home_team.name}</span>
+      <div className="mb-10 grid grid-cols-[1fr_auto_1fr] items-center gap-3 sm:gap-8">
+        <div className="flex min-w-0 items-center justify-end gap-2 text-right sm:gap-5">
+          <span className="truncate font-display text-base font-semibold sm:text-2xl">
+            {match.home_team.name}
+          </span>
           <TeamCrest
             crestUrl={match.home_team.crest_url}
             name={match.home_team.name}
-            className="h-14 w-14 bg-panel text-lg"
+            className="h-10 w-10 shrink-0 bg-panel text-base sm:h-14 sm:w-14 sm:text-lg"
           />
         </div>
-        <div className="whitespace-nowrap font-display text-5xl font-bold tracking-tight">
+        <div className="whitespace-nowrap font-display text-3xl font-bold tracking-tight sm:text-5xl">
           {scoreLabel(match)}
         </div>
-        <div className="flex items-center gap-5">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-5">
           <TeamCrest
             crestUrl={match.away_team.crest_url}
             name={match.away_team.name}
-            className="h-14 w-14 bg-panel text-lg"
+            className="h-10 w-10 shrink-0 bg-panel text-base sm:h-14 sm:w-14 sm:text-lg"
           />
-          <span className="font-display text-2xl font-semibold">{match.away_team.name}</span>
+          <span className="truncate font-display text-base font-semibold sm:text-2xl">
+            {match.away_team.name}
+          </span>
         </div>
       </div>
 
       {match.half_time && <HalfTimeSplit halfTime={match.half_time} />}
 
-      {hasStats ? (
-        <>
-          <div className="mb-10 rounded-card border border-border-subtle bg-panel p-8">
-            <h2 className="mb-6 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
-              Estadísticas
-            </h2>
-            {matchStatRows(match).map((row) => (
-              <StatRowView key={row.label} row={row} />
-            ))}
-          </div>
-
-          <div className="mb-10">
-            <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
-                Cronología
-              </h2>
-              <div className="flex gap-2">
-                {(
-                  [
-                    ['all', 'Todo'],
-                    ['first', '1er tiempo'],
-                    ['second', '2do tiempo'],
-                  ] as const
-                ).map(([value, label]) => (
-                  <button
-                    key={value}
-                    type="button"
-                    onClick={() => setHalfFilter(value)}
-                    aria-pressed={halfFilter === value}
-                    className={`rounded-pill border px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.04em] ${
-                      halfFilter === value
-                        ? 'border-accent bg-accent text-bg'
-                        : 'border-border-subtle text-text-secondary'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-            {timeline.length === 0 ? (
-              <p className="text-sm text-text-secondary">No hay eventos registrados.</p>
-            ) : displayedTimeline.length === 0 ? (
-              <p className="text-sm text-text-secondary">No hay eventos en este tiempo.</p>
-            ) : (
-              <div className="flex flex-col">
-                {displayedTimeline.map((entry) => (
-                  <div
-                    key={entry.key}
-                    className="grid grid-cols-[44px_1fr] gap-4 border-b border-border-subtle py-3.5"
-                  >
-                    <span className="font-display text-[13px] font-bold text-text-muted">
-                      {entry.minuteLabel}
-                    </span>
-                    <span className="text-sm">
-                      <span className={`font-bold ${entry.iconClassName}`}>{entry.icon}</span>{' '}
-                      {entry.text}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {match.advanced_data.best_players && (
-            <BestPlayers
-              bestPlayers={match.advanced_data.best_players}
-              homeTeamName={match.home_team.name}
-              awayTeamName={match.away_team.name}
-            />
-          )}
-          {match.advanced_data.momentum_graph && (
-            <MomentumChart
-              momentum={match.advanced_data.momentum_graph}
-              homeTeamShort={match.home_team.tla}
-              awayTeamShort={match.away_team.tla}
-            />
-          )}
-        </>
-      ) : (
-        <div className="mb-10 rounded-card border border-border-subtle bg-panel p-8">
-          <h2 className="mb-6 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
-            Prepartido
-          </h2>
-          {/* `/api/matches/:id/` has no per-team season aggregate (points,
-              goals/partido) — that lives in `/api/teams/:id/`'s
-              `TeamStats`, a different endpoint this screen deliberately
-              doesn't fetch (out of scope for this batch). Rows are
-              honestly N/D rather than fabricated. */}
-          {prepartidoRows().map((row) => (
-            <StatRowView key={row.label} row={row} />
-          ))}
-        </div>
-      )}
-
-      <HeadToHead headToHead={match.head_to_head} homeTeam={match.home_team} awayTeam={match.away_team} />
-
-      {hasStats && (
-        <PlayerStatsTable
-          playerStats={match.player_stats}
-          homeTeamName={match.home_team.name}
-          awayTeamName={match.away_team.name}
-        />
-      )}
-
-      <div className="mb-6 rounded-card border border-border-strong bg-panel p-7">
-        <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
-            Cuotas & valor del modelo
-          </h2>
-          {edges && (
-            <span className="rounded-pill bg-accent px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.04em] text-bg">
-              {edges.bestEdge > 0 ? `Valor: ${bestLabel[edges.bestKey]}` : 'Sin valor claro'}
-            </span>
-          )}
-        </div>
-        <div className="grid grid-cols-3 gap-4">
-          <OddsCard
-            label={`1 · ${match.home_team.name}`}
-            marketPct={match.odds ? fmtPct(match.odds.home) : 'N/D'}
-            modelPct={model ? fmtPct(model.home) : 'N/D'}
-            bookmakerPrice={
-              match.bookmaker_odds ? fmtOdds(bestBookmakerPrice(match.bookmaker_odds, 'home')) : null
-            }
-          />
-          <OddsCard
-            label="X · Empate"
-            marketPct={match.odds ? fmtPct(match.odds.draw) : 'N/D'}
-            modelPct={model ? fmtPct(model.draw) : 'N/D'}
-            bookmakerPrice={
-              match.bookmaker_odds ? fmtOdds(bestBookmakerPrice(match.bookmaker_odds, 'draw')) : null
-            }
-          />
-          <OddsCard
-            label={`2 · ${match.away_team.name}`}
-            marketPct={match.odds ? fmtPct(match.odds.away) : 'N/D'}
-            modelPct={model ? fmtPct(model.away) : 'N/D'}
-            bookmakerPrice={
-              match.bookmaker_odds ? fmtOdds(bestBookmakerPrice(match.bookmaker_odds, 'away')) : null
-            }
-          />
-        </div>
+      <div className="mb-8">
+        <Tabs tabs={tabs} activeId={resolvedTab} onChange={(id) => setActiveTab(id as PartidoTabId)} idPrefix="partido" />
       </div>
 
-      <PredictionCalculator
-        key={matchId}
-        homeTeamName={match.home_team.name}
-        awayTeamName={match.away_team.name}
-        odds={match.odds}
-        prediction={match.prediction}
-      />
+      <div role="tabpanel" id={tabPanelId('partido', resolvedTab)} aria-labelledby={tabButtonId('partido', resolvedTab)}>
+        {resolvedTab === 'resumen' && hasStats && (
+          <>
+            <div className="mb-10 rounded-card border border-border-subtle bg-panel p-8">
+              <h2 className="mb-6 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
+                Estadísticas
+              </h2>
+              {matchStatRows(match).map((row) => (
+                <StatRowView key={row.label} row={row} />
+              ))}
+            </div>
+
+            <div className="mb-10">
+              <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
+                  Cronología
+                </h2>
+                <div className="flex gap-2">
+                  {(
+                    [
+                      ['all', 'Todo'],
+                      ['first', '1er tiempo'],
+                      ['second', '2do tiempo'],
+                    ] as const
+                  ).map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => setHalfFilter(value)}
+                      aria-pressed={halfFilter === value}
+                      className={`rounded-pill border px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.04em] ${
+                        halfFilter === value
+                          ? 'border-accent bg-accent text-bg'
+                          : 'border-border-subtle text-text-secondary'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {timeline.length === 0 ? (
+                <p className="text-sm text-text-secondary">No hay eventos registrados.</p>
+              ) : displayedTimeline.length === 0 ? (
+                <p className="text-sm text-text-secondary">No hay eventos en este tiempo.</p>
+              ) : (
+                <div className="flex flex-col">
+                  {displayedTimeline.map((entry) => (
+                    <div
+                      key={entry.key}
+                      className="grid grid-cols-[44px_1fr] gap-4 border-b border-border-subtle py-3.5"
+                    >
+                      <span className="font-display text-[13px] font-bold text-text-muted">
+                        {entry.minuteLabel}
+                      </span>
+                      <span className="text-sm">
+                        <span className={`font-bold ${entry.iconClassName}`}>{entry.icon}</span>{' '}
+                        {entry.text}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {match.advanced_data.best_players && (
+              <BestPlayers
+                bestPlayers={match.advanced_data.best_players}
+                homeTeamName={match.home_team.name}
+                awayTeamName={match.away_team.name}
+              />
+            )}
+            {match.advanced_data.momentum_graph && (
+              <MomentumChart
+                momentum={match.advanced_data.momentum_graph}
+                homeTeamShort={match.home_team.tla}
+                awayTeamShort={match.away_team.tla}
+              />
+            )}
+          </>
+        )}
+
+        {resolvedTab === 'tendencias' && (
+          <TendenciasTab matchId={match.id} homeTeam={match.home_team} awayTeam={match.away_team} />
+        )}
+
+        {resolvedTab === 'jugadores' && hasStats && (
+          <PlayerStatsTable
+            playerStats={match.player_stats}
+            homeTeamName={match.home_team.name}
+            awayTeamName={match.away_team.name}
+          />
+        )}
+
+        {resolvedTab === 'h2h' && (
+          <HeadToHead headToHead={match.head_to_head} homeTeam={match.home_team} awayTeam={match.away_team} />
+        )}
+
+        {resolvedTab === 'predicciones' && (
+          <>
+            <div className="mb-6 rounded-card border border-border-strong bg-panel p-7">
+              <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
+                  Cuotas & valor del modelo
+                </h2>
+                {edges && (
+                  <span className="rounded-pill bg-accent px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.04em] text-bg">
+                    {edges.bestEdge > 0 ? `Valor: ${bestLabel[edges.bestKey]}` : 'Sin valor claro'}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-3 gap-4">
+                <OddsCard
+                  label={`1 · ${match.home_team.name}`}
+                  marketPct={match.odds ? fmtPct(match.odds.home) : 'N/D'}
+                  modelPct={model ? fmtPct(model.home) : 'N/D'}
+                  bookmakerPrice={
+                    match.bookmaker_odds ? fmtOdds(bestBookmakerPrice(match.bookmaker_odds, 'home')) : null
+                  }
+                />
+                <OddsCard
+                  label="X · Empate"
+                  marketPct={match.odds ? fmtPct(match.odds.draw) : 'N/D'}
+                  modelPct={model ? fmtPct(model.draw) : 'N/D'}
+                  bookmakerPrice={
+                    match.bookmaker_odds ? fmtOdds(bestBookmakerPrice(match.bookmaker_odds, 'draw')) : null
+                  }
+                />
+                <OddsCard
+                  label={`2 · ${match.away_team.name}`}
+                  marketPct={match.odds ? fmtPct(match.odds.away) : 'N/D'}
+                  modelPct={model ? fmtPct(model.away) : 'N/D'}
+                  bookmakerPrice={
+                    match.bookmaker_odds ? fmtOdds(bestBookmakerPrice(match.bookmaker_odds, 'away')) : null
+                  }
+                />
+              </div>
+            </div>
+
+            <PredictionCalculator
+              key={matchId}
+              homeTeamName={match.home_team.name}
+              awayTeamName={match.away_team.name}
+              odds={match.odds}
+              prediction={match.prediction}
+            />
+          </>
+        )}
+      </div>
     </div>
   )
 }

@@ -5,7 +5,7 @@ import { MemoryRouter, Route, Routes, useNavigate, useParams } from 'react-route
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ApiError, apiClient } from '../../api/client'
 import { PartidoPage } from './PartidoPage'
-import type { AdvancedData, MatchDetailFull, MatchStats } from './types'
+import type { AdvancedData, MatchDetailFull, MatchStats, MatchTendencias, TendenciasTeamBlock } from './types'
 import type { Competition, Paginated } from '../../api/types'
 
 function noDataStats(): MatchStats {
@@ -231,10 +231,58 @@ function makeMatch(overrides: Partial<MatchDetailFull> = {}): MatchDetailFull {
   }
 }
 
+function makeTendenciasBlock(overrides: Partial<TendenciasTeamBlock> = {}): TendenciasTeamBlock {
+  return {
+    team_id: 1,
+    rank: 4,
+    matches: 10,
+    wins: 6,
+    draws: 2,
+    losses: 2,
+    goals_for: { total: 18, avg: 1.8 },
+    goals_against: { total: 9, avg: 0.9 },
+    clean_sheets: 3,
+    failed_to_score: 2,
+    yellow_cards: { total: 17, avg: 1.89, matches: 9 },
+    corners: { total: 52, avg: 5.78, matches: 9 },
+    form: ['L', 'W', 'W', 'D', 'W'],
+    goals_scored_distribution: {
+      at_least_1: 8,
+      over_15: 5,
+      under_15: 5,
+      over_25: 2,
+      under_25: 8,
+      over_35: 1,
+      under_35: 9,
+    },
+    goals_conceded_distribution: {
+      at_least_1: 8,
+      over_15: 5,
+      under_15: 5,
+      over_25: 2,
+      under_25: 8,
+      over_35: 1,
+      under_35: 9,
+    },
+    match_totals: { over_15: 8, under_15: 2, over_25: 5, under_25: 5, over_35: 2, under_35: 8, btts: 6 },
+    ...overrides,
+  }
+}
+
+function tendenciasResponse(): MatchTendencias {
+  return {
+    last: 10,
+    venue: 'all',
+    home: makeTendenciasBlock({ team_id: 1 }),
+    away: makeTendenciasBlock({ team_id: 2 }),
+  }
+}
+
 function mockHappyPath(match: MatchDetailFull) {
   mockedApiClient.mockImplementation((path: string) => {
     if (path === '/leagues/') return Promise.resolve(leaguesResponse)
     if (path === '/matches/42/') return Promise.resolve(match)
+    if (path === '/matches/42/tendencias/') return Promise.resolve(tendenciasResponse())
     return Promise.reject(new Error(`unexpected apiClient call: ${path}`))
   })
 }
@@ -340,7 +388,7 @@ describe('PartidoPage', () => {
     expect(await screen.findByText('Estadísticas')).toBeInTheDocument()
   })
 
-  it('shows the "Prepartido" panel (all N/D) instead when the match has not been played', async () => {
+  it('defaults to the Tendencias tab (no "Resumen"/"Prepartido") when the match has not been played', async () => {
     mockHappyPath(
       makeMatch({
         status: 'SCHEDULED',
@@ -360,9 +408,10 @@ describe('PartidoPage', () => {
 
     renderPartidoPage()
 
-    expect(await screen.findByText('Prepartido')).toBeInTheDocument()
+    expect(await screen.findByRole('tab', { name: /tendencias/i, selected: true })).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: /^resumen$/i })).not.toBeInTheDocument()
+    expect(screen.queryByText('Prepartido')).not.toBeInTheDocument()
     expect(screen.queryByText('Estadísticas')).not.toBeInTheDocument()
-    expect(screen.getAllByText('N/D')).toHaveLength(6) // 3 rows x 2 sides
   })
 
   it('renders the incident timeline ordered by minute', async () => {
@@ -376,9 +425,11 @@ describe('PartidoPage', () => {
 
   it('renders odds cards with the model probability when both odds and prediction exist', async () => {
     mockHappyPath(makeMatch())
+    const user = userEvent.setup()
 
     renderPartidoPage()
 
+    await user.click(await screen.findByRole('tab', { name: /predicciones/i }))
     await screen.findByText('Cuotas & valor del modelo')
     // odds.home fair prob 50%, model prob_home 55% — "50.0%" appears twice:
     // once in the static odds card, once in the calculator's own implied
@@ -391,9 +442,11 @@ describe('PartidoPage', () => {
 
   it('shows N/D odds cards when odds is null', async () => {
     mockHappyPath(makeMatch({ odds: null, bookmaker_odds: null }))
+    const user = userEvent.setup()
 
     renderPartidoPage()
 
+    await user.click(await screen.findByRole('tab', { name: /predicciones/i }))
     await screen.findByText('Cuotas & valor del modelo')
     expect(screen.getAllByText('N/D').length).toBeGreaterThanOrEqual(3)
     expect(screen.queryByText(/^Cuota /)).not.toBeInTheDocument()
@@ -401,18 +454,22 @@ describe('PartidoPage', () => {
 
   it('renders the prediction calculator panel', async () => {
     mockHappyPath(makeMatch())
+    const user = userEvent.setup()
 
     renderPartidoPage()
 
+    await user.click(await screen.findByRole('tab', { name: /predicciones/i }))
     expect(await screen.findByText('Calculadora de predicción')).toBeInTheDocument()
   })
 
   it('shows the "Valor" badge naming the best-value team when an outcome has positive edge', async () => {
     // odds.home fair prob 0.5, prediction.prob_home 0.55 -> edgeHome = +5 pts (best)
     mockHappyPath(makeMatch())
+    const user = userEvent.setup()
 
     renderPartidoPage()
 
+    await user.click(await screen.findByRole('tab', { name: /predicciones/i }))
     expect(await screen.findByText('Valor: Real Madrid')).toBeInTheDocument()
   })
 
@@ -431,17 +488,21 @@ describe('PartidoPage', () => {
         },
       }),
     )
+    const user = userEvent.setup()
 
     renderPartidoPage()
 
+    await user.click(await screen.findByRole('tab', { name: /predicciones/i }))
     expect(await screen.findByText('Sin valor claro')).toBeInTheDocument()
   })
 
   it('hides the value badge entirely when there is no model prediction', async () => {
     mockHappyPath(makeMatch({ prediction: null }))
+    const user = userEvent.setup()
 
     renderPartidoPage()
 
+    await user.click(await screen.findByRole('tab', { name: /predicciones/i }))
     await screen.findByText('Cuotas & valor del modelo')
     expect(screen.queryByText(/^Valor:/)).not.toBeInTheDocument()
     expect(screen.queryByText('Sin valor claro')).not.toBeInTheDocument()
@@ -449,9 +510,11 @@ describe('PartidoPage', () => {
 
   it('hides the value badge entirely when there is no market odds', async () => {
     mockHappyPath(makeMatch({ odds: null }))
+    const user = userEvent.setup()
 
     renderPartidoPage()
 
+    await user.click(await screen.findByRole('tab', { name: /predicciones/i }))
     await screen.findByText('Cuotas & valor del modelo')
     expect(screen.queryByText(/^Valor:/)).not.toBeInTheDocument()
     expect(screen.queryByText('Sin valor claro')).not.toBeInTheDocument()
@@ -567,9 +630,11 @@ describe('PartidoPage', () => {
         },
       }),
     )
+    const user = userEvent.setup()
 
     renderPartidoPage()
 
+    await user.click(await screen.findByRole('tab', { name: /h2h/i }))
     expect(await screen.findByText('Historial de enfrentamientos')).toBeInTheDocument()
   })
 
@@ -621,11 +686,13 @@ describe('PartidoPage', () => {
         },
       }),
     )
+    const user = userEvent.setup()
 
     renderPartidoPage()
 
-    expect(await screen.findByText('Prepartido')).toBeInTheDocument()
-    expect(screen.getByText('Historial de enfrentamientos')).toBeInTheDocument()
+    await screen.findByRole('tab', { name: /tendencias/i, selected: true })
+    await user.click(screen.getByRole('tab', { name: /h2h/i }))
+    expect(await screen.findByText('Historial de enfrentamientos')).toBeInTheDocument()
   })
 
   it('shows the player stats table when player_stats is non-empty, for a finished match', async () => {
@@ -654,19 +721,22 @@ describe('PartidoPage', () => {
         },
       }),
     )
+    const user = userEvent.setup()
 
     renderPartidoPage()
 
+    await user.click(await screen.findByRole('tab', { name: /jugadores/i }))
     expect(await screen.findByText('Estadísticas de jugadores')).toBeInTheDocument()
     expect(screen.getByText('Bellingham')).toBeInTheDocument()
   })
 
   it('hides the player stats table when player_stats is empty', async () => {
     mockHappyPath(makeMatch({ player_stats: { home: [], away: [] } }))
+    const user = userEvent.setup()
 
     renderPartidoPage()
 
-    await screen.findByText('Estadísticas')
+    await user.click(await screen.findByRole('tab', { name: /jugadores/i }))
     expect(screen.queryByText('Estadísticas de jugadores')).not.toBeInTheDocument()
   })
 
@@ -685,6 +755,7 @@ describe('PartidoPage', () => {
 
     renderPartidoPageWithNavigator('/partido/42', 99)
 
+    await user.click(await screen.findByRole('tab', { name: /predicciones/i }))
     const homeInput = await screen.findByRole('spinbutton', { name: /1 · real madrid/i })
     expect(homeInput).toHaveValue(2) // match 42: 1/0.5 = 2.00
 

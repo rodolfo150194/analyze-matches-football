@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { apiClient } from '../../api/client'
-import type { MatchDetailFull } from './types'
+import type { MatchDetailFull, MatchTendencias, TendenciasVenue, TendenciasWindow } from './types'
 
 /**
  * Same query key shape as Home's `useMatchDetailQuery` (`features/home/api.ts`)
@@ -15,6 +15,25 @@ export function useMatchDetailFullQuery(matchId: number | null) {
   return useQuery({
     queryKey: ['match', matchId],
     queryFn: () => apiClient<MatchDetailFull>(`/matches/${matchId}/`),
+    enabled: matchId !== null,
+  })
+}
+
+/**
+ * `GET /matches/:id/tendencias/` — per-team trend stats over the last
+ * `last` matches, filtered by `venue`. `TendenciasTab` calls this once per
+ * side (home/away can have independent venue filters); react-query dedupes
+ * the request automatically when both sides happen to share the same
+ * `(last, venue)` key.
+ */
+export function useMatchTendenciasQuery(
+  matchId: number | null,
+  last: TendenciasWindow,
+  venue: TendenciasVenue,
+) {
+  return useQuery({
+    queryKey: ['match', matchId, 'tendencias', last, venue],
+    queryFn: () => apiClient<MatchTendencias>(`/matches/${matchId}/tendencias/`, { last, venue }),
     enabled: matchId !== null,
   })
 }

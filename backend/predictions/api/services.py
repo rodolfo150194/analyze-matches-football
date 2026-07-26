@@ -10,6 +10,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from predictions.models import Match, TeamStats, TeamTrend
+from predictions.views import calculate_standings
 
 
 def team_xg_trend(team, limit=6):
@@ -51,6 +52,17 @@ def upcoming_fixtures(team, limit=2):
     )
 
 
+def _result_letter(match, team_id):
+    """'W'/'D'/'L' for `team_id`'s result in `match`, or `None` if unplayed."""
+    result = match.result
+    if result is None:
+        return None
+    if result == 'D':
+        return 'D'
+    is_home = match.home_team_id == team_id
+    return 'W' if (result == 'H') == is_home else 'L'
+
+
 def team_form(team, limit=5):
     """Recent form string, e.g. "WWDLW" (oldest -> most recent).
 
@@ -68,16 +80,9 @@ def team_form(team, limit=5):
 
     letters = []
     for match in matches:
-        result = match.result
-        if result is None:
-            continue
-        is_home = match.home_team_id == team.id
-        if result == 'D':
-            letters.append('D')
-        elif (result == 'H') == is_home:
-            letters.append('W')
-        else:
-            letters.append('L')
+        letter = _result_letter(match, team.id)
+        if letter is not None:
+            letters.append(letter)
     return ''.join(letters)
 
 
@@ -147,11 +152,23 @@ TREND_MARKETS = {
 TREND_MARKET_KEYS = list(TREND_MARKETS.keys()) + ['win_streak', 'lose_streak']
 
 
-def _team_recent_pool(team_id, before_date, limit=TREND_FETCH_POOL):
-    """`team_id`'s last `limit` FINISHED matches strictly before `before_date`, most-recent-first."""
+def _team_recent_pool(team_id, before_date, limit=TREND_FETCH_POOL, venue='all'):
+    """`team_id`'s last `limit` FINISHED matches strictly before `before_date`, most-recent-first.
+
+    `venue` restricts which side `team_id` played on ('home'/'away') before
+    the `[:limit]` slice is applied, so e.g. "last 20 home matches" isn't
+    starved by away matches occupying slots in an all-venue pool.
+    """
+    if venue == 'home':
+        team_filter = Q(home_team_id=team_id)
+    elif venue == 'away':
+        team_filter = Q(away_team_id=team_id)
+    else:
+        team_filter = Q(home_team_id=team_id) | Q(away_team_id=team_id)
+
     return list(
         Match.objects.filter(
-            Q(home_team_id=team_id) | Q(away_team_id=team_id),
+            team_filter,
             status='FINISHED',
             utc_date__lt=before_date,
         ).order_by('-utc_date', '-id')[:limit]
@@ -297,3 +314,136 @@ def compute_trends_for_matches(matches):
             for key in TREND_MARKET_KEYS
         }
     return output
+
+
+# --- Tendencias detail (`GET /api/matches/:id/tendencias/`) -------------
+#
+# Per-team match-history breakdown (results, goals, cards, corners, form,
+# over/under distributions) over a team's last N FINISHED matches strictly
+# before kickoff, independent from the "trends" hit-rate markets above.
+TENDENCIAS_WINDOWS = (5, 10, 20)
+TENDENCIAS_VENUES = ('all', 'home', 'away')
+
+
+def _goal_distribution(goals):
+    """Over/under counts for a list of per-match goal counts (`over_X + under_X == len(goals)`)."""
+    n = len(goals)
+    return {
+        'at_least_1': sum(1 for g in goals if g >= 1),
+        'over_15': sum(1 for g in goals if g > 1.5),
+        'under_15': n - sum(1 for g in goals if g > 1.5),
+        'over_25': sum(1 for g in goals if g > 2.5),
+        'under_25': n - sum(1 for g in goals if g > 2.5),
+        'over_35': sum(1 for g in goals if g > 3.5),
+        'under_35': n - sum(1 for g in goals if g > 3.5),
+    }
+
+
+def _match_total_distribution(pool):
+    """Over/under counts on each match's combined `total_goals`, plus BTTS count, over `pool`."""
+    totals = [m.total_goals for m in pool]
+    n = len(totals)
+    return {
+        'over_15': sum(1 for t in totals if t > 1.5),
+        'under_15': n - sum(1 for t in totals if t > 1.5),
+        'over_25': sum(1 for t in totals if t > 2.5),
+        'under_25': n - sum(1 for t in totals if t > 2.5),
+        'over_35': sum(1 for t in totals if t > 3.5),
+        'under_35': n - sum(1 for t in totals if t > 3.5),
+        'btts': sum(1 for m in pool if m.both_teams_scored),
+    }
+
+
+def _covered_team_stat(pool, team_id, home_field, away_field):
+    """`{total, avg, matches}` for `team_id`'s `home_field`/`away_field` over covered matches in `pool`.
+
+    `None` when no match in `pool` has the stat populated for `team_id`'s side.
+    """
+    values = []
+    for match in pool:
+        is_home = match.home_team_id == team_id
+        value = getattr(match, home_field if is_home else away_field)
+        if value is not None:
+            values.append(value)
+
+    if not values:
+        return None
+
+    total = sum(values)
+    return {'total': total, 'avg': round(total / len(values), 2), 'matches': len(values)}
+
+
+def _ranks_for(competition, season):
+    """`{team_id: position}` from `calculate_standings(competition, season)`, one query set for both sides."""
+    return {row['team_id']: row['position'] for row in calculate_standings(competition, season)}
+
+
+def _team_tendencias(team_id, before_date, last, venue, rank):
+    """Tendencias block for `team_id` over its last `last` FINISHED matches (filtered by `venue`)."""
+    pool = _team_recent_pool(team_id, before_date, limit=last, venue=venue)
+    matches = len(pool)
+
+    wins = draws = losses = 0
+    clean_sheets = failed_to_score = 0
+    goals_for_total = goals_against_total = 0
+    scored = []
+    conceded = []
+
+    for match in pool:
+        is_home = match.home_team_id == team_id
+        goals_for = match.home_score if is_home else match.away_score
+        goals_against = match.away_score if is_home else match.home_score
+        goals_for_total += goals_for
+        goals_against_total += goals_against
+        scored.append(goals_for)
+        conceded.append(goals_against)
+        if goals_against == 0:
+            clean_sheets += 1
+        if goals_for == 0:
+            failed_to_score += 1
+
+        letter = _result_letter(match, team_id)
+        if letter == 'W':
+            wins += 1
+        elif letter == 'D':
+            draws += 1
+        elif letter == 'L':
+            losses += 1
+
+    form = [_result_letter(match, team_id) for match in pool[:5]][::-1]
+
+    return {
+        'team_id': team_id,
+        'rank': rank,
+        'matches': matches,
+        'wins': wins,
+        'draws': draws,
+        'losses': losses,
+        'goals_for': {
+            'total': goals_for_total,
+            'avg': round(goals_for_total / matches, 2) if matches else None,
+        },
+        'goals_against': {
+            'total': goals_against_total,
+            'avg': round(goals_against_total / matches, 2) if matches else None,
+        },
+        'clean_sheets': clean_sheets,
+        'failed_to_score': failed_to_score,
+        'yellow_cards': _covered_team_stat(pool, team_id, 'yellow_cards_home', 'yellow_cards_away'),
+        'corners': _covered_team_stat(pool, team_id, 'corners_home', 'corners_away'),
+        'form': form,
+        'goals_scored_distribution': _goal_distribution(scored),
+        'goals_conceded_distribution': _goal_distribution(conceded),
+        'match_totals': _match_total_distribution(pool),
+    }
+
+
+def match_tendencias(match, last=10, venue='all'):
+    """Home/away tendencias payload for `match`, over each team's last `last` FINISHED matches."""
+    ranks = _ranks_for(match.competition, match.season)
+    return {
+        'last': last,
+        'venue': venue,
+        'home': _team_tendencias(match.home_team_id, match.utc_date, last, venue, ranks.get(match.home_team_id)),
+        'away': _team_tendencias(match.away_team_id, match.utc_date, last, venue, ranks.get(match.away_team_id)),
+    }

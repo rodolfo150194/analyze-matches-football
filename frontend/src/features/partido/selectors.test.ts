@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import {
   bestBookmakerPrice,
   matchStatRows,
-  prepartidoRows,
   splitTimelineByHalf,
   statBarPct,
   timelineEntries,
@@ -123,18 +122,6 @@ describe('matchStatRows', () => {
 
     expect(row?.home).toBe(11)
     expect(row?.away).toBe(13)
-  })
-})
-
-describe('prepartidoRows', () => {
-  it('returns 3 rows, all N/D — no per-team season aggregate in this endpoint', () => {
-    const rows = prepartidoRows()
-
-    expect(rows).toHaveLength(3)
-    for (const row of rows) {
-      expect(row.home).toBeNull()
-      expect(row.away).toBeNull()
-    }
   })
 })
 

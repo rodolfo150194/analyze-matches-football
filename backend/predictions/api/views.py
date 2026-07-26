@@ -25,7 +25,10 @@ from .serializers import (
     PredictionListSerializer, StandingRowSerializer, TeamProfileSerializer,
     TeamSearchSerializer,
 )
-from .services import compute_trends_for_matches, current_team_stats, team_form, team_xg_trend
+from .services import (
+    TENDENCIAS_VENUES, TENDENCIAS_WINDOWS, compute_trends_for_matches, current_team_stats,
+    match_tendencias, team_form, team_xg_trend,
+)
 from .services import upcoming_fixtures as get_upcoming_fixtures
 
 logger = logging.getLogger(__name__)
@@ -204,6 +207,25 @@ class MatchViewSet(ReadOnlyModelViewSet):
 
         matches = list(self.get_queryset())
         return Response(compute_trends_for_matches(matches))
+
+    @action(detail=True, methods=['get'], url_path='tendencias')
+    def tendencias(self, request, pk=None):
+        """Per-team match-history breakdown: `GET /api/matches/:id/tendencias/?last=&venue=`.
+
+        See `services.match_tendencias` for the window/venue semantics.
+        """
+        match = self.get_object()
+
+        last_param = request.query_params.get('last', str(TENDENCIAS_WINDOWS[1]))
+        if last_param not in {str(window) for window in TENDENCIAS_WINDOWS}:
+            raise ValidationError({'last': f'Must be one of {list(TENDENCIAS_WINDOWS)}.'})
+        last = int(last_param)
+
+        venue = request.query_params.get('venue', 'all')
+        if venue not in TENDENCIAS_VENUES:
+            raise ValidationError({'venue': f'Must be one of {sorted(TENDENCIAS_VENUES)}.'})
+
+        return Response(match_tendencias(match, last=last, venue=venue))
 
 
 class TeamViewSet(mixins.RetrieveModelMixin, mixins.ListModelMixin, GenericViewSet):

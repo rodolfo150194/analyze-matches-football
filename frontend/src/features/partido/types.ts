@@ -172,3 +172,59 @@ export interface MatchDetailFull extends MatchDetail {
   head_to_head: HeadToHead
   player_stats: PlayerStatsBySide
 }
+
+export type TendenciasVenue = 'all' | 'home' | 'away'
+export type TendenciasWindow = 5 | 10 | 20
+
+export interface TendenciasGoalStat {
+  total: number
+  avg: number | null
+}
+
+export type TendenciasCoverageStat = { total: number; avg: number; matches: number } | null
+
+export interface TendenciasGoalDistribution {
+  at_least_1: number
+  over_15: number
+  under_15: number
+  over_25: number
+  under_25: number
+  over_35: number
+  under_35: number
+}
+
+export interface TendenciasMatchTotals {
+  over_15: number
+  under_15: number
+  over_25: number
+  under_25: number
+  over_35: number
+  under_35: number
+  btts: number
+}
+
+export interface TendenciasTeamBlock {
+  team_id: number
+  rank: number | null
+  matches: number
+  wins: number
+  draws: number
+  losses: number
+  goals_for: TendenciasGoalStat
+  goals_against: TendenciasGoalStat
+  clean_sheets: number
+  failed_to_score: number
+  yellow_cards: TendenciasCoverageStat
+  corners: TendenciasCoverageStat
+  form: ('W' | 'D' | 'L')[]
+  goals_scored_distribution: TendenciasGoalDistribution
+  goals_conceded_distribution: TendenciasGoalDistribution
+  match_totals: TendenciasMatchTotals
+}
+
+export interface MatchTendencias {
+  last: TendenciasWindow
+  venue: TendenciasVenue
+  home: TendenciasTeamBlock
+  away: TendenciasTeamBlock
+}
