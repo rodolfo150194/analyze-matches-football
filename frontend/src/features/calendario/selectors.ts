@@ -2,6 +2,7 @@ export interface DateChip {
   dateKey: string
   weekdayLabel: string
   dayNumber: number
+  monthLabel: string
 }
 
 /**
@@ -48,6 +49,7 @@ export function dateRangeChips(centerDate: Date, daysBefore: number, daysAfter: 
         .replace('.', '')
         .toUpperCase(),
       dayNumber: day.getDate(),
+      monthLabel: day.toLocaleDateString('es-ES', { month: 'short' }).replace('.', ''),
     }
   })
 }

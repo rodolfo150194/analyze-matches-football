@@ -153,26 +153,25 @@ export interface MatchTrendBadge {
 }
 
 /**
- * The single strongest market (highest rate) where either team clears
- * `STRONG_TREND_THRESHOLD`, or `null` if none does / trends haven't loaded
- * yet for this match.
+ * Every market where either team clears `STRONG_TREND_THRESHOLD`, sorted by
+ * rate descending. Empty array if none does / trends haven't loaded yet.
  */
-export function matchStrongTrendBadge(
+export function matchStrongTrendBadges(
   match: MatchListItem,
   trendsByMatch: MatchTrendsByMatch,
-): MatchTrendBadge | null {
+): MatchTrendBadge[] {
   const matchTrends = trendsByMatch[match.id]
-  if (!matchTrends) return null
+  if (!matchTrends) return []
 
-  let best: MatchTrendBadge | null = null
+  const badges: MatchTrendBadge[] = []
   for (const { key, label } of BADGE_MARKETS) {
     const { home, away } = matchTrends[key]
     const rate = Math.max(home ?? 0, away ?? 0)
-    if (rate >= STRONG_TREND_THRESHOLD && (best === null || rate > best.rate)) {
-      best = { label, rate }
+    if (rate >= STRONG_TREND_THRESHOLD) {
+      badges.push({ label, rate })
     }
   }
-  return best
+  return badges.sort((a, b) => b.rate - a.rate)
 }
 
 export interface MatchTrendIndicator {

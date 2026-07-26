@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useLayoutEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useLeaguesQuery } from '../../api/leagues'
 import { TeamCrest } from '../../components/TeamCrest'
@@ -12,7 +12,7 @@ import {
   filterCountryGroupsByTrend,
   groupCompetitionsByCountry,
   groupMatchesByCountryLeague,
-  matchStrongTrendBadge,
+  matchStrongTrendBadges,
   matchTrendIndicator,
 } from './selectors'
 import type { TrendMarketKey } from './types'
@@ -21,8 +21,27 @@ function formatLongDate(dateKey: string): string {
   return fromDateKey(dateKey).toLocaleDateString('es-ES', { day: 'numeric', month: 'long' })
 }
 
+// Measured (not hardcoded) because the sticky app header wraps to a taller
+// two-row layout on narrower widths — a fixed pixel guess would leave a gap
+// or an overlap depending on viewport width.
+function useHeaderHeight(): number {
+  const [height, setHeight] = useState(0)
+
+  useLayoutEffect(() => {
+    const header = document.querySelector('header')
+    if (!header) return
+
+    const observer = new ResizeObserver(([entry]) => setHeight(entry.contentRect.height))
+    observer.observe(header)
+    return () => observer.disconnect()
+  }, [])
+
+  return height
+}
+
 export function HomePage() {
   const navigate = useNavigate()
+  const headerHeight = useHeaderHeight()
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
   const [selectedDate, setSelectedDate] = useState(() => toDateKey(new Date()))
   const isToday = selectedDate === toDateKey(new Date())
@@ -80,17 +99,21 @@ export function HomePage() {
   }
 
   return (
-    <div className="mx-auto max-w-7xl px-6 py-10 sm:px-10 sm:py-14">
-      <h2 className="mb-6 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
-        {isToday ? 'Partidos de hoy' : `Partidos del ${formatLongDate(selectedDate)}`}
-      </h2>
+    <div className="w-full">
+      <CompetitionsSidebar
+        countryGroups={allCountryGroups}
+        matchCounts={matchCounts}
+        topOffset={headerHeight}
+      />
 
-      <DateStrip selectedDate={selectedDate} onSelectDate={setSelectedDate} />
+      <div className="px-6 py-10 sm:px-10 sm:py-14 lg:pl-[19rem] lg:pr-10">
+        <h2 className="mb-6 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
+          {isToday ? 'Partidos de hoy' : `Partidos del ${formatLongDate(selectedDate)}`}
+        </h2>
 
-      <TrendFilter activeTrend={activeTrend} onSelectTrend={setActiveTrend} />
+        <DateStrip selectedDate={selectedDate} onSelectDate={setSelectedDate} />
 
-      <div className="flex items-start gap-10">
-        <CompetitionsSidebar countryGroups={allCountryGroups} matchCounts={matchCounts} />
+        <TrendFilter activeTrend={activeTrend} onSelectTrend={setActiveTrend} />
 
         {trendsLoading ? (
           <p className="text-sm text-text-secondary">Cargando tendencias…</p>
@@ -103,7 +126,7 @@ export function HomePage() {
                 : 'No hay partidos programados para este día.'}
           </p>
         ) : (
-          <div className="flex min-w-0 flex-1 flex-col gap-12">
+          <div className="flex flex-col gap-12">
             {visibleCountryGroups.map((countryGroup) => (
               <section key={countryGroup.country}>
                 <div className="mb-5 flex items-center gap-2">
@@ -150,7 +173,7 @@ export function HomePage() {
                                 ? matchTrendIndicator(match, trendsByMatch, activeTrend)
                                 : null
                             }
-                            badge={matchStrongTrendBadge(match, trendsByMatch)}
+                            badges={matchStrongTrendBadges(match, trendsByMatch)}
                           />
                         ))}
                       </div>
