@@ -326,6 +326,20 @@ class Command(BaseCommand):
         ApiFootballSyncState rows are written; coverage is still probed (so
         the dry-run report reflects real API state) and logged instead of
         persisted.
+
+        `--resume`: this action had NO resume support at all until now --
+        every run re-fetched `/leagues?id=X` for every competition AND
+        re-probed `/leagues` coverage for every (competition, season) pair,
+        unconditionally, even though both are effectively static (a
+        competition's name/logo/country and a season's stats coverage flag
+        do not change once set). That made `full --resume` not actually
+        resumable end-to-end: the `leagues` phase always ran in full even
+        when only `detail`/`fixtures` needed to continue. With `--resume`:
+        league info is skipped when the `Competition` row already has
+        `api_football_id` set (reused as-is, mirrors how `run_fixtures`
+        already reuses an existing `Competition`), and the coverage probe is
+        skipped per (competition, season) pair when an
+        `ApiFootballSyncState(phase='fixtures')` row already exists for it.
         """
         for code in competitions:
             if code not in self.api.LEAGUE_MAP:
@@ -335,42 +349,62 @@ class Command(BaseCommand):
                 continue
 
             league_id = self.api.LEAGUE_MAP[code]
-            try:
-                info = self.api.get_league_info(league_id) or {}
-            except DailyQuotaExhausted:
-                self.stdout.write(self.style.WARNING(
-                    f"Daily quota exhausted while fetching league info for "
-                    f"{code}; halting 'leagues' sync for this run."
-                ))
-                # Same "budget exhaustion is global" pattern as the coverage
-                # check below: no season/competition context exists yet at
-                # this point to attach a checkpoint to, so a clean return is
-                # the whole story here.
-                return
 
-            if dry_run:
-                competition = Competition.objects.filter(code=code).first()
+            competition = None
+            if resume:
+                competition = Competition.objects.filter(
+                    code=code, api_football_id__isnull=False,
+                ).first()
+
+            if competition is not None:
                 self.stdout.write(
-                    f"[dry-run] Would upsert Competition "
-                    f"{info.get('name') or code} ({code}) -> api_football_id={league_id}"
+                    f"[resume] Skipping league info for {code}: already seeded"
                 )
             else:
-                competition, created = Competition.objects.update_or_create(
-                    code=code,
-                    defaults={
-                        'api_football_id': league_id,
-                        'name': info.get('name') or code,
-                        'country': info.get('country_name') or '',
-                        'country_code': info.get('country_code'),
-                        'country_flag': info.get('country_flag'),
-                        'league_type': info.get('type'),
-                        'logo_url': info.get('logo'),
-                    },
-                )
-                verb = 'Created' if created else 'Updated'
-                self.stdout.write(self.style.SUCCESS(f"{verb} Competition {competition.name} ({code})"))
+                try:
+                    info = self.api.get_league_info(league_id) or {}
+                except DailyQuotaExhausted:
+                    self.stdout.write(self.style.WARNING(
+                        f"Daily quota exhausted while fetching league info for "
+                        f"{code}; halting 'leagues' sync for this run."
+                    ))
+                    # Same "budget exhaustion is global" pattern as the coverage
+                    # check below: no season/competition context exists yet at
+                    # this point to attach a checkpoint to, so a clean return is
+                    # the whole story here.
+                    return
+
+                if dry_run:
+                    competition = Competition.objects.filter(code=code).first()
+                    self.stdout.write(
+                        f"[dry-run] Would upsert Competition "
+                        f"{info.get('name') or code} ({code}) -> api_football_id={league_id}"
+                    )
+                else:
+                    competition, created = Competition.objects.update_or_create(
+                        code=code,
+                        defaults={
+                            'api_football_id': league_id,
+                            'name': info.get('name') or code,
+                            'country': info.get('country_name') or '',
+                            'country_code': info.get('country_code'),
+                            'country_flag': info.get('country_flag'),
+                            'league_type': info.get('type'),
+                            'logo_url': info.get('logo'),
+                        },
+                    )
+                    verb = 'Created' if created else 'Updated'
+                    self.stdout.write(self.style.SUCCESS(f"{verb} Competition {competition.name} ({code})"))
 
             for season in seasons:
+                if resume and ApiFootballSyncState.objects.filter(
+                    competition=competition, season=season, phase='fixtures',
+                ).exists():
+                    self.stdout.write(
+                        f"[resume] Skipping {code} {season}: coverage already probed"
+                    )
+                    continue
+
                 try:
                     coverage_ok = self.api.get_league_coverage(league_id, season)
                 except DailyQuotaExhausted:
@@ -1060,22 +1094,33 @@ class Command(BaseCommand):
         that `Team` row.
 
         Sourced from `/teams?id=` (NOT `/venues`, which has no `team`
-        filter -- see `APIFootball.get_team_venue` docstring), so this is
-        one request per team, same cost/no-checkpoint shape as
-        `run_coachs`/`run_team_stats` (`Team.pk` is the natural idempotency
-        key here, no separate model to upsert into).
+        filter -- see `APIFootball.get_team_venue` docstring).
+
+        Unlike `coachs`/`team_stats` (whose underlying data genuinely
+        changes over a season -- new manager, updated form -- so a full
+        re-fetch every run is correct, not wasteful), a team's venue almost
+        never changes. `Team.venue_synced_at` is the idempotency sentinel
+        (same pattern as `Match.odds_synced_at`/`stats_synced_at`): teams
+        that already have it set are excluded from the fetch loop
+        UNCONDITIONALLY (not gated behind `--resume`, same as `run_odds`/
+        `run_detail`) -- found unset/dead here (venue was being re-fetched
+        for every team on every run despite the field's own name implying
+        otherwise), same bug class as `run_players` re-paging everything
+        every run.
 
         Part of `run_full` (appended at the end, 2026-07-23 -- see
         `run_full`'s docstring).
         """
         for code, competition in self._iter_competitions(competitions):
             for season in seasons:
-                teams = self._teams_in(competition, season)
+                all_teams = self._teams_in(competition, season)
+                teams = all_teams.filter(venue_synced_at__isnull=True)
+                already_synced = all_teams.count() - teams.count()
 
                 if dry_run:
                     self.stdout.write(
                         f"[dry-run] Would fetch venue for {teams.count()} teams "
-                        f"in {code} {season}"
+                        f"in {code} {season} ({already_synced} already synced)"
                     )
                     continue
 
@@ -1268,15 +1313,36 @@ class Command(BaseCommand):
         `/players` is paginated (20/page); `page` loops until
         `paging.total` per (competition, season), same DailyQuotaExhausted
         handling as the other actions.
+
+        `--resume`: without it, every run re-pages `/players` from page 1
+        for every (competition, season) pair even if it was already fully
+        synced before -- unlike `detail`/`fixtures`, pagination has no
+        per-entity sentinel to skip already-fetched pages, so a plain re-run
+        always re-requests everything. With `--resume`, an
+        `ApiFootballSyncState(phase='players')` checkpoint is written once a
+        pair finishes paging, and a pair already `STATUS_COMPLETED` is
+        skipped entirely on the next run (same pattern as `detail`/
+        `fixtures`).
         """
         for code, competition in self._iter_competitions(competitions):
             league_id = self.api.LEAGUE_MAP[code]
 
             for season in seasons:
+                if resume:
+                    existing_state = ApiFootballSyncState.objects.filter(
+                        competition=competition, season=season, phase='players',
+                    ).first()
+                    if existing_state and existing_state.status == ApiFootballSyncState.STATUS_COMPLETED:
+                        self.stdout.write(
+                            f"[resume] Skipping {code} {season}: players already COMPLETED"
+                        )
+                        continue
+
                 page = 1
                 total_pages = None
                 players_seen = 0
                 stints_written = 0
+                quota_exhausted = False
 
                 while total_pages is None or page <= total_pages:
                     try:
@@ -1287,7 +1353,8 @@ class Command(BaseCommand):
                             f"{code} {season} (page {page}); halting 'players' "
                             f"sync for this run."
                         ))
-                        return
+                        quota_exhausted = True
+                        break
 
                     total_pages = (response.get('paging') or {}).get('total', page)
                     entries = response.get('response') or []
@@ -1317,11 +1384,33 @@ class Command(BaseCommand):
 
                     page += 1
 
-                if not dry_run:
-                    self.stdout.write(
-                        f"  {code} {season}: {players_seen} jugadores, "
-                        f"{stints_written} filas de PlayerStats"
+                if dry_run:
+                    continue
+
+                if quota_exhausted:
+                    ApiFootballSyncState.objects.update_or_create(
+                        competition=competition, season=season, phase='players',
+                        defaults={
+                            'total_fixtures': total_pages,
+                            'processed_fixtures': players_seen,
+                            'status': ApiFootballSyncState.STATUS_HALTED_BUDGET,
+                        },
                     )
+                    return
+
+                ApiFootballSyncState.objects.update_or_create(
+                    competition=competition, season=season, phase='players',
+                    defaults={
+                        'total_fixtures': total_pages,
+                        'processed_fixtures': players_seen,
+                        'status': ApiFootballSyncState.STATUS_COMPLETED,
+                    },
+                )
+
+                self.stdout.write(
+                    f"  {code} {season}: {players_seen} jugadores, "
+                    f"{stints_written} filas de PlayerStats"
+                )
 
     def _upsert_player(self, player_fields, stints):
         """Upsert Player identity. `team` se toma del ultimo stint de esta
@@ -1415,9 +1504,10 @@ class Command(BaseCommand):
         this is a handful of cheap requests per (competition, season) pair
         (4, one per ranking) rather than a page loop, and no
         `ApiFootballSyncState` checkpoint is written here: `ApiFootballSyncState.
-        PHASE_CHOICES` only covers `fixtures`/`detail` (the two actions that
+        PHASE_CHOICES` covers `fixtures`/`detail`/`players` (the actions that
         actually page through a large, budget-sensitive result set and need
-        a resumable cursor); re-running `topstats` in full is idempotent via
+        a resumable cursor); `topstats` has no pagination to resume, so
+        re-running it in full is idempotent via
         `Player.api_id`/`PlayerStats`'s own `unique_together`, same rationale
         already documented on `run_standings`/`run_team_stats`/`run_coachs`.
         `--resume` is accepted here (for signature consistency with every

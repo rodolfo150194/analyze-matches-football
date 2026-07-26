@@ -335,6 +335,7 @@ class ApiFootballSyncState(models.Model):
     PHASE_CHOICES = [
         ('fixtures', 'Fixtures'),
         ('detail', 'Detail'),
+        ('players', 'Players'),
     ]
 
     # Tri-state (+1) status: distinguishes "never started" from "halted for
