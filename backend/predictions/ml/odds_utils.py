@@ -3,8 +3,7 @@ Betting odds utilities: de-vig, edge calculation, CLV.
 
 Shared by:
   - backtest (honest edge vs real market odds)
-  - get_odds (value bet detection without margin noise)
-  - ensemble.ValueBetDetector (fix broken field reference)
+  - value_bets (value bet detection without margin noise)
 
 Key concepts
 ------------

@@ -1009,7 +1009,7 @@ class APIFootball:
 
     # Mapeo bookmaker.name -> prefijo de campo, mismos dos bookmakers y
     # mismo naming (b365_/pinnacle_) que ya usa MatchOdds para Football-
-    # Data.co.uk (asi odds_utils/ValueBetDetector no necesitan adaptarse
+    # Data.co.uk (asi odds_utils no necesita adaptarse
     # para consumir esta fuente). Verificado contra una respuesta real de
     # /odds (fixture 1591936, 13 bookmakers) antes de escribir esta tabla,
     # no asumido de la documentacion -- ver

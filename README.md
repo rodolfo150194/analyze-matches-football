@@ -225,28 +225,6 @@ python manage.py reimport_matchday --competition PL --seasons 2024 --force
 - `import_sofascore_complete --all-data`: Imports **everything** (teams, matches, players, stats, standings)
 - `reimport_matchday`: Re-imports **only match-level data** (stats, lineups, incidents) for existing matches
 
-### Value Bet Analysis
-
-Requires `API_KEY_ODDS` environment variable.
-
-```bash
-# Basic analysis
-python manage.py get_odds --days 7 --competitions PL,PD
-
-# With custom parameters
-python manage.py get_odds \
-    --days 7 \
-    --competitions PL,PD \
-    --bankroll 2000 \
-    --kelly 0.33 \
-    --min-edge 0.05
-```
-
-**Parameters:**
-- `--bankroll`: Bankroll for stake calculations (default: 1000)
-- `--kelly`: Kelly fraction for stake sizing (default: 0.25)
-- `--min-edge`: Minimum edge threshold (default: 0.03 = 3%)
-
 ## Competition Codes
 
 | Code | League |
@@ -326,7 +304,6 @@ Located in `predictions/management/commands/`:
 **Machine Learning:**
 - `train_models.py` - Train prediction models
 - `predict.py` - Generate predictions
-- `get_odds.py` - Value bet analysis
 
 **Utilities:**
 - `consolidate_teams.py` - Merge duplicate teams (exact name matching)
@@ -345,9 +322,6 @@ python manage.py calculate_stats --competitions PL,PD,BL1,SA,FL1
 
 # 3. Generate predictions
 python manage.py predict --days 7 --competitions PL,PD,BL1,SA,FL1
-
-# 4. Analyze value bets
-python manage.py get_odds --days 7 --competitions PL,PD,BL1,SA,FL1 --min-edge 0.03
 ```
 
 ## Web Interface

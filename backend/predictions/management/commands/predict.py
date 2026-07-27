@@ -3,7 +3,6 @@ Comando Django para generar predicciones de partidos próximos
 Uso:
   python manage.py predict --days 7 --method ml
   python manage.py predict --days 7 --method ensemble
-  python manage.py predict --days 7 --method ensemble --find-value
 """
 
 from django.core.management.base import BaseCommand
@@ -35,24 +34,11 @@ class Command(BaseCommand):
             choices=['ml', 'ensemble'],
             help='Método de predicción: ml (solo ML) o ensemble (ML + Poisson)'
         )
-        parser.add_argument(
-            '--find-value',
-            action='store_true',
-            help='Buscar value bets comparando con odds de bookmakers'
-        )
-        parser.add_argument(
-            '--min-edge',
-            type=float,
-            default=0.05,
-            help='Edge mínimo para value bets (default: 0.05 = 5%%)'
-        )
 
     def handle(self, *args, **options):
         days = options['days']
         competitions = options['competitions'].split(',')
         method = options['method']
-        find_value = options['find_value']
-        min_edge = options['min_edge']
 
         self.stdout.write("="*70)
         self.stdout.write(self.style.SUCCESS('GENERACIÓN DE PREDICCIONES'))
@@ -60,8 +46,6 @@ class Command(BaseCommand):
         self.stdout.write(f"Próximos {days} días")
         self.stdout.write(f"Competiciones: {', '.join(competitions)}")
         self.stdout.write(f"Método: {method.upper()}")
-        if find_value:
-            self.stdout.write(f"Buscando value bets (edge mínimo: {min_edge:.1%})")
         self.stdout.write("")
 
         # Obtener partidos próximos
@@ -103,7 +87,7 @@ class Command(BaseCommand):
                 self.stdout.write(self.style.SUCCESS('Modelos ML cargados exitosamente'))
 
             elif method == 'ensemble':
-                from predictions.ml.ensemble import EnsemblePredictor, ValueBetDetector
+                from predictions.ml.ensemble import EnsemblePredictor
 
                 predictor = EnsemblePredictor(
                     ml_weight=0.70,  # 70% ML, 30% Poisson para resultados
@@ -111,15 +95,10 @@ class Command(BaseCommand):
                 )
                 self.stdout.write(self.style.SUCCESS('Ensemble predictor inicializado (ML + Dixon-Coles)'))
 
-                if find_value:
-                    value_detector = ValueBetDetector(predictor, min_edge=min_edge)
-                    self.stdout.write(self.style.SUCCESS(f'Value bet detector activado (edge min: {min_edge:.1%})'))
-
             self.stdout.write("")
 
             # Generar predicciones
             predictions_created = 0
-            value_bets_found = 0
 
             for match in upcoming_matches:
                 try:
@@ -234,26 +213,6 @@ class Command(BaseCommand):
                             f"(Total: {lambda_home + lambda_away:.2f})"
                         )
 
-                    # Buscar value bets si está activado
-                    if find_value and method == 'ensemble':
-                        try:
-                            value_bets = value_detector.find_value_bets(match)
-                            if value_bets:
-                                value_bets_found += len(value_bets)
-                                self.stdout.write(self.style.SUCCESS(
-                                    f"  >>> VALUE BETS ENCONTRADAS: {len(value_bets)}"
-                                ))
-                                for vb in value_bets:
-                                    self.stdout.write(
-                                        f"      {vb['market'].upper()}: "
-                                        f"Edge {vb['edge']:.1%} | "
-                                        f"Model {vb['model_prob']:.2%} vs Book {vb['implied_prob']:.2%} | "
-                                        f"Odds {vb['odds']:.2f} | "
-                                        f"Stake sugerido: {vb['recommended_stake']:.1f}%"
-                                    )
-                        except Exception as ve:
-                            pass  # Silenciar errores de value bet para no interrumpir
-
                 except Exception as e:
                     self.stdout.write(self.style.ERROR(f"  Error en predicción: {e}"))
                     import traceback
@@ -263,8 +222,6 @@ class Command(BaseCommand):
             self.stdout.write("")
             self.stdout.write("="*70)
             self.stdout.write(self.style.SUCCESS(f'Total predicciones generadas: {predictions_created}'))
-            if find_value and value_bets_found > 0:
-                self.stdout.write(self.style.SUCCESS(f'Value bets encontradas: {value_bets_found}'))
             self.stdout.write("="*70)
 
         except ImportError as e:
