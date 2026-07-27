@@ -1144,6 +1144,195 @@ class SyncScheduledCoreLogicTest(TestCase):
 
 
 # ============================================================================
+# sdd/player-stat-sync-coverage: NORMALIZE_PLAYERS_LOOKBACK_DAYS setting
+# (Phase 1), --since-days on normalize_match_players (Phase 2), and the
+# events/lineups/players normalizer chain wired into sync_scheduled
+# (Phase 3). See sdd/player-stat-sync-coverage/spec and /design for the
+# full rationale.
+# ============================================================================
+
+
+class NormalizePlayersLookbackSettingTest(TestCase):
+    """Phase 1 task 1.1: settings.NORMALIZE_PLAYERS_LOOKBACK_DAYS exists and
+    defaults to 7 (mirrors SyncScheduledSettingsTest's pattern)."""
+
+    def test_settings_module_defines_normalize_players_lookback_days_default_7(self):
+        from django.conf import settings
+
+        self.assertTrue(hasattr(settings, 'NORMALIZE_PLAYERS_LOOKBACK_DAYS'))
+        self.assertEqual(settings.NORMALIZE_PLAYERS_LOOKBACK_DAYS, 7)
+
+
+def _players_data_row(player_api_id, shots):
+    return [{
+        'team': {'id': 1},
+        'players': [{
+            'player': {'id': player_api_id},
+            'statistics': [{
+                'games': {'rating': '7.0', 'minutes': 90},
+                'shots': {'total': shots, 'on': shots},
+            }],
+        }],
+    }]
+
+
+class NormalizeMatchPlayersSinceDaysTest(TestCase):
+    """Phase 2 tasks 2.1-2.4: --since-days filters on Match.utc_date, applied
+    AFTER --competitions and BEFORE --limit (spec: 'Lookback-window scoping
+    for player-stat normalization')."""
+
+    def setUp(self):
+        self.competition = Competition.objects.create(
+            code='PL', api_football_id=39, name='Premier League', country='England'
+        )
+        self.home = Team.objects.create(api_id=33, name='Manchester City', short_name='Man City', tla='MCI')
+        self.away = Team.objects.create(api_id=34, name='Liverpool', short_name='Liverpool', tla='LIV')
+        self.player = Player.objects.create(
+            name='Erling Haaland', short_name='Haaland', api_id=1001, position='FW'
+        )
+
+        self.recent_match = Match.objects.create(
+            api_id=901, competition=self.competition, season=2025,
+            home_team=self.home, away_team=self.away, status='FINISHED',
+            utc_date=timezone.now() - timedelta(days=1),
+            players_data=_players_data_row(1001, shots=5),
+        )
+        self.old_match = Match.objects.create(
+            api_id=902, competition=self.competition, season=2025,
+            home_team=self.home, away_team=self.away, status='FINISHED',
+            utc_date=timezone.now() - timedelta(days=30),
+            players_data=_players_data_row(1001, shots=7),
+        )
+        self.recent_mps = MatchPlayerStats.objects.create(
+            match=self.recent_match, player=self.player, team=self.home,
+        )
+        self.old_mps = MatchPlayerStats.objects.create(
+            match=self.old_match, player=self.player, team=self.home,
+        )
+
+    def test_since_days_only_updates_matches_inside_window(self):
+        call_command('normalize_match_players', '--since-days', '7')
+
+        self.recent_mps.refresh_from_db()
+        self.old_mps.refresh_from_db()
+        self.assertEqual(self.recent_mps.shots, 5)
+        self.assertEqual(self.old_mps.shots, 0)
+
+    def test_without_since_days_processes_regardless_of_age(self):
+        call_command('normalize_match_players')
+
+        self.recent_mps.refresh_from_db()
+        self.old_mps.refresh_from_db()
+        self.assertEqual(self.recent_mps.shots, 5)
+        self.assertEqual(self.old_mps.shots, 7)
+
+    def test_since_days_zero_behaves_as_unbounded(self):
+        call_command('normalize_match_players', '--since-days', '0')
+
+        self.recent_mps.refresh_from_db()
+        self.old_mps.refresh_from_db()
+        self.assertEqual(self.recent_mps.shots, 5)
+        self.assertEqual(self.old_mps.shots, 7)
+
+    def test_since_days_with_limit_together_does_not_raise(self):
+        """Ordering constraint: --since-days must filter BEFORE --limit
+        slices the queryset, or Django raises 'Cannot filter a query once a
+        slice has been taken'."""
+        call_command('normalize_match_players', '--since-days', '7', '--limit', '1')
+
+        self.recent_mps.refresh_from_db()
+        self.old_mps.refresh_from_db()
+        self.assertEqual(self.recent_mps.shots, 5)
+        self.assertEqual(self.old_mps.shots, 0)
+
+
+class SyncScheduledNormalizerChainTest(TestCase):
+    """Phase 3 tasks 3.1-3.4: normalize_match_events/lineups/players wired
+    into sync_scheduled's post-action normalization step, in that exact
+    order after normalize_match_odds, each error-isolated (spec: 'Chain
+    execution order and failure isolation')."""
+
+    def setUp(self):
+        self.competition = Competition.objects.create(
+            code='PL', api_football_id=39, name='Premier League', country='England'
+        )
+        ApiFootballSyncState.objects.create(
+            competition=self.competition, season=2024, phase='fixtures',
+        )
+
+        self.sync_cmd_patcher = mock.patch(
+            'predictions.management.commands.sync_scheduled.SyncApifootballCommand'
+        )
+        mock_sync_cmd_class = self.sync_cmd_patcher.start()
+        self.addCleanup(self.sync_cmd_patcher.stop)
+        self.mock_cmd = mock_sync_cmd_class.return_value
+
+        self.api_patcher = mock.patch(
+            'predictions.management.commands.sync_scheduled.APIFootball'
+        )
+        self.api_patcher.start()
+        self.addCleanup(self.api_patcher.stop)
+
+        self.call_command_patcher = mock.patch(
+            'predictions.management.commands.sync_scheduled.call_command'
+        )
+        self.mock_call_command = self.call_command_patcher.start()
+        self.addCleanup(self.call_command_patcher.stop)
+
+    @override_settings(SYNC_SEASON='2024')
+    def test_normalizer_chain_runs_in_fixed_order_after_odds(self):
+        call_command('sync_scheduled')
+
+        names = [c.args[0] for c in self.mock_call_command.call_args_list]
+        self.assertEqual(names, [
+            'normalize_match_odds', 'normalize_match_events',
+            'normalize_match_lineups', 'normalize_match_players',
+        ])
+
+    @override_settings(SYNC_SEASON='2024', NORMALIZE_PLAYERS_LOOKBACK_DAYS=3)
+    def test_normalizer_chain_kwargs_scoped_by_competitions_and_dry_run(self):
+        call_command('sync_scheduled')
+
+        for call in self.mock_call_command.call_args_list:
+            self.assertEqual(call.kwargs['competitions'], 'PL')
+            self.assertEqual(call.kwargs['dry_run'], False)
+
+        players_call = next(
+            c for c in self.mock_call_command.call_args_list
+            if c.args[0] == 'normalize_match_players'
+        )
+        self.assertEqual(players_call.kwargs['since_days'], 3)
+
+    @override_settings(SYNC_SEASON='2024')
+    def test_normalizer_exception_isolated_others_still_run(self):
+        """spec: a failure in normalize_match_events must not block
+        normalize_match_lineups/normalize_match_players or _refresh_trends
+        in the same tick."""
+        def _side_effect(name, **kwargs):
+            if name == 'normalize_match_events':
+                raise RuntimeError('boom')
+        self.mock_call_command.side_effect = _side_effect
+
+        call_command('sync_scheduled')  # must not raise
+
+        names = [c.args[0] for c in self.mock_call_command.call_args_list]
+        self.assertEqual(names, [
+            'normalize_match_odds', 'normalize_match_events',
+            'normalize_match_lineups', 'normalize_match_players',
+        ])
+        self.mock_cmd._refresh_trends.assert_called_once()
+
+    @override_settings(SYNC_SEASON='2024')
+    def test_dry_run_forwarded_to_all_four_normalizers_and_skips_trend_refresh(self):
+        call_command('sync_scheduled', '--dry-run')
+
+        self.assertEqual(len(self.mock_call_command.call_args_list), 4)
+        for call in self.mock_call_command.call_args_list:
+            self.assertEqual(call.kwargs['dry_run'], True)
+        self.mock_cmd._refresh_trends.assert_not_called()
+
+
+# ============================================================================
 # PR3a review fix-pass (post-hoc, same batch): items found by an independent
 # fresh-context review of the PR3a diff. See
 # sdd/apifootball-base-restructure/apply-progress-pr3a (engram) for the

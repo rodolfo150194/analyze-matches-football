@@ -5,11 +5,16 @@ competitions resueltos automaticamente, sin intervencion humana
 (sdd/live-match-sync). Pensado para correr en loop desde el servicio
 `scheduler` de docker-compose (ver design ADR-1..ADR-4).
 
-Despues de 'odds' corre normalize_match_odds para las mismas competitions,
-asi Match.odds_data (JSON crudo) queda normalizado en MatchOddsApiFootball
-en el mismo tick -- si no, el endpoint de detalle nunca ve cuotas para
-partidos SCHEDULED (get_odds/get_bookmaker_odds leen de ahi, no del JSON
-crudo).
+Despues de 'odds' corre, en orden, normalize_match_odds -> normalize_match_
+events -> normalize_match_lineups -> normalize_match_players para las
+mismas competitions (sdd/player-stat-sync-coverage). El orden es
+obligatorio: lineups necesita los MatchIncident que crea events, y players
+solo ACTUALIZA las filas de MatchPlayerStats que crea lineups. Cada
+comando corre aislado (una excepcion no aborta el tick ni bloquea a los
+demas ni a _refresh_trends). normalize_match_players recibe ademas
+--since-days=settings.NORMALIZE_PLAYERS_LOOKBACK_DAYS para acotar la
+ventana en la corrida recurrente (el backfill manual no pasa este flag,
+ver BACKFILL_RUNBOOK.md).
 
 Uso:
     python manage.py sync_scheduled
@@ -90,21 +95,29 @@ class Command(BaseCommand):
                 ))
                 self.stderr.write(traceback.format_exc())
 
-        try:
-            call_command(
-                'normalize_match_odds',
-                competitions=','.join(competitions),
-                dry_run=dry_run,
-            )
-        except Exception:
-            self.stderr.write(self.style.ERROR(
-                "sync_scheduled: 'normalize_match_odds' raised an unexpected "
-                "exception, continuing"
-            ))
-            self.stderr.write(traceback.format_exc())
+        comps = ','.join(competitions)
+        self._run_normalizer('normalize_match_odds', competitions=comps, dry_run=dry_run)
+        # Orden obligatorio: lineups necesita los MatchIncident que crea
+        # events, y players solo ACTUALIZA las filas que crea lineups.
+        self._run_normalizer('normalize_match_events', competitions=comps, dry_run=dry_run)
+        self._run_normalizer('normalize_match_lineups', competitions=comps, dry_run=dry_run)
+        self._run_normalizer(
+            'normalize_match_players', competitions=comps, dry_run=dry_run,
+            since_days=settings.NORMALIZE_PLAYERS_LOOKBACK_DAYS,
+        )
 
         if not dry_run:
             cmd._refresh_trends(competitions, seasons)
+
+    def _run_normalizer(self, name, **kwargs):
+        """call_command aislado: una excepcion no aborta el tick."""
+        try:
+            call_command(name, **kwargs)
+        except Exception:
+            self.stderr.write(self.style.ERROR(
+                f"sync_scheduled: '{name}' raised an unexpected exception, continuing"
+            ))
+            self.stderr.write(traceback.format_exc())
 
     def _resolve_season(self, season_override):
         if season_override is not None:

@@ -20,12 +20,23 @@ Idempotente: correr dos veces sobre el mismo partido pisa los mismos
 valores, no duplica nada -- no hay checkpoint/flag de "ya normalizado", se
 reprocesan todos los partidos con players_data en cada corrida.
 
+--since-days N filtra por Match.utc_date (no stats_synced_at -- ver
+sync_scheduled.py para el porque). Sin el flag (default None) es
+unbounded, pensado para el backfill manual; sync_scheduled lo pasa con
+settings.NORMALIZE_PLAYERS_LOOKBACK_DAYS. Se aplica despues de
+--competitions y antes de --limit (Django no permite filtrar un
+queryset ya slice-ado).
+
 Uso:
     python manage.py normalize_match_players --dry-run
     python manage.py normalize_match_players --competitions PL --limit 50
+    python manage.py normalize_match_players --since-days 7
 """
 
+from datetime import timedelta
+
 from django.core.management.base import BaseCommand
+from django.utils import timezone
 
 from predictions.api_football import APIFootball
 from predictions.models import Match, MatchPlayerStats, Player
@@ -50,6 +61,12 @@ class Command(BaseCommand):
             help='Codigos de competicion separados por coma (default: todas)',
         )
         parser.add_argument(
+            '--since-days',
+            type=int,
+            default=None,
+            help='Solo partidos con utc_date en los ultimos N dias (default: todos)',
+        )
+        parser.add_argument(
             '--limit',
             type=int,
             default=None,
@@ -72,6 +89,10 @@ class Command(BaseCommand):
         if competitions:
             codes = [c.strip() for c in competitions.split(',') if c.strip()]
             pending = pending.filter(competition__code__in=codes)
+
+        since_days = options.get('since_days')
+        if since_days:
+            pending = pending.filter(utc_date__gte=timezone.now() - timedelta(days=since_days))
 
         limit = options.get('limit')
         if limit:

@@ -205,6 +205,11 @@ LOGOUT_REDIRECT_URL = '/login/'
 # error and skips the tick instead of crashing).
 SYNC_SEASON = os.getenv('SYNC_SEASON')
 
+# Ventana que sync_scheduled le pasa a normalize_match_players --since-days.
+# Fail-fast a proposito: un valor no-int revienta al arrancar en vez de
+# normalizar una ventana equivocada en silencio.
+NORMALIZE_PLAYERS_LOOKBACK_DAYS = int(os.getenv('NORMALIZE_PLAYERS_LOOKBACK_DAYS', '7'))
+
 # Console logging so match-detail and Sofascore fetches (predictions.api.views,
 # predictions.sofascore_api) are visible in real time, e.g. via `docker logs`.
 LOGGING = {
