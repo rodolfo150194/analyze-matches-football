@@ -171,6 +171,7 @@ export interface MatchDetailFull extends MatchDetail {
   half_time: HalfTimeSplit | null
   head_to_head: HeadToHead
   player_stats: PlayerStatsBySide
+  fixture_context: FixtureContext | null
 }
 
 export type TendenciasVenue = 'all' | 'home' | 'away'
@@ -303,4 +304,38 @@ export interface MatchPlayerTrends {
   last: TendenciasWindow
   home: PlayerTrend[]
   away: PlayerTrend[]
+}
+
+export interface FixtureOpponentStanding {
+  rank: number
+  description: string | null
+}
+
+/** One adjacent (previous or next) fixture for a team, as returned by
+ * `_adjacent_match_entry` (`backend/predictions/api/services.py`). Field
+ * names match the verified backend response shape (see Phase 5 verify
+ * report, obs #335), not design.md's illustrative sketch. */
+export interface AdjacentMatch {
+  match_id: number
+  utc_date: string
+  opponent: { id: number; name: string }
+  competition: { id: number; name: string; code: string; league_type: string | null }
+  different_competition: boolean
+  different_league_type: boolean
+  opponent_standing: FixtureOpponentStanding | null
+  opponent_stakes: 'title' | 'relegation' | null
+}
+
+export interface FixtureContextSide {
+  rest_days_since_prev: number | null
+  days_until_next: number | null
+  previous: AdjacentMatch | null
+  next: AdjacentMatch | null
+}
+
+/** `MatchDetailSerializer.get_fixture_context` — `null` unless the match is
+ * SCHEDULED (design D2). */
+export interface FixtureContext {
+  home: FixtureContextSide
+  away: FixtureContextSide
 }

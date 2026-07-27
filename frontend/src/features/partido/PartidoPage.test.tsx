@@ -7,6 +7,7 @@ import { ApiError, apiClient } from '../../api/client'
 import { PartidoPage } from './PartidoPage'
 import type {
   AdvancedData,
+  FixtureContext as FixtureContextData,
   MatchDetailFull,
   MatchPlayerTrends,
   MatchStats,
@@ -235,6 +236,7 @@ function makeMatch(overrides: Partial<MatchDetailFull> = {}): MatchDetailFull {
     half_time: null,
     head_to_head: { home_wins: 0, draws: 0, away_wins: 0, total: 0, recent: [] },
     player_stats: { home: [], away: [] },
+    fixture_context: null,
     ...overrides,
   }
 }
@@ -753,6 +755,33 @@ describe('PartidoPage', () => {
     await screen.findByRole('tab', { name: /tendencias/i, selected: true })
     await user.click(screen.getByRole('tab', { name: /h2h/i }))
     expect(await screen.findByText('Historial de enfrentamientos')).toBeInTheDocument()
+  })
+
+  it('renders the fixture context panel alongside the h2h history when fixture_context is present', async () => {
+    const fixtureContext: FixtureContextData = {
+      home: { rest_days_since_prev: 5, days_until_next: null, previous: null, next: null },
+      away: { rest_days_since_prev: null, days_until_next: 6, previous: null, next: null },
+    }
+    mockHappyPath(makeMatch({ status: 'SCHEDULED', fixture_context: fixtureContext }))
+    const user = userEvent.setup()
+
+    renderPartidoPage()
+
+    await user.click(await screen.findByRole('tab', { name: /h2h/i }))
+    expect(await screen.findByText('Contexto de calendario')).toBeInTheDocument()
+    expect(screen.getByText('Descanso: 5 días')).toBeInTheDocument()
+    expect(screen.getByText('Próximo partido en 6 días')).toBeInTheDocument()
+  })
+
+  it('hides the fixture context panel when fixture_context is null (non-SCHEDULED match)', async () => {
+    mockHappyPath(makeMatch({ fixture_context: null }))
+    const user = userEvent.setup()
+
+    renderPartidoPage()
+
+    await user.click(await screen.findByRole('tab', { name: /h2h/i }))
+    await screen.findByRole('tab', { name: /h2h/i, selected: true })
+    expect(screen.queryByText('Contexto de calendario')).not.toBeInTheDocument()
   })
 
   it('shows the player stats table when player_stats is non-empty, for a finished match', async () => {
