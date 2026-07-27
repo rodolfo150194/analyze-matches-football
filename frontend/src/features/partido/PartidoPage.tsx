@@ -14,6 +14,7 @@ import { MomentumChart } from './MomentumChart'
 import { HalfTimeSplit } from './HalfTimeSplit'
 import { HeadToHead } from './HeadToHead'
 import { PlayerStatsTable } from './PlayerStatsTable'
+import { PlayerTrendsTab } from './PlayerTrendsTab'
 import { TendenciasTab } from './TendenciasTab'
 import {
   bestBookmakerPrice,
@@ -89,7 +90,7 @@ function StatRowView({ row }: { row: StatRow }) {
   )
 }
 
-type PartidoTabId = 'resumen' | 'tendencias' | 'jugadores' | 'h2h' | 'predicciones'
+type PartidoTabId = 'resumen' | 'tendencias' | 'playerTrends' | 'jugadores' | 'h2h' | 'predicciones'
 
 export function PartidoPage() {
   const { matchId: matchIdParam } = useParams<{ matchId: string }>()
@@ -149,6 +150,7 @@ export function PartidoPage() {
   const tabs: TabDefinition[] = [
     ...(hasStats ? [{ id: 'resumen', label: 'Resumen' }] : []),
     { id: 'tendencias', label: 'Tendencias' },
+    { id: 'playerTrends', label: 'Tendencias jugadores' },
     ...(hasStats ? [{ id: 'jugadores', label: 'Jugadores' }] : []),
     { id: 'h2h', label: 'H2H' },
     { id: 'predicciones', label: 'Predicciones' },
@@ -291,6 +293,10 @@ export function PartidoPage() {
 
         {resolvedTab === 'tendencias' && (
           <TendenciasTab matchId={match.id} homeTeam={match.home_team} awayTeam={match.away_team} />
+        )}
+
+        {resolvedTab === 'playerTrends' && (
+          <PlayerTrendsTab matchId={match.id} homeTeam={match.home_team} awayTeam={match.away_team} />
         )}
 
         {resolvedTab === 'jugadores' && hasStats && (

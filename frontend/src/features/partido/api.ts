@@ -1,6 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
 import { apiClient } from '../../api/client'
-import type { MatchDetailFull, MatchTendencias, TendenciasVenue, TendenciasWindow } from './types'
+import type {
+  MatchDetailFull,
+  MatchPlayerTrends,
+  MatchTendencias,
+  TendenciasVenue,
+  TendenciasWindow,
+} from './types'
 
 /**
  * Same query key shape as Home's `useMatchDetailQuery` (`features/home/api.ts`)
@@ -34,6 +40,21 @@ export function useMatchTendenciasQuery(
   return useQuery({
     queryKey: ['match', matchId, 'tendencias', last, venue],
     queryFn: () => apiClient<MatchTendencias>(`/matches/${matchId}/tendencias/`, { last, venue }),
+    enabled: matchId !== null,
+  })
+}
+
+/**
+ * `GET /matches/:id/player-trends/` — top-5-per-side player trend ranking.
+ * Separate/lazy from `tendencias` (design D1): no `venue` param, and only
+ * fetched once `PlayerTrendsTab` mounts (tab-gated), not on every render.
+ * Uses the backend's own default window (`last=10`) — no window toggle in
+ * this tab, unlike `TendenciasTab`.
+ */
+export function useMatchPlayerTrendsQuery(matchId: number | null) {
+  return useQuery({
+    queryKey: ['match', matchId, 'player-trends'],
+    queryFn: () => apiClient<MatchPlayerTrends>(`/matches/${matchId}/player-trends/`),
     enabled: matchId !== null,
   })
 }

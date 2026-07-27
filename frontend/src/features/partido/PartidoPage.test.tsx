@@ -5,7 +5,15 @@ import { MemoryRouter, Route, Routes, useNavigate, useParams } from 'react-route
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ApiError, apiClient } from '../../api/client'
 import { PartidoPage } from './PartidoPage'
-import type { AdvancedData, MatchDetailFull, MatchStats, MatchTendencias, TendenciasTeamBlock } from './types'
+import type {
+  AdvancedData,
+  MatchDetailFull,
+  MatchPlayerTrends,
+  MatchStats,
+  MatchTendencias,
+  PlayerTrend,
+  TendenciasTeamBlock,
+} from './types'
 import type { Competition, Paginated } from '../../api/types'
 
 function noDataStats(): MatchStats {
@@ -285,11 +293,45 @@ function tendenciasResponse(): MatchTendencias {
   }
 }
 
+function makePlayerTrend(overrides: Partial<PlayerTrend> = {}): PlayerTrend {
+  const market = { rate: 0.5, avg: 1, line: 1, appearances: 8 }
+  return {
+    player_id: 1,
+    name: 'Bellingham',
+    position: 'MF',
+    photo: null,
+    appearances: 8,
+    headline: 'goals',
+    markets: {
+      goals: market,
+      assists: market,
+      shots: market,
+      shots_on_target: market,
+      key_passes: market,
+      tackles: market,
+      yellow_card: market,
+      xg: market,
+      xa: market,
+      rating: market,
+    },
+    ...overrides,
+  }
+}
+
+function playerTrendsResponse(): MatchPlayerTrends {
+  return {
+    last: 10,
+    home: [makePlayerTrend()],
+    away: [makePlayerTrend({ player_id: 2, name: 'Lewandowski' })],
+  }
+}
+
 function mockHappyPath(match: MatchDetailFull) {
   mockedApiClient.mockImplementation((path: string) => {
     if (path === '/leagues/') return Promise.resolve(leaguesResponse)
     if (path === '/matches/42/') return Promise.resolve(match)
     if (path === '/matches/42/tendencias/') return Promise.resolve(tendenciasResponse())
+    if (path === '/matches/42/player-trends/') return Promise.resolve(playerTrendsResponse())
     return Promise.reject(new Error(`unexpected apiClient call: ${path}`))
   })
 }
@@ -419,6 +461,17 @@ describe('PartidoPage', () => {
     expect(screen.queryByRole('tab', { name: /^resumen$/i })).not.toBeInTheDocument()
     expect(screen.queryByText('Prepartido')).not.toBeInTheDocument()
     expect(screen.queryByText('Estadísticas')).not.toBeInTheDocument()
+  })
+
+  it('renders the "Tendencias jugadores" tab with ranked players for both sides', async () => {
+    mockHappyPath(makeMatch())
+    const user = userEvent.setup()
+
+    renderPartidoPage()
+
+    await user.click(await screen.findByRole('tab', { name: /tendencias jugadores/i }))
+    expect(await screen.findByText('Bellingham')).toBeInTheDocument()
+    expect(screen.getByText('Lewandowski')).toBeInTheDocument()
   })
 
   it('renders the incident timeline ordered by minute', async () => {
@@ -732,7 +785,7 @@ describe('PartidoPage', () => {
 
     renderPartidoPage()
 
-    await user.click(await screen.findByRole('tab', { name: /jugadores/i }))
+    await user.click(await screen.findByRole('tab', { name: /^jugadores$/i }))
     expect(await screen.findByText('Estadísticas de jugadores')).toBeInTheDocument()
     expect(screen.getByText('Bellingham')).toBeInTheDocument()
   })
@@ -743,7 +796,7 @@ describe('PartidoPage', () => {
 
     renderPartidoPage()
 
-    await user.click(await screen.findByRole('tab', { name: /jugadores/i }))
+    await user.click(await screen.findByRole('tab', { name: /^jugadores$/i }))
     expect(screen.queryByText('Estadísticas de jugadores')).not.toBeInTheDocument()
   })
 

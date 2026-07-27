@@ -259,3 +259,48 @@ export interface MatchTendencias {
   home: TendenciasTeamBlock
   away: TendenciasTeamBlock
 }
+
+/** Matches `PLAYER_TREND_MARKETS`' keys in `backend/predictions/api/services.py` exactly. */
+export type PlayerTrendMarketKey =
+  | 'goals'
+  | 'assists'
+  | 'shots'
+  | 'shots_on_target'
+  | 'key_passes'
+  | 'tackles'
+  | 'yellow_card'
+  | 'xg'
+  | 'xa'
+  | 'rating'
+
+/** One market's rolling stats for a player, over their covered appearances
+ * in the pool. `appearances` here is per-market (see `_player_market_stats`)
+ * — can be lower than the player's own total `appearances` for the nullable
+ * fields (`xg`/`xa`/`rating`), and can drop straight to `0` for the 4
+ * non-nullable sync-gap-prone fields (`shots`/`shots_on_target`/
+ * `key_passes`/`tackles`) when nothing in the team's whole recent-match
+ * window ever reports a nonzero value for that field (pool-wide coverage
+ * check, not per-row — see `NON_NULLABLE_SYNC_GAP_FIELDS`). `rate`/`avg`
+ * are `null`, never a fabricated `0`, when the market has no coverage. */
+export interface PlayerTrendMarket {
+  rate: number | null
+  avg: number | null
+  line: number | boolean
+  appearances: number
+}
+
+export interface PlayerTrend {
+  player_id: number
+  name: string
+  position: string
+  photo: string | null
+  appearances: number
+  headline: PlayerTrendMarketKey
+  markets: Record<PlayerTrendMarketKey, PlayerTrendMarket>
+}
+
+export interface MatchPlayerTrends {
+  last: TendenciasWindow
+  home: PlayerTrend[]
+  away: PlayerTrend[]
+}
