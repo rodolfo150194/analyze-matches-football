@@ -548,8 +548,10 @@ PLAYER_TREND_TOP_N = 5
 # API-Football/Sofascore sync, unlike the team-level `Match.shots_home/away`
 # used in `_team_tendencias`), not something this endpoint can fix by
 # picking a different line. Kept at the values a real threshold would use
-# once that data lands; until then these four markets will honestly show
-# avg=0/rate=0% for nearly every player rather than a fabricated number.
+# once that data lands. These four are non-nullable, so a per-row sync gap
+# can't be told apart from a genuine zero -- see `NON_NULLABLE_SYNC_GAP_FIELDS`
+# for how coverage is decided pool-wide instead, reporting the market as
+# uncovered (`appearances: 0`) rather than a fabricated 0.0 avg / 0% rate.
 PLAYER_TREND_MARKETS = {
     'goals': ('goals', 1),
     'assists': ('assists', 1),
@@ -564,15 +566,33 @@ PLAYER_TREND_MARKETS = {
 }
 PLAYER_TREND_STAT_FIELDS = tuple(field for field, _line in PLAYER_TREND_MARKETS.values())
 
+# `shots`/`shots_on_target`/`key_passes`/`tackles` are non-nullable
+# `IntegerField(default=0)` -- a sync gap (stat never reported for this
+# competition/period) is indistinguishable from a genuine 0 at the row
+# level, unlike `rating`/`xg`/`xa` (nullable `FloatField`). Coverage for
+# these four is therefore decided pool-wide in `_team_player_trends`, not
+# per-row -- see `_player_market_stats`'s `tracked` param.
+NON_NULLABLE_SYNC_GAP_FIELDS = frozenset({'shots', 'shots_on_target', 'key_passes', 'tackles'})
 
-def _player_market_stats(rows, field, line):
+
+def _player_market_stats(rows, field, line, tracked=True):
     """`{rate, avg, line, appearances}` for one market over a player's covered `rows`.
 
     `appearances` here is per-market (rows where `field` isn't `None`), which
     can be lower than the player's total covered appearances for the
     nullable fields (`rating`/`xg`/`xa`) -- `rate`/`avg` are `None` rather
     than a fabricated 0 when a market has no covered rows at all.
+
+    `tracked=False` forces that same "no coverage" result even though
+    `field` is never `None` at the row level -- used for the four
+    `NON_NULLABLE_SYNC_GAP_FIELDS` markets when nothing in the team's whole
+    recent-match pool ever reports a nonzero value for `field` (see
+    `_team_player_trends`): that pattern means the stat isn't tracked for
+    this context at all, not that every player genuinely recorded a zero.
     """
+    if not tracked:
+        return {'rate': None, 'avg': None, 'line': line, 'appearances': 0}
+
     values = [row[field] for row in rows if row[field] is not None]
     appearances = len(values)
     if appearances == 0:
@@ -600,9 +620,15 @@ def _team_player_trends(team_id, before_date, last):
         return []
     match_ids = [match.id for match in pool]
 
-    rows = MatchPlayerStats.objects.filter(
+    rows = list(MatchPlayerStats.objects.filter(
         match_id__in=match_ids, team_id=team_id, minutes_played__gt=0,
-    ).values('player_id', 'player__name', 'player__position', 'player__photo', *PLAYER_TREND_STAT_FIELDS)
+    ).values('player_id', 'player__name', 'player__position', 'player__photo', *PLAYER_TREND_STAT_FIELDS))
+
+    # Pool-wide (whole team, whole window), not per-player -- see
+    # `NON_NULLABLE_SYNC_GAP_FIELDS`/`_player_market_stats`.
+    tracked_fields = {
+        field: any(row[field] for row in rows) for field in NON_NULLABLE_SYNC_GAP_FIELDS
+    }
 
     by_player = {}
     for row in rows:
@@ -615,7 +641,9 @@ def _team_player_trends(team_id, before_date, last):
             continue
 
         markets = {
-            key: _player_market_stats(player_rows, field, line)
+            key: _player_market_stats(
+                player_rows, field, line, tracked=tracked_fields.get(field, True),
+            )
             for key, (field, line) in PLAYER_TREND_MARKETS.items()
         }
         # Ties -> more (per-market) appearances -> declared PLAYER_TREND_MARKETS

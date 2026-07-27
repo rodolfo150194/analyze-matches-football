@@ -1320,6 +1320,50 @@ class MatchPlayerTrendsTests(APITestCase):
         with self.assertNumQueries(5):
             self.client.get(f'/api/matches/{self.target_match.id}/player-trends/')
 
+    def test_untracked_nonnullable_market_reported_as_uncovered(self):
+        """`shots`/`shots_on_target`/`key_passes`/`tackles` are non-nullable --
+
+        every row genuinely stores `0`, not `None`, when the sync never
+        reports the stat. If the *entire team's* recent-match pool never has
+        a nonzero value for one of these fields, that's a sync gap, not a
+        real "everyone took 0 shots" -- the market must be reported as
+        uncovered (`appearances == 0`), not a fabricated 0%/0.0 avg.
+        """
+        player = Player.objects.create(name='No Shots Tracked', short_name='NoShots', position='FW')
+        for i in range(4):
+            match = self._finished(self.team_home, days_ago=i + 1)
+            self._stats(match, self.team_home, player, minutes_played=90, shots=0, goals=1)
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/player-trends/')
+
+        row = next(p for p in response.json()['home'] if p['name'] == 'No Shots Tracked')
+        self.assertEqual(row['appearances'], 4)
+        self.assertEqual(row['markets']['shots']['appearances'], 0)
+        self.assertIsNone(row['markets']['shots']['rate'])
+        self.assertIsNone(row['markets']['shots']['avg'])
+        # Unrelated nullable-field handling untouched.
+        self.assertEqual(row['markets']['goals']['appearances'], 4)
+
+    def test_genuine_zero_in_nonnullable_market_not_marked_uncovered(self):
+        """Same non-nullable field, but the team pool *does* have some nonzero
+
+        rows (another player took shots) -- individual zeros are then
+        trustworthy real zeros, not a sync gap, and must be counted normally.
+        """
+        zero_shots_player = Player.objects.create(name='Zero Shots', short_name='Zero', position='DF')
+        shooter = Player.objects.create(name='Shooter', short_name='Shoot', position='FW')
+        for i in range(4):
+            match = self._finished(self.team_home, days_ago=i + 1)
+            self._stats(match, self.team_home, zero_shots_player, minutes_played=90, shots=0)
+            self._stats(match, self.team_home, shooter, minutes_played=90, shots=2)
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/player-trends/')
+
+        row = next(p for p in response.json()['home'] if p['name'] == 'Zero Shots')
+        self.assertEqual(row['markets']['shots']['appearances'], 4)
+        self.assertEqual(row['markets']['shots']['rate'], 0.0)
+        self.assertEqual(row['markets']['shots']['avg'], 0.0)
+
 
 class TeamTrendCacheTests(APITestCase):
     """`TeamTrend` (`services.get_or_compute_team_trends`/`refresh_team_trends`) —
