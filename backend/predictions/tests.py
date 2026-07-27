@@ -19,7 +19,8 @@ import unittest
 
 from predictions.api_football import APIFootball, DailyQuotaExhausted, RateBudget
 from predictions.models import (
-    ApiFootballSyncState, Coach, Competition, Match, MatchOdds, MatchPlayerStats, Player, Team,
+    ApiFootballSyncState, Bet, Coach, Competition, Match, MatchOdds, MatchOddsApiFootball,
+    MatchPlayerStats, Player, Prediction, Team,
 )
 from predictions.sofascore_api import SofascoreAPI
 
@@ -3291,3 +3292,272 @@ class SofascoreApiSeasonMatchesPaginationTest(unittest.IsolatedAsyncioTestCase):
             await api.get_season_matches(7, 1, status='finished')
 
         self.assertTrue(all('/events/last/' in c for c in calls))
+
+
+# ---------------------------------------------------------------------------
+# value-bet-insights PR1: predictions/ml/value_bets.py domain logic
+# ---------------------------------------------------------------------------
+
+class GradeForEdgeTest(TestCase):
+    """Boundary tests for `grade_for_edge` -- must mirror `Bet.bet_grade`'s
+    exact thresholds (A+ >10%, A >7-10%, B >5-7%, C >3-5%, D >2-3%, F <=2%,
+    N/A if no edge)."""
+
+    def test_none_edge_is_not_applicable(self):
+        from predictions.ml.value_bets import grade_for_edge
+        self.assertEqual(grade_for_edge(None), 'N/A')
+
+    def test_edge_above_10_is_a_plus(self):
+        from predictions.ml.value_bets import grade_for_edge
+        self.assertEqual(grade_for_edge(0.101), 'A+')
+
+    def test_edge_exactly_10_is_a_not_a_plus(self):
+        from predictions.ml.value_bets import grade_for_edge
+        self.assertEqual(grade_for_edge(0.10), 'A')
+
+    def test_edge_exactly_7_is_b_not_a(self):
+        from predictions.ml.value_bets import grade_for_edge
+        self.assertEqual(grade_for_edge(0.07), 'B')
+
+    def test_edge_just_above_7_is_a(self):
+        from predictions.ml.value_bets import grade_for_edge
+        self.assertEqual(grade_for_edge(0.071), 'A')
+
+    def test_edge_exactly_5_is_c_not_b(self):
+        from predictions.ml.value_bets import grade_for_edge
+        self.assertEqual(grade_for_edge(0.05), 'C')
+
+    def test_edge_exactly_3_is_d_not_c(self):
+        from predictions.ml.value_bets import grade_for_edge
+        self.assertEqual(grade_for_edge(0.03), 'D')
+
+    def test_edge_exactly_2_is_f_not_d(self):
+        from predictions.ml.value_bets import grade_for_edge
+        self.assertEqual(grade_for_edge(0.02), 'F')
+
+    def test_edge_just_above_2_is_d(self):
+        from predictions.ml.value_bets import grade_for_edge
+        self.assertEqual(grade_for_edge(0.021), 'D')
+
+    def test_negative_edge_is_f(self):
+        from predictions.ml.value_bets import grade_for_edge
+        self.assertEqual(grade_for_edge(-0.05), 'F')
+
+
+class KellyStakePctTest(TestCase):
+    """Flat quarter-Kelly (fraction=0.25), capped at 5% of bankroll --
+    spec's explicit resolution, NOT design's per-grade fraction table."""
+
+    def test_uncapped_stake_uses_quarter_kelly(self):
+        from predictions.ml.value_bets import kelly_stake_pct
+        # b=1.0, p=0.52, q=0.48 -> full kelly = (1*0.52-0.48)/1 = 0.04
+        # quarter kelly = 0.04*0.25 = 0.01 -> 1.0%
+        self.assertAlmostEqual(kelly_stake_pct(0.52, 2.0), 1.0, places=6)
+
+    def test_stake_capped_at_5_percent(self):
+        from predictions.ml.value_bets import kelly_stake_pct
+        # b=1.5, p=0.6, q=0.4 -> full kelly = (1.5*0.6-0.4)/1.5 = 0.3333
+        # quarter kelly = 0.3333*0.25*100 = 8.33% -> capped to 5.0
+        self.assertEqual(kelly_stake_pct(0.6, 2.5), 5.0)
+
+    def test_negative_kelly_returns_zero_stake(self):
+        from predictions.ml.value_bets import kelly_stake_pct
+        self.assertEqual(kelly_stake_pct(0.4, 2.0), 0.0)
+
+    def test_odds_at_or_below_1_returns_zero_stake(self):
+        from predictions.ml.value_bets import kelly_stake_pct
+        self.assertEqual(kelly_stake_pct(0.5, 1.0), 0.0)
+
+
+class EvPerUnitTest(TestCase):
+    def test_positive_edge_yields_positive_ev(self):
+        from predictions.ml.value_bets import ev_per_unit
+        # 0.55*(2.15-1) - 0.45 = 0.55*1.15 - 0.45 = 0.6325 - 0.45
+        self.assertAlmostEqual(ev_per_unit(0.55, 2.15), 0.1825, places=6)
+
+    def test_negative_edge_yields_negative_ev(self):
+        from predictions.ml.value_bets import ev_per_unit
+        # 0.4*(2.0-1) - 0.6 = 0.4 - 0.6
+        self.assertAlmostEqual(ev_per_unit(0.4, 2.0), -0.2, places=6)
+
+
+class ValueBetsDevigDependencyTest(TestCase):
+    """Locks in the shared math `value_bets.py` builds on: de-vigged
+    probabilities across all outcomes MUST sum to 1.0."""
+
+    def test_devig_proportional_sums_to_one(self):
+        from predictions.ml import odds_utils
+        fair = odds_utils.devig_proportional([2.10, 3.40, 3.30])
+        self.assertAlmostEqual(sum(fair), 1.0, places=6)
+
+
+class BetGradeDelegatesToValueBetsTest(TestCase):
+    """`Bet.bet_grade` MUST delegate to `grade_for_edge` -- one definition
+    of the thresholds, not two (design decision #3). Property only, no
+    migration: constructing an unsaved `Bet` is enough since `bet_grade`
+    only reads `self.edge`."""
+
+    def test_bet_grade_matches_grade_for_edge(self):
+        from predictions.ml.value_bets import grade_for_edge
+        bet = Bet(edge=0.084)
+        self.assertEqual(bet.bet_grade, grade_for_edge(0.084))
+        self.assertEqual(bet.bet_grade, 'A')
+
+    def test_bet_grade_na_when_no_edge(self):
+        bet = Bet(edge=None)
+        self.assertEqual(bet.bet_grade, 'N/A')
+
+
+class ValueBetsForMatchesTest(TestCase):
+    """`value_bets_for_matches` -- the read-time join of Prediction + odds
+    into ranked/graded/staked rows for 1X2 + Over/Under 2.5."""
+
+    def setUp(self):
+        self.competition = Competition.objects.create(
+            api_id=1, name='Premier League', code='PL', country='England'
+        )
+
+    def _team(self, name):
+        return Team.objects.create(name=name, short_name=name[:3].upper(), tla=name[:3].upper())
+
+    def _match(self, home_name, away_name, days_ahead=1):
+        return Match.objects.create(
+            competition=self.competition,
+            season=2025,
+            home_team=self._team(home_name),
+            away_team=self._team(away_name),
+            utc_date=timezone.now() + timedelta(days=days_ahead),
+            status='SCHEDULED',
+        )
+
+    def test_missing_prediction_excluded(self):
+        from predictions.ml.value_bets import value_bets_for_matches
+        match = self._match('Home1', 'Away1')
+        MatchOddsApiFootball.objects.create(
+            match=match, fetched_at=timezone.now(),
+            pinnacle_home=2.00, pinnacle_draw=3.00, pinnacle_away=6.00,
+        )
+        # No Prediction created for this match.
+        self.assertEqual(value_bets_for_matches([match]), [])
+
+    def test_missing_odds_excluded(self):
+        from predictions.ml.value_bets import value_bets_for_matches
+        match = self._match('Home2', 'Away2')
+        Prediction.objects.create(
+            match=match, prob_home=0.62, prob_draw=0.20, prob_away=0.18,
+        )
+        # No MatchOddsApiFootball created for this match.
+        self.assertEqual(value_bets_for_matches([match]), [])
+
+    def test_happy_path_positive_edge_graded_and_staked(self):
+        from predictions.ml.value_bets import value_bets_for_matches
+        match = self._match('Home3', 'Away3')
+        Prediction.objects.create(
+            match=match, prob_home=0.62, prob_draw=0.20, prob_away=0.18,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=match, fetched_at=timezone.now(),
+            # implied: 0.5, 0.33333, 0.16667 -- sums to exactly 1.0 (no vig)
+            pinnacle_home=2.00, pinnacle_draw=3.00, pinnacle_away=6.00,
+        )
+        rows = value_bets_for_matches([match])
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row['market'], '1x2')
+        self.assertEqual(row['selection'], 'home')
+        self.assertAlmostEqual(row['edge'], 0.12, places=4)
+        self.assertEqual(row['grade'], 'A+')
+        self.assertEqual(row['odds'], 2.00)
+
+    def test_single_bookmaker_flag_when_only_pinnacle_present(self):
+        from predictions.ml.value_bets import value_bets_for_matches
+        match = self._match('Home4', 'Away4')
+        Prediction.objects.create(
+            match=match, prob_home=0.62, prob_draw=0.20, prob_away=0.18,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=match, fetched_at=timezone.now(),
+            pinnacle_home=2.00, pinnacle_draw=3.00, pinnacle_away=6.00,
+            # b365_* left as None -- only one bookmaker covers this fixture.
+        )
+        rows = value_bets_for_matches([match])
+        self.assertEqual(len(rows), 1)
+        self.assertIn('single_bookmaker', rows[0]['risk_flags'])
+
+    def test_prob_over_25_none_skips_ou25_market_only(self):
+        from predictions.ml.value_bets import value_bets_for_matches
+        match = self._match('Home5', 'Away5')
+        Prediction.objects.create(
+            match=match, prob_home=0.62, prob_draw=0.20, prob_away=0.18,
+            prob_over_25=None,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=match, fetched_at=timezone.now(),
+            pinnacle_home=2.00, pinnacle_draw=3.00, pinnacle_away=6.00,
+            pinnacle_over25=1.80, pinnacle_under25=2.20,
+        )
+        rows = value_bets_for_matches([match])
+        markets_present = {r['market'] for r in rows}
+        self.assertIn('1x2', markets_present)
+        self.assertNotIn('over_under_25', markets_present)
+
+    def test_odds_below_min_excluded_even_with_high_edge(self):
+        from predictions.ml.value_bets import value_bets_for_matches
+        match = self._match('Home6', 'Away6')
+        Prediction.objects.create(
+            match=match, prob_home=0.90, prob_draw=0.05, prob_away=0.05,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=match, fetched_at=timezone.now(),
+            # implied: 0.7692, 0.25, 0.16667 -- huge model edge on home,
+            # but price 1.30 is below the 1.50 floor -> must be excluded.
+            pinnacle_home=1.30, pinnacle_draw=4.00, pinnacle_away=6.00,
+        )
+        rows = value_bets_for_matches([match])
+        self.assertEqual(rows, [])
+
+    def test_stale_odds_flagged_not_excluded(self):
+        """Spec's explicit resolution (Scenario: 'Stale odds flagged, not
+        hidden') overrides tasks/design wording of 'stale exclusion' --
+        a >24h-old snapshot still appears, just carries the flag."""
+        from predictions.ml.value_bets import value_bets_for_matches
+        match = self._match('Home7', 'Away7')
+        Prediction.objects.create(
+            match=match, prob_home=0.62, prob_draw=0.20, prob_away=0.18,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=match, fetched_at=timezone.now() - timedelta(hours=30),
+            pinnacle_home=2.00, pinnacle_draw=3.00, pinnacle_away=6.00,
+        )
+        rows = value_bets_for_matches([match])
+        self.assertEqual(len(rows), 1)
+        self.assertIn('stale_odds', rows[0]['risk_flags'])
+
+    def test_results_sorted_by_edge_descending(self):
+        from predictions.ml.value_bets import value_bets_for_matches
+        # Lower edge (0.08) created/passed first, higher edge (0.12) second
+        # -- proves sorting isn't just preserving input order.
+        low_edge_match = self._match('Home8', 'Away8')
+        Prediction.objects.create(
+            # draw/away probs deliberately kept BELOW their fair share so
+            # only the 'home' selection clears min_edge (0.03) here.
+            match=low_edge_match, prob_home=0.58, prob_draw=0.30, prob_away=0.12,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=low_edge_match, fetched_at=timezone.now(),
+            pinnacle_home=2.00, pinnacle_draw=3.00, pinnacle_away=6.00,
+        )
+        high_edge_match = self._match('Home9', 'Away9')
+        Prediction.objects.create(
+            match=high_edge_match, prob_home=0.62, prob_draw=0.20, prob_away=0.18,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=high_edge_match, fetched_at=timezone.now(),
+            pinnacle_home=2.00, pinnacle_draw=3.00, pinnacle_away=6.00,
+        )
+
+        rows = value_bets_for_matches([low_edge_match, high_edge_match])
+        self.assertEqual(len(rows), 2)
+        self.assertAlmostEqual(rows[0]['edge'], 0.12, places=4)
+        self.assertAlmostEqual(rows[1]['edge'], 0.08, places=4)
+        self.assertGreater(rows[0]['edge'], rows[1]['edge'])

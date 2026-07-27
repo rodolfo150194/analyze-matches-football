@@ -1755,25 +1755,14 @@ class Bet(models.Model):
 
     @property
     def bet_grade(self):
-        """Grade bet quality based on edge (A+ to F)"""
-        from decimal import Decimal
+        """Grade bet quality based on edge (A+ to F). Thresholds live in
+        `predictions.ml.value_bets.grade_for_edge` (single source of truth)."""
+        from predictions.ml.value_bets import grade_for_edge
 
         if not self.edge:
             return 'N/A'
 
-        edge_val = float(self.edge)
-        if edge_val > 0.10:
-            return 'A+'
-        elif edge_val > 0.07:
-            return 'A'
-        elif edge_val > 0.05:
-            return 'B'
-        elif edge_val > 0.03:
-            return 'C'
-        elif edge_val > 0.02:
-            return 'D'
-        else:
-            return 'F'
+        return grade_for_edge(float(self.edge))
 
     @property
     def clv(self):
