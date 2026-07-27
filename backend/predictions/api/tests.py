@@ -1884,6 +1884,7 @@ class FixtureContextTests(APITestCase):
     def setUp(self):
         self.comp = Competition.objects.create(
             code='PL', name='Premier League', country='England', current_season=2024,
+            league_type='League',
         )
         self.cup = Competition.objects.create(
             code='FAC', name='FA Cup', country='England', current_season=2024, league_type='Cup',
@@ -2014,6 +2015,55 @@ class FixtureContextTests(APITestCase):
 
         previous = response.json()['fixture_context']['home']['previous']
         self.assertFalse(previous['different_competition'])
+        self.assertFalse(previous['different_league_type'])
+
+    def test_current_league_type_unknown_not_flagged(self):
+        self.comp.league_type = None
+        self.comp.save()
+        Match.objects.create(
+            competition=self.cup, season=2024,
+            home_team=self.team_home, away_team=self.opponent_prev,
+            utc_date=timezone.make_aware(datetime(2026, 9, 1, 15, 0)),
+            status='FINISHED', home_score=2, away_score=1,
+        )
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/')
+
+        previous = response.json()['fixture_context']['home']['previous']
+        self.assertFalse(previous['different_league_type'])
+
+    def test_adjacent_league_type_unknown_not_flagged(self):
+        unknown_comp = Competition.objects.create(
+            code='UNK', name='Unknown Comp', country='England', current_season=2024,
+        )
+        Match.objects.create(
+            competition=unknown_comp, season=2024,
+            home_team=self.team_home, away_team=self.opponent_prev,
+            utc_date=timezone.make_aware(datetime(2026, 9, 1, 15, 0)),
+            status='FINISHED', home_score=2, away_score=1,
+        )
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/')
+
+        previous = response.json()['fixture_context']['home']['previous']
+        self.assertFalse(previous['different_league_type'])
+
+    def test_both_league_types_unknown_not_flagged(self):
+        self.comp.league_type = None
+        self.comp.save()
+        unknown_comp = Competition.objects.create(
+            code='UNK', name='Unknown Comp', country='England', current_season=2024,
+        )
+        Match.objects.create(
+            competition=unknown_comp, season=2024,
+            home_team=self.team_home, away_team=self.opponent_prev,
+            utc_date=timezone.make_aware(datetime(2026, 9, 1, 15, 0)),
+            status='FINISHED', home_score=2, away_score=1,
+        )
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/')
+
+        previous = response.json()['fixture_context']['home']['previous']
         self.assertFalse(previous['different_league_type'])
 
     def test_adjacent_opponent_relegation_zone_flagged_as_stakes(self):

@@ -30,16 +30,6 @@ export function stakesLabel(stakes: 'title' | 'relegation' | null): string | nul
   return stakes === null ? null : STAKES_LABEL[stakes]
 }
 
-/** `different_league_type` can false-positive when the adjacent competition's
- * `league_type` is unpopulated (`null`) rather than genuinely different (see
- * Phase 5 verify report, obs #335, WARNING #3 — affects ~23% of competitions
- * in the current dataset). Since the frontend has no way to cross-check
- * against the current match's own `league_type`, treat `null` as "unknown"
- * and never flag it, rather than risk mislabeling a same-type competition. */
-export function shouldFlagDifferentLeagueType(match: AdjacentMatch): boolean {
-  return match.different_league_type && match.competition.league_type !== null
-}
-
 function AdjacentMatchRow({ label, match }: { label: string; match: AdjacentMatch | null }) {
   if (match === null) return null
   const stakes = stakesLabel(match.opponent_stakes)
@@ -47,7 +37,7 @@ function AdjacentMatchRow({ label, match }: { label: string; match: AdjacentMatc
     <div className="flex flex-col gap-0.5">
       <span className="text-[10px] uppercase tracking-wide text-text-muted">{label}</span>
       <p className="text-[12px] text-text-secondary">{formatAdjacentOpponent(match)}</p>
-      {shouldFlagDifferentLeagueType(match) && (
+      {match.different_league_type && (
         <span className="text-[10px] text-info">Cambio de tipo de competencia</span>
       )}
       {stakes && (

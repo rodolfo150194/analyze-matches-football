@@ -5,7 +5,6 @@ import {
   formatAdjacentOpponent,
   formatDaysUntilNext,
   formatRestDays,
-  shouldFlagDifferentLeagueType,
   stakesLabel,
 } from './FixtureContext'
 import type { AdjacentMatch, FixtureContext as FixtureContextData, FixtureContextSide } from './types'
@@ -83,31 +82,6 @@ describe('formatAdjacentOpponent', () => {
   })
 })
 
-describe('shouldFlagDifferentLeagueType', () => {
-  it('flags when different_league_type is true and the adjacent competition league_type is known', () => {
-    expect(
-      shouldFlagDifferentLeagueType(
-        makeAdjacentMatch({ different_league_type: true, competition: { id: 2, name: 'Copa del Rey', code: 'CDR', league_type: 'Cup' } }),
-      ),
-    ).toBe(true)
-  })
-
-  it('does not flag when different_league_type is false', () => {
-    expect(shouldFlagDifferentLeagueType(makeAdjacentMatch({ different_league_type: false }))).toBe(false)
-  })
-
-  it('does not flag when the adjacent competition league_type is null, even if different_league_type is true (avoids false positives from unsynced data)', () => {
-    expect(
-      shouldFlagDifferentLeagueType(
-        makeAdjacentMatch({
-          different_league_type: true,
-          competition: { id: 2, name: 'Copa del Rey', code: 'CDR', league_type: null },
-        }),
-      ),
-    ).toBe(false)
-  })
-})
-
 describe('stakesLabel', () => {
   it('labels relegation stakes', () => {
     expect(stakesLabel('relegation')).toBe('Pelea descenso')
@@ -168,5 +142,25 @@ describe('FixtureContext component', () => {
     render(<FixtureContext fixtureContext={data} homeTeam={homeTeam} awayTeam={awayTeam} />)
 
     expect(screen.getByText('Pelea descenso')).toBeInTheDocument()
+  })
+
+  it('shows the different-competition-type badge when different_league_type is true', () => {
+    const data: FixtureContextData = {
+      home: makeSide({ previous: makeAdjacentMatch({ different_league_type: true }) }),
+      away: makeSide(),
+    }
+    render(<FixtureContext fixtureContext={data} homeTeam={homeTeam} awayTeam={awayTeam} />)
+
+    expect(screen.getByText('Cambio de tipo de competencia')).toBeInTheDocument()
+  })
+
+  it('does not show the different-competition-type badge when different_league_type is false', () => {
+    const data: FixtureContextData = {
+      home: makeSide({ previous: makeAdjacentMatch({ different_league_type: false }) }),
+      away: makeSide(),
+    }
+    render(<FixtureContext fixtureContext={data} homeTeam={homeTeam} awayTeam={awayTeam} />)
+
+    expect(screen.queryByText('Cambio de tipo de competencia')).toBeNull()
   })
 })

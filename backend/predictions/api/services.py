@@ -766,8 +766,10 @@ def _adjacent_match_entry(current_match, team_id, adjacent_match, standings_by_t
             'league_type': adjacent_match.competition.league_type,
         },
         'different_competition': adjacent_match.competition_id != current_match.competition_id,
-        'different_league_type': (
-            adjacent_match.competition.league_type != current_match.competition.league_type
+        'different_league_type': bool(
+            adjacent_match.competition.league_type
+            and current_match.competition.league_type
+            and adjacent_match.competition.league_type != current_match.competition.league_type
         ),
         'opponent_standing': None if standing_entry is None else {
             'rank': standing_entry['rank'],
