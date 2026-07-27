@@ -1161,6 +1161,166 @@ class MatchTendenciasTests(APITestCase):
             self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
 
 
+class MatchPlayerTrendsTests(APITestCase):
+    """`GET /api/matches/:id/player-trends/` — see `services.match_player_trends`.
+
+    Candidate pool comes from `MatchPlayerStats` appearances (no lineup
+    exists pre-kickoff), not the eventual starting XI. See design D3/D4/D6.
+    """
+
+    def setUp(self):
+        self.comp = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+        self.team_home = Team.objects.create(name='Home FC', short_name='HFC', tla='HFC')
+        self.team_away = Team.objects.create(name='Away FC', short_name='AFC', tla='AFC')
+        self.opponent = Team.objects.create(name='Opponent FC', short_name='OFC', tla='OFC')
+
+        self.target_match = Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team_home, away_team=self.team_away,
+            utc_date=timezone.make_aware(datetime(2026, 9, 1, 15, 0)),
+            status='SCHEDULED',
+        )
+
+    def _finished(self, team, days_ago):
+        """A FINISHED match `days_ago` days before the target match, `team` at home."""
+        return Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=team, away_team=self.opponent,
+            utc_date=timezone.make_aware(datetime(2026, 8, 1, 15, 0)) - timedelta(days=days_ago),
+            status='FINISHED', home_score=1, away_score=0,
+        )
+
+    def _stats(self, match, team, player, minutes_played=90, **stats):
+        return MatchPlayerStats.objects.create(
+            match=match, team=team, player=player,
+            minutes_played=minutes_played, position=player.position, **stats,
+        )
+
+    def test_unknown_match_returns_404(self):
+        response = self.client.get('/api/matches/999999/player-trends/')
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_invalid_last_returns_400(self):
+        response = self.client.get(
+            f'/api/matches/{self.target_match.id}/player-trends/', {'last': '7'},
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_defaults_to_last_10(self):
+        response = self.client.get(f'/api/matches/{self.target_match.id}/player-trends/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['last'], 10)
+
+    def test_player_with_zero_minutes_not_covered(self):
+        player = Player.objects.create(name='Bench Warmer', short_name='Bench', position='MF')
+        for i in range(3):
+            match = self._finished(self.team_home, days_ago=i + 1)
+            self._stats(match, self.team_home, player, minutes_played=0, goals=1)
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/player-trends/')
+
+        names = [p['name'] for p in response.json()['home']]
+        self.assertNotIn('Bench Warmer', names)
+
+    def test_player_below_minimum_appearances_excluded(self):
+        player = Player.objects.create(name='Rare Starter', short_name='Rare', position='MF')
+        for i in range(2):  # below PLAYER_TREND_MIN_APPEARANCES (3)
+            match = self._finished(self.team_home, days_ago=i + 1)
+            self._stats(match, self.team_home, player, minutes_played=90)
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/player-trends/')
+
+        names = [p['name'] for p in response.json()['home']]
+        self.assertNotIn('Rare Starter', names)
+
+    def test_eligible_player_metrics_computed_over_covered_matches_only(self):
+        player = Player.objects.create(name='Regular Starter', short_name='Reg', position='FW')
+        for i in range(4):
+            match = self._finished(self.team_home, days_ago=i + 1)
+            self._stats(match, self.team_home, player, minutes_played=90, goals=1 if i < 2 else 0)
+        # An extra match where they didn't play -- must not count, even though
+        # `goals` on that row is a nonzero "real" value.
+        bench_match = self._finished(self.team_home, days_ago=5)
+        self._stats(bench_match, self.team_home, player, minutes_played=0, goals=1)
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/player-trends/')
+
+        row = next(p for p in response.json()['home'] if p['name'] == 'Regular Starter')
+        self.assertEqual(row['appearances'], 4)
+        self.assertEqual(row['markets']['goals']['appearances'], 4)
+        self.assertEqual(row['markets']['goals']['rate'], 0.5)
+
+    def test_top_5_players_per_side_never_combined(self):
+        # A squad's players share the same handful of matches -- not one
+        # match each -- so all 7 stay within the default last-10 window.
+        matches = [self._finished(self.team_home, days_ago=d + 1) for d in range(3)]
+        for i in range(7):
+            player = Player.objects.create(name=f'Home Player {i}', short_name=f'HP{i}', position='MF')
+            for match in matches:
+                self._stats(match, self.team_home, player, minutes_played=90)
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/player-trends/')
+
+        self.assertEqual(len(response.json()['home']), 5)
+        self.assertEqual(response.json()['away'], [])
+
+    def test_insufficient_data_returns_fewer_than_five_never_padded(self):
+        player = Player.objects.create(name='Only Eligible', short_name='Only', position='DF')
+        for i in range(3):
+            match = self._finished(self.team_home, days_ago=i + 1)
+            self._stats(match, self.team_home, player, minutes_played=90)
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/player-trends/')
+
+        self.assertEqual(len(response.json()['home']), 1)
+
+    def test_ranked_by_headline_market_rate(self):
+        top_scorer = Player.objects.create(name='Top Scorer', short_name='Top', position='FW')
+        low_scorer = Player.objects.create(name='Low Scorer', short_name='Low', position='FW')
+        for i in range(3):
+            match = self._finished(self.team_home, days_ago=i + 1)
+            self._stats(match, self.team_home, top_scorer, minutes_played=90, goals=1)
+            self._stats(match, self.team_home, low_scorer, minutes_played=90, goals=0)
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/player-trends/')
+
+        names = [p['name'] for p in response.json()['home']]
+        self.assertEqual(names.index('Top Scorer'), 0)
+
+    def test_rating_null_when_never_synced(self):
+        player = Player.objects.create(name='No Rating Yet', short_name='NoRate', position='GK')
+        for i in range(3):
+            match = self._finished(self.team_home, days_ago=i + 1)
+            self._stats(match, self.team_home, player, minutes_played=90, rating=None)
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/player-trends/')
+
+        row = next(p for p in response.json()['home'] if p['name'] == 'No Rating Yet')
+        self.assertIsNone(row['markets']['rating']['rate'])
+        self.assertIsNone(row['markets']['rating']['avg'])
+
+    def test_query_count_constant_regardless_of_squad_size(self):
+        home_matches = [self._finished(self.team_home, days_ago=d + 1) for d in range(3)]
+        for i in range(20):
+            player = Player.objects.create(name=f'Home Player {i}', short_name=f'HP{i}', position='MF')
+            for match in home_matches:
+                self._stats(match, self.team_home, player, minutes_played=90)
+        # Away side also populated so both teams take the full 2-query path.
+        away_match = self._finished(self.team_away, days_ago=1)
+        away_player = Player.objects.create(name='Away Player', short_name='AP', position='DF')
+        self._stats(away_match, self.team_away, away_player, minutes_played=90)
+
+        # 1 (match+joins, get_object) + 2/team (recent pool + flat player-stats
+        # fold) x 2 teams = 5.
+        with self.assertNumQueries(5):
+            self.client.get(f'/api/matches/{self.target_match.id}/player-trends/')
+
+
 class TeamTrendCacheTests(APITestCase):
     """`TeamTrend` (`services.get_or_compute_team_trends`/`refresh_team_trends`) —
     the read-through cache in front of trend computation for not-yet-kicked-off

@@ -9,7 +9,7 @@ so the computed queries stay thin and independently testable.
 from django.db.models import Q
 from django.utils import timezone
 
-from predictions.models import Match, Standing, TeamStats, TeamTrend
+from predictions.models import Match, MatchPlayerStats, Standing, TeamStats, TeamTrend
 from predictions.views import calculate_standings
 
 
@@ -519,4 +519,140 @@ def match_tendencias(match, last=10, venue='all'):
         'venue': venue,
         'home': _team_tendencias(match.home_team_id, match.utc_date, last, venue, standings[match.home_team_id]),
         'away': _team_tendencias(match.away_team_id, match.utc_date, last, venue, standings[match.away_team_id]),
+    }
+
+
+# --- Player trends (`GET /api/matches/:id/player-trends/`) --------------
+#
+# Top-5-per-side player trend ranking over each team's last
+# PLAYER_TREND_WINDOW FINISHED matches. No lineup exists pre-kickoff, so the
+# candidate pool is every player with a MatchPlayerStats row in that team's
+# recent matches (not the eventual starting XI). Kept as its own lazy action
+# rather than folded into `tendencias` -- see design D1 -- since it doesn't
+# vary by `venue` and is the heaviest query in the tendencias family.
+PLAYER_TREND_WINDOW = 10
+PLAYER_TREND_MIN_APPEARANCES = 3
+PLAYER_TREND_TOP_N = 5
+
+# (stat_field, threshold_line) per market. Sanity-checked against the real
+# `MatchPlayerStats` distribution (~43.5k covered rows, `minutes_played__gt=0`,
+# 2026-07-27): goals (9.2% nonzero), assists (6.9%), xg (mean 0.163, p75
+# 0.19, p90 0.46 -> line 0.3 sits ~p80), xa (mean 0.067, p90 0.20 -> line 0.2
+# sits ~p90), rating (p50 6.80, p75 7.20 -> line 7.0 sits ~p60), yellow_card
+# (13.4% base rate) -- all produce a non-degenerate spread.
+#
+# `shots`/`shots_on_target`/`key_passes`/`tackles` are near-unpopulated in
+# the current dataset (<0.2% of covered rows are nonzero, across every
+# competition and date range checked) -- a pre-existing sync gap upstream
+# (these per-player fields aren't reliably filled by the current
+# API-Football/Sofascore sync, unlike the team-level `Match.shots_home/away`
+# used in `_team_tendencias`), not something this endpoint can fix by
+# picking a different line. Kept at the values a real threshold would use
+# once that data lands; until then these four markets will honestly show
+# avg=0/rate=0% for nearly every player rather than a fabricated number.
+PLAYER_TREND_MARKETS = {
+    'goals': ('goals', 1),
+    'assists': ('assists', 1),
+    'shots': ('shots', 2),
+    'shots_on_target': ('shots_on_target', 1),
+    'key_passes': ('key_passes', 2),
+    'tackles': ('tackles', 3),
+    'yellow_card': ('yellow_card', True),
+    'xg': ('xg', 0.3),
+    'xa': ('xa', 0.2),
+    'rating': ('rating', 7.0),
+}
+PLAYER_TREND_STAT_FIELDS = tuple(field for field, _line in PLAYER_TREND_MARKETS.values())
+
+
+def _player_market_stats(rows, field, line):
+    """`{rate, avg, line, appearances}` for one market over a player's covered `rows`.
+
+    `appearances` here is per-market (rows where `field` isn't `None`), which
+    can be lower than the player's total covered appearances for the
+    nullable fields (`rating`/`xg`/`xa`) -- `rate`/`avg` are `None` rather
+    than a fabricated 0 when a market has no covered rows at all.
+    """
+    values = [row[field] for row in rows if row[field] is not None]
+    appearances = len(values)
+    if appearances == 0:
+        return {'rate': None, 'avg': None, 'line': line, 'appearances': 0}
+
+    if line is True:
+        hits = sum(1 for v in values if v)
+        avg = round(hits / appearances, 2)
+    else:
+        hits = sum(1 for v in values if v >= line)
+        avg = round(sum(values) / appearances, 2)
+
+    return {'rate': round(hits / appearances, 2), 'avg': avg, 'line': line, 'appearances': appearances}
+
+
+def _team_player_trends(team_id, before_date, last):
+    """Top `PLAYER_TREND_TOP_N` ranked players for `team_id`, over its last `last` FINISHED matches.
+
+    Two queries total (see design D3): the recent-match pool, then one flat
+    `MatchPlayerStats` fetch for every candidate across that pool, folded
+    per player in Python -- constant cost regardless of squad size.
+    """
+    pool = _team_recent_pool(team_id, before_date, limit=last)
+    if not pool:
+        return []
+    match_ids = [match.id for match in pool]
+
+    rows = MatchPlayerStats.objects.filter(
+        match_id__in=match_ids, team_id=team_id, minutes_played__gt=0,
+    ).values('player_id', 'player__name', 'player__position', 'player__photo', *PLAYER_TREND_STAT_FIELDS)
+
+    by_player = {}
+    for row in rows:
+        by_player.setdefault(row['player_id'], []).append(row)
+
+    players = []
+    for player_id, player_rows in by_player.items():
+        appearances = len(player_rows)
+        if appearances < PLAYER_TREND_MIN_APPEARANCES:
+            continue
+
+        markets = {
+            key: _player_market_stats(player_rows, field, line)
+            for key, (field, line) in PLAYER_TREND_MARKETS.items()
+        }
+        # Ties -> more (per-market) appearances -> declared PLAYER_TREND_MARKETS
+        # order (max() keeps the first-seen item on a tie -- see design D6).
+        headline = max(
+            PLAYER_TREND_MARKETS,
+            key=lambda key: (
+                markets[key]['rate'] if markets[key]['rate'] is not None else -1,
+                markets[key]['appearances'],
+            ),
+        )
+        sample = player_rows[0]
+        players.append({
+            'player_id': player_id,
+            'name': sample['player__name'],
+            'position': sample['player__position'],
+            'photo': sample['player__photo'],
+            'appearances': appearances,
+            'headline': headline,
+            'markets': markets,
+        })
+
+    players.sort(
+        key=lambda p: (
+            p['markets'][p['headline']]['rate'] or 0,
+            p['appearances'],
+            p['markets'][p['headline']]['avg'] or 0,
+        ),
+        reverse=True,
+    )
+    return players[:PLAYER_TREND_TOP_N]
+
+
+def match_player_trends(match, last=PLAYER_TREND_WINDOW):
+    """Top-5-per-side player trend rankings for `match`, over each team's last `last` FINISHED matches."""
+    return {
+        'last': last,
+        'home': _team_player_trends(match.home_team_id, match.utc_date, last),
+        'away': _team_player_trends(match.away_team_id, match.utc_date, last),
     }
