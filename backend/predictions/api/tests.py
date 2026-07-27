@@ -2570,4 +2570,242 @@ class CrossCuttingApiTests(APITestCase):
         response = self.client.get('/api/leagues/', HTTP_ORIGIN='http://evil.example.com')
 
         self.assertEqual(response.status_code, 200)
+
+
+class ValueBetsListTests(APITestCase):
+    """Batch A7: `GET /api/value-bets/` -- spec's "Ranked Read-Only
+    Endpoint" requirement. Rows are computed at request time by
+    `value_bets_for_matches` (predictions/ml/value_bets.py, PR1); this class
+    only exercises the viewset/serializer/filtering wiring on top of it.
+    """
+
+    def setUp(self):
+        self.competition = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+
+    def _team(self, name):
+        return Team.objects.create(name=name, short_name=name[:3].upper(), tla=name[:3].upper())
+
+    def _match(self, home_name, away_name, days_ahead=1):
+        return Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self._team(home_name), away_team=self._team(away_name),
+            utc_date=timezone.now() + timedelta(days=days_ahead),
+            status='SCHEDULED',
+        )
+
+    def test_value_bets_list_returns_expected_shape(self):
+        match = self._match('Home1', 'Away1')
+        Prediction.objects.create(
+            match=match, prob_home=0.62, prob_draw=0.20, prob_away=0.18,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=match, fetched_at=timezone.now(),
+            pinnacle_home=2.00, pinnacle_draw=3.00, pinnacle_away=6.00,
+        )
+
+        response = self.client.get('/api/value-bets/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertIn('count', data)
+        self.assertIn('results', data)
+        self.assertIn('disclaimer', data)
+        self.assertIn('unvalidated', data['disclaimer'])
+        self.assertEqual(data['count'], 1)
+
+        row = data['results'][0]
+        for field in (
+            'match', 'market', 'selection', 'selection_label', 'model_prob',
+            'fair_prob', 'edge', 'odds', 'bookmaker', 'grade', 'kelly_fraction',
+            'stake_pct', 'ev_per_unit', 'overround_pct', 'odds_fetched_at',
+            'risk_flags',
+        ):
+            self.assertIn(field, row)
+        self.assertEqual(row['market'], '1x2')
+        self.assertEqual(row['selection'], 'home')
+        self.assertEqual(row['grade'], 'A+')
+        self.assertAlmostEqual(row['edge'], 0.12, places=4)
+        self.assertEqual(row['match']['id'], match.id)
+        self.assertEqual(row['match']['home_team']['id'], match.home_team_id)
+        self.assertEqual(row['match']['competition']['id'], self.competition.id)
+
+    def test_value_bets_default_min_edge_excludes_low_edge_row(self):
+        match = self._match('Home2', 'Away2')
+        Prediction.objects.create(
+            match=match, prob_home=0.34, prob_draw=0.33, prob_away=0.33,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=match, fetched_at=timezone.now(),
+            pinnacle_home=3.00, pinnacle_draw=3.00, pinnacle_away=3.00,
+        )
+
+        response = self.client.get('/api/value-bets/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['count'], 0)
+
+    def test_value_bets_min_edge_param_filters_lower_edge(self):
+        """Spec scenario: bets with edges 0.02 and 0.06 exist; `?min_edge=0.03`
+        keeps only the 0.06 one. Uses 0.04/0.12 edges + `min_edge=0.05` here
+        to prove the PARAM actually narrows results (both clear the
+        service's own 0.03 default, so a plain `min_edge=0.03` request
+        wouldn't distinguish "default applied" from "param ignored")."""
+        low_edge_match = self._match('Home3', 'Away3')
+        Prediction.objects.create(
+            match=low_edge_match, prob_home=0.54, prob_draw=0.30, prob_away=0.16,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=low_edge_match, fetched_at=timezone.now(),
+            pinnacle_home=2.00, pinnacle_draw=3.00, pinnacle_away=6.00,
+        )
+        high_edge_match = self._match('Home4', 'Away4')
+        Prediction.objects.create(
+            match=high_edge_match, prob_home=0.62, prob_draw=0.20, prob_away=0.18,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=high_edge_match, fetched_at=timezone.now(),
+            pinnacle_home=2.00, pinnacle_draw=3.00, pinnacle_away=6.00,
+        )
+
+        response = self.client.get('/api/value-bets/', {'min_edge': 0.05})
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data['count'], 1)
+        self.assertEqual(data['results'][0]['match']['id'], high_edge_match.id)
+
+    def test_value_bets_min_grade_filter(self):
+        c_grade_match = self._match('Home5', 'Away5')
+        Prediction.objects.create(
+            match=c_grade_match, prob_home=0.54, prob_draw=0.30, prob_away=0.16,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=c_grade_match, fetched_at=timezone.now(),
+            pinnacle_home=2.00, pinnacle_draw=3.00, pinnacle_away=6.00,
+        )
+        a_plus_match = self._match('Home6', 'Away6')
+        Prediction.objects.create(
+            match=a_plus_match, prob_home=0.62, prob_draw=0.20, prob_away=0.18,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=a_plus_match, fetched_at=timezone.now(),
+            pinnacle_home=2.00, pinnacle_draw=3.00, pinnacle_away=6.00,
+        )
+
+        response = self.client.get('/api/value-bets/', {'min_grade': 'B'})
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data['count'], 1)
+        self.assertEqual(data['results'][0]['match']['id'], a_plus_match.id)
+        self.assertEqual(data['results'][0]['grade'], 'A+')
+
+    def test_value_bets_market_filter(self):
+        match = self._match('Home7', 'Away7')
+        Prediction.objects.create(
+            match=match, prob_home=0.62, prob_draw=0.20, prob_away=0.18,
+            prob_over_25=0.70,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=match, fetched_at=timezone.now(),
+            pinnacle_home=2.00, pinnacle_draw=3.00, pinnacle_away=6.00,
+            pinnacle_over25=2.00, pinnacle_under25=2.00,
+        )
+
+        response = self.client.get('/api/value-bets/', {'market': 'over_under_25'})
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertGreaterEqual(data['count'], 1)
+        for row in data['results']:
+            self.assertEqual(row['market'], 'over_under_25')
+
+    def test_value_bets_filter_by_match(self):
+        match_1 = self._match('Home8', 'Away8')
+        Prediction.objects.create(
+            match=match_1, prob_home=0.62, prob_draw=0.20, prob_away=0.18,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=match_1, fetched_at=timezone.now(),
+            pinnacle_home=2.00, pinnacle_draw=3.00, pinnacle_away=6.00,
+        )
+        match_2 = self._match('Home9', 'Away9')
+        Prediction.objects.create(
+            match=match_2, prob_home=0.62, prob_draw=0.20, prob_away=0.18,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=match_2, fetched_at=timezone.now(),
+            pinnacle_home=2.00, pinnacle_draw=3.00, pinnacle_away=6.00,
+        )
+
+        response = self.client.get('/api/value-bets/', {'match': match_1.id})
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data['count'], 1)
+        self.assertEqual(data['results'][0]['match']['id'], match_1.id)
+
+    def test_value_bets_stale_odds_flagged_not_excluded(self):
+        """PR1's `value_bets_for_matches` flags (doesn't exclude) odds older
+        than 24h -- confirms the API layer passes that flag through as-is
+        rather than re-filtering the row out (see PR1 apply-progress note)."""
+        match = self._match('Home10', 'Away10')
+        Prediction.objects.create(
+            match=match, prob_home=0.62, prob_draw=0.20, prob_away=0.18,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=match, fetched_at=timezone.now() - timedelta(hours=30),
+            pinnacle_home=2.00, pinnacle_draw=3.00, pinnacle_away=6.00,
+        )
+
+        response = self.client.get('/api/value-bets/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data['count'], 1)
+        self.assertIn('stale_odds', data['results'][0]['risk_flags'])
+
+    def test_value_bets_empty_list_returns_200(self):
+        response = self.client.get('/api/value-bets/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data['count'], 0)
+        self.assertEqual(data['results'], [])
+
+    def test_value_bets_pagination(self):
+        for i in range(25):
+            match = self._match(f'HomeP{i}', f'AwayP{i}')
+            Prediction.objects.create(
+                match=match, prob_home=0.62, prob_draw=0.20, prob_away=0.18,
+            )
+            MatchOddsApiFootball.objects.create(
+                match=match, fetched_at=timezone.now(),
+                pinnacle_home=2.00, pinnacle_draw=3.00, pinnacle_away=6.00,
+            )
+
+        response = self.client.get('/api/value-bets/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data['count'], 25)
+        self.assertEqual(len(data['results']), 20)
+        self.assertIsNotNone(data['next'])
+
+    def test_value_bets_bad_params_400(self):
+        bad_params = [
+            {'min_edge': 'abc'},
+            {'min_grade': 'Z'},
+            {'market': 'btts'},
+            {'competition': 'abc'},
+            {'match': 'abc'},
+            {'date_from': 'not-a-date'},
+            {'date_to': 'not-a-date'},
+        ]
+        for params in bad_params:
+            with self.subTest(params=params):
+                response = self.client.get('/api/value-bets/', params)
+                self.assertEqual(response.status_code, 400)
         self.assertNotIn('Access-Control-Allow-Origin', response)

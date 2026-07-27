@@ -2,7 +2,8 @@
 
 Batch A2 adds serializers for leagues + standings. Batch A3 adds
 serializers for matches. Batch A4 adds serializers for teams. Batch A5
-adds a serializer for the standalone predictions list.
+adds a serializer for the standalone predictions list. Batch A7 adds a
+serializer for the value-bets list.
 """
 
 from django.db.models import Q
@@ -415,3 +416,47 @@ class TeamProfileSerializer(serializers.ModelSerializer):
     def get_upcoming_fixtures(self, obj):
         fixtures = self.context.get('upcoming_fixtures', [])
         return MatchListSerializer(fixtures, many=True).data
+
+
+class CompetitionMiniSerializer(serializers.ModelSerializer):
+    """Minimal Competition representation, nested inside a value-bet row."""
+
+    class Meta:
+        model = Competition
+        fields = ['id', 'name', 'code']
+
+
+class ValueBetMatchSerializer(serializers.ModelSerializer):
+    """Minimal match context nested inside each `ValueBetSerializer` row."""
+
+    home_team = TeamMiniSerializer(read_only=True)
+    away_team = TeamMiniSerializer(read_only=True)
+    competition = CompetitionMiniSerializer(read_only=True)
+
+    class Meta:
+        model = Match
+        fields = ['id', 'utc_date', 'home_team', 'away_team', 'competition']
+
+
+class ValueBetSerializer(serializers.Serializer):
+    """Adapts one row dict from `value_bets_for_matches()`
+    (predictions/ml/value_bets.py) -- plain `Serializer`, same precedent as
+    `StandingRowSerializer` for computed (non-ORM) rows.
+    """
+
+    match = ValueBetMatchSerializer()
+    market = serializers.CharField()
+    selection = serializers.CharField()
+    selection_label = serializers.CharField()
+    model_prob = serializers.FloatField()
+    fair_prob = serializers.FloatField()
+    edge = serializers.FloatField()
+    odds = serializers.FloatField()
+    bookmaker = serializers.CharField(allow_null=True)
+    grade = serializers.CharField()
+    kelly_fraction = serializers.FloatField()
+    stake_pct = serializers.FloatField()
+    ev_per_unit = serializers.FloatField()
+    overround_pct = serializers.FloatField()
+    odds_fetched_at = serializers.DateTimeField()
+    risk_flags = serializers.ListField(child=serializers.CharField())

@@ -2,7 +2,8 @@
 
 Batch A2 adds the leagues ViewSet (+ standings action). Batch A3 adds the
 matches ViewSet. Batch A4 adds the (retrieve-only) teams ViewSet. Batch A5
-adds the (list-only) predictions ViewSet.
+adds the (list-only) predictions ViewSet. Batch A7 adds the (list-only)
+value-bets ViewSet.
 """
 
 import logging
@@ -16,6 +17,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet, ReadOnlyModelViewSet
 
+from predictions.ml.value_bets import GRADE_TABLE, MARKETS, value_bets_for_matches
 from predictions.models import Competition, Match, MatchIncident, Prediction, Team
 from predictions.views import calculate_standings
 
@@ -23,13 +25,15 @@ from .pagination import StandardPagination
 from .serializers import (
     CompetitionSerializer, MatchDetailSerializer, MatchListSerializer,
     PredictionListSerializer, StandingRowSerializer, TeamProfileSerializer,
-    TeamSearchSerializer,
+    TeamSearchSerializer, ValueBetSerializer,
 )
 from .services import (
     TENDENCIAS_VENUES, TENDENCIAS_WINDOWS, compute_trends_for_matches, current_team_stats,
     match_player_trends, match_tendencias, team_form, team_xg_trend,
 )
 from .services import upcoming_fixtures as get_upcoming_fixtures
+
+_VALUE_BET_GRADES = [grade for _, grade in GRADE_TABLE]
 
 logger = logging.getLogger(__name__)
 
@@ -298,3 +302,98 @@ class PredictionViewSet(mixins.ListModelMixin, GenericViewSet):
                 raise ValidationError({'match': 'Must be an integer.'})
 
         return queryset
+
+
+class ValueBetViewSet(GenericViewSet):
+    """Ranked value-bet rows, `GET /api/value-bets/` only (no detail route).
+
+    Computed at request time via `value_bets_for_matches` over already
+    SCHEDULED matches that have odds attached -- no persistence, no
+    caching (design decision #1). Uses an explicit `list()` over a plain
+    Python list of rows and `StandardPagination.paginate_queryset(rows)`
+    (design decision #7) since ranking is by computed edge, not a DB
+    `order_by`.
+    """
+
+    serializer_class = ValueBetSerializer
+    pagination_class = StandardPagination
+
+    DISCLAIMER = 'unvalidated — no historical backtest yet'
+
+    def get_queryset(self):
+        queryset = Match.objects.filter(
+            status='SCHEDULED', odds_apifootball__isnull=False,
+        ).select_related(
+            'competition', 'home_team', 'away_team', 'odds_apifootball',
+        ).prefetch_related(
+            Prefetch('predictions', queryset=Prediction.objects.order_by('-created_at')),
+        )
+
+        params = self.request.query_params
+
+        competition = params.get('competition')
+        if competition is not None:
+            try:
+                queryset = queryset.filter(competition_id=int(competition))
+            except (TypeError, ValueError):
+                raise ValidationError({'competition': 'Must be an integer.'})
+
+        match_param = params.get('match')
+        if match_param is not None:
+            try:
+                queryset = queryset.filter(id=int(match_param))
+            except (TypeError, ValueError):
+                raise ValidationError({'match': 'Must be an integer.'})
+
+        date_from = params.get('date_from')
+        if date_from is not None:
+            try:
+                parsed_from = datetime.strptime(date_from, '%Y-%m-%d').date()
+            except ValueError:
+                raise ValidationError({'date_from': 'Must be in YYYY-MM-DD format.'})
+            queryset = queryset.filter(utc_date__date__gte=parsed_from)
+
+        date_to = params.get('date_to')
+        if date_to is not None:
+            try:
+                parsed_to = datetime.strptime(date_to, '%Y-%m-%d').date()
+            except ValueError:
+                raise ValidationError({'date_to': 'Must be in YYYY-MM-DD format.'})
+            queryset = queryset.filter(utc_date__date__lte=parsed_to)
+
+        return queryset
+
+    def list(self, request, *args, **kwargs):
+        params = request.query_params
+
+        min_edge = 0.03
+        min_edge_param = params.get('min_edge')
+        if min_edge_param is not None:
+            try:
+                min_edge = float(min_edge_param)
+            except (TypeError, ValueError):
+                raise ValidationError({'min_edge': 'Must be a number.'})
+
+        market_param = params.get('market')
+        if market_param is not None and market_param not in MARKETS:
+            raise ValidationError({'market': f'Must be one of {sorted(MARKETS)}.'})
+
+        min_grade_param = params.get('min_grade')
+        if min_grade_param is not None and min_grade_param not in _VALUE_BET_GRADES:
+            raise ValidationError({'min_grade': f'Must be one of {_VALUE_BET_GRADES}.'})
+
+        matches = list(self.get_queryset())
+        rows = value_bets_for_matches(matches, min_edge=min_edge)
+
+        if market_param is not None:
+            rows = [row for row in rows if row['market'] == market_param]
+
+        if min_grade_param is not None:
+            allowed_grades = set(_VALUE_BET_GRADES[:_VALUE_BET_GRADES.index(min_grade_param) + 1])
+            rows = [row for row in rows if row['grade'] in allowed_grades]
+
+        page = self.paginate_queryset(rows)
+        serializer = self.get_serializer(page, many=True)
+        response = self.get_paginated_response(serializer.data)
+        response.data['disclaimer'] = self.DISCLAIMER
+        return response
