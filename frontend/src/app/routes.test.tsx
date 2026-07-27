@@ -58,4 +58,10 @@ describe('AppRoutes', () => {
 
     expect(screen.getByRole('heading', { name: 'Calendario' })).toBeInTheDocument()
   })
+
+  it('wires "/value-bets" to ValueBetsPage', () => {
+    renderAt('/value-bets')
+
+    expect(screen.getByRole('heading', { name: 'Value Bets' })).toBeInTheDocument()
+  })
 })

@@ -61,6 +61,7 @@ function renderHeader() {
         <Routes>
           <Route path="/" element={<LocationEcho />} />
           <Route path="/calendario" element={<LocationEcho />} />
+          <Route path="/value-bets" element={<LocationEcho />} />
           <Route path="/tabla/:leagueId" element={<TablaEcho />} />
         </Routes>
       </MemoryRouter>
@@ -103,6 +104,15 @@ describe('AppHeader', () => {
     await user.click(screen.getByRole('button', { name: /calendario/i }))
 
     expect(await screen.findByText('Location: /calendario')).toBeInTheDocument()
+  })
+
+  it('navigates to /value-bets when Value Bets is clicked', async () => {
+    const user = userEvent.setup()
+    renderHeader()
+
+    await user.click(screen.getByRole('button', { name: /value bets/i }))
+
+    expect(await screen.findByText('Location: /value-bets')).toBeInTheDocument()
   })
 
   it('navigates to /tabla/:defaultLeagueId when Ver tabla is clicked', async () => {

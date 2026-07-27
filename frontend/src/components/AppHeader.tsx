@@ -37,6 +37,13 @@ export function AppHeader() {
           </button>
           <button
             type="button"
+            onClick={() => navigate('/value-bets')}
+            className="whitespace-nowrap rounded-pill border border-border-strong bg-transparent px-[18px] py-2.5 text-xs font-bold uppercase tracking-[0.03em] text-text-primary"
+          >
+            Value Bets
+          </button>
+          <button
+            type="button"
             onClick={() => defaultLeagueId !== null && navigate(`/tabla/${defaultLeagueId}`)}
             disabled={defaultLeagueId === null}
             className="whitespace-nowrap rounded-pill bg-accent px-[18px] py-2.5 text-xs font-bold uppercase tracking-[0.03em] text-bg disabled:opacity-50"

@@ -4,6 +4,7 @@ import { EquipoPage } from '../features/equipo/EquipoPage'
 import { HomePage } from '../features/home/HomePage'
 import { PartidoPage } from '../features/partido/PartidoPage'
 import { TablaPage } from '../features/tabla/TablaPage'
+import { ValueBetsPage } from '../features/valuebets/ValueBetsPage'
 
 export function AppRoutes() {
   return (
@@ -13,6 +14,7 @@ export function AppRoutes() {
       <Route path="/equipo/:teamId" element={<EquipoPage />} />
       <Route path="/partido/:matchId" element={<PartidoPage />} />
       <Route path="/calendario" element={<CalendarioPage />} />
+      <Route path="/value-bets" element={<ValueBetsPage />} />
     </Routes>
   )
 }
