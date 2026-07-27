@@ -203,6 +203,30 @@ export interface TendenciasMatchTotals {
   btts: number
 }
 
+export interface TendenciasStandingSplit {
+  played: number
+  win: number
+  draw: number
+  lose: number
+  goals_for: number
+  goals_against: number
+}
+
+/** `_standing_context` result for one team: official `Standing` row when one
+ * exists for the team/competition/season (`source: 'official'`), otherwise a
+ * `calculate_standings()`-derived rank with every other field `null`
+ * (`source: 'computed'`). `null` entirely when neither is available. */
+export interface TendenciasStanding {
+  rank: number
+  points: number | null
+  goals_diff: number | null
+  description: string | null
+  played: number | null
+  home: TendenciasStandingSplit | null
+  away: TendenciasStandingSplit | null
+  source: 'official' | 'computed'
+}
+
 export interface TendenciasTeamBlock {
   team_id: number
   rank: number | null
@@ -216,6 +240,13 @@ export interface TendenciasTeamBlock {
   failed_to_score: number
   yellow_cards: TendenciasCoverageStat
   corners: TendenciasCoverageStat
+  shots: TendenciasCoverageStat
+  shots_on_target: TendenciasCoverageStat
+  fouls: TendenciasCoverageStat
+  offsides: TendenciasCoverageStat
+  possession: TendenciasCoverageStat
+  xg: TendenciasCoverageStat
+  standing: TendenciasStanding | null
   form: ('W' | 'D' | 'L')[]
   goals_scored_distribution: TendenciasGoalDistribution
   goals_conceded_distribution: TendenciasGoalDistribution

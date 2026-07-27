@@ -245,6 +245,13 @@ function makeTendenciasBlock(overrides: Partial<TendenciasTeamBlock> = {}): Tend
     failed_to_score: 2,
     yellow_cards: { total: 17, avg: 1.89, matches: 9 },
     corners: { total: 52, avg: 5.78, matches: 9 },
+    shots: { total: 126, avg: 14, matches: 9 },
+    shots_on_target: { total: 45, avg: 5, matches: 9 },
+    fouls: { total: 99, avg: 11, matches: 9 },
+    offsides: { total: 18, avg: 2, matches: 9 },
+    possession: { total: 522, avg: 58, matches: 9 },
+    xg: { total: 14, avg: 1.56, matches: 9 },
+    standing: null,
     form: ['L', 'W', 'W', 'D', 'W'],
     goals_scored_distribution: {
       at_least_1: 8,

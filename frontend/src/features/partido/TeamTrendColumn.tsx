@@ -1,8 +1,9 @@
 import { Link } from 'react-router-dom'
 import { TeamCrest } from '../../components/TeamCrest'
 import { formSquares } from '../equipo/selectors'
+import { StandingBlock } from './StandingBlock'
 import type { TeamMini } from '../home/types'
-import type { TendenciasTeamBlock, TendenciasVenue, TendenciasWindow } from './types'
+import type { TendenciasCoverageStat, TendenciasTeamBlock, TendenciasVenue, TendenciasWindow } from './types'
 
 const VENUE_OPTIONS: { id: TendenciasVenue; label: string }[] = [
   { id: 'all', label: 'Total' },
@@ -10,8 +11,41 @@ const VENUE_OPTIONS: { id: TendenciasVenue; label: string }[] = [
   { id: 'away', label: 'Visitante' },
 ]
 
+type CoverageStatKey =
+  | 'shots'
+  | 'shots_on_target'
+  | 'corners'
+  | 'fouls'
+  | 'offsides'
+  | 'yellow_cards'
+  | 'possession'
+  | 'xg'
+
+/** Which coverage stats to render, in order, and how to label each. Every
+ * one of these fields is `null` when the pool has no coverage for it (see
+ * `_covered_team_stat` on the backend) — `formatCoverageStatLine` renders
+ * that as a dash rather than a fabricated `0`. */
+const COVERAGE_STAT_LINES: { key: CoverageStatKey; label: string; suffix?: string }[] = [
+  { key: 'shots', label: 'Tiros' },
+  { key: 'shots_on_target', label: 'Tiros al arco' },
+  { key: 'corners', label: 'Córners' },
+  { key: 'fouls', label: 'Faltas' },
+  { key: 'offsides', label: 'Offsides' },
+  { key: 'yellow_cards', label: 'Amarillas' },
+  { key: 'possession', label: 'Posesión', suffix: '%' },
+  { key: 'xg', label: 'xG' },
+]
+
 function StatLine({ text, muted = false }: { text: string; muted?: boolean }) {
   return <p className={`text-[13px] ${muted ? 'text-text-muted' : 'text-text-secondary'}`}>{text}</p>
+}
+
+/** Formats one coverage stat's per-match average as `"label: value"`, or
+ * `"label: —"` when the stat has no coverage in the pool. */
+export function formatCoverageStatLine(stat: TendenciasCoverageStat, label: string, suffix = ''): string {
+  if (stat === null) return `${label}: —`
+  const rounded = Math.round(stat.avg * 10) / 10
+  return `${label}: ${rounded}${suffix}`
 }
 
 /**
@@ -89,11 +123,16 @@ export function TeamTrendColumn({
         <StatLine text={`${data.goals_for.total} Goles anotados`} />
         <StatLine text={`${data.goals_against.total} Goles recibidos`} />
         <StatLine text={`${data.clean_sheets} Porterías en cero`} />
-        <StatLine
-          text={data.yellow_cards !== null ? `${data.yellow_cards.total} Amarillas` : '—'}
-          muted={data.yellow_cards === null}
-        />
+        {COVERAGE_STAT_LINES.map(({ key, label, suffix }) => (
+          <StatLine
+            key={key}
+            text={formatCoverageStatLine(data[key], label, suffix)}
+            muted={data[key] === null}
+          />
+        ))}
       </div>
+
+      <StandingBlock standing={data.standing} />
     </div>
   )
 }
