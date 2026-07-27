@@ -1873,6 +1873,232 @@ class MatchDetailTests(APITestCase):
         self.assertEqual(player_stats, {'home': [], 'away': []})
 
 
+class FixtureContextTests(APITestCase):
+    """`MatchDetailSerializer.fixture_context`, SCHEDULED-only — see design D2
+    and `services._fixture_context`/`_adjacent_fixtures`.
+
+    "Adjacent match" = immediate previous FINISHED match and immediate next
+    SCHEDULED match per team (not a wider window) — spec's stated assumption.
+    """
+
+    def setUp(self):
+        self.comp = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+        self.cup = Competition.objects.create(
+            code='FAC', name='FA Cup', country='England', current_season=2024, league_type='Cup',
+        )
+        self.team_home = Team.objects.create(name='Home FC', short_name='HFC', tla='HFC')
+        self.team_away = Team.objects.create(name='Away FC', short_name='AFC', tla='AFC')
+        self.opponent_prev = Team.objects.create(name='Previous Opp FC', short_name='POP', tla='POP')
+        self.opponent_next = Team.objects.create(name='Next Opp FC', short_name='NOP', tla='NOP')
+
+        self.target_match = Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team_home, away_team=self.team_away,
+            utc_date=timezone.make_aware(datetime(2026, 9, 10, 15, 0)),
+            status='SCHEDULED',
+        )
+
+    def test_fixture_context_none_for_finished_match(self):
+        match = Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team_home, away_team=self.team_away,
+            utc_date=timezone.make_aware(datetime(2026, 8, 1, 15, 0)),
+            status='FINISHED', home_score=1, away_score=0,
+        )
+
+        response = self.client.get(f'/api/matches/{match.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.json()['fixture_context'])
+
+    def test_fixture_context_none_for_in_play_match(self):
+        match = Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team_home, away_team=self.team_away,
+            utc_date=timezone.now(),
+            status='IN_PLAY',
+        )
+
+        response = self.client.get(f'/api/matches/{match.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.json()['fixture_context'])
+
+    def test_no_previous_finished_match_returns_none_previous_and_null_rest_days(self):
+        """Edge case: a newly added team with no FINISHED match on record yet."""
+        Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team_home, away_team=self.opponent_next,
+            utc_date=timezone.make_aware(datetime(2026, 9, 20, 15, 0)),
+            status='SCHEDULED',
+        )
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/')
+
+        home = response.json()['fixture_context']['home']
+        self.assertIsNone(home['previous'])
+        self.assertIsNone(home['rest_days_since_prev'])
+
+    def test_no_next_scheduled_match_returns_none_next_and_null_days_until_next(self):
+        """Edge case: no next match scheduled yet (e.g. cup/off-season gap)."""
+        Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team_home, away_team=self.opponent_prev,
+            utc_date=timezone.make_aware(datetime(2026, 9, 1, 15, 0)),
+            status='FINISHED', home_score=2, away_score=1,
+        )
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/')
+
+        home = response.json()['fixture_context']['home']
+        self.assertIsNone(home['next'])
+        self.assertIsNone(home['days_until_next'])
+
+    def test_rest_days_and_days_until_next_computed_from_adjacent_matches(self):
+        Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team_home, away_team=self.opponent_prev,
+            utc_date=timezone.make_aware(datetime(2026, 9, 1, 15, 0)),
+            status='FINISHED', home_score=2, away_score=1,
+        )
+        Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.opponent_next, away_team=self.team_home,
+            utc_date=timezone.make_aware(datetime(2026, 9, 16, 15, 0)),
+            status='SCHEDULED',
+        )
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/')
+
+        home = response.json()['fixture_context']['home']
+        self.assertEqual(home['rest_days_since_prev'], 9)
+        self.assertEqual(home['days_until_next'], 6)
+        self.assertEqual(home['previous']['opponent']['id'], self.opponent_prev.id)
+        self.assertEqual(home['next']['opponent']['id'], self.opponent_next.id)
+
+    def test_current_match_itself_excluded_from_next_lookup(self):
+        """The target match is itself a future SCHEDULED fixture for both
+        teams -- it must never be picked up as its own 'next' adjacent match.
+        """
+        response = self.client.get(f'/api/matches/{self.target_match.id}/')
+
+        home = response.json()['fixture_context']['home']
+        self.assertIsNone(home['next'])
+
+    def test_adjacent_match_in_different_competition_and_league_type_flagged(self):
+        Match.objects.create(
+            competition=self.cup, season=2024,
+            home_team=self.team_home, away_team=self.opponent_prev,
+            utc_date=timezone.make_aware(datetime(2026, 9, 1, 15, 0)),
+            status='FINISHED', home_score=2, away_score=1,
+        )
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/')
+
+        previous = response.json()['fixture_context']['home']['previous']
+        self.assertTrue(previous['different_competition'])
+        self.assertTrue(previous['different_league_type'])
+        self.assertEqual(previous['competition']['code'], 'FAC')
+
+    def test_adjacent_match_in_same_competition_not_flagged(self):
+        Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team_home, away_team=self.opponent_prev,
+            utc_date=timezone.make_aware(datetime(2026, 9, 1, 15, 0)),
+            status='FINISHED', home_score=2, away_score=1,
+        )
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/')
+
+        previous = response.json()['fixture_context']['home']['previous']
+        self.assertFalse(previous['different_competition'])
+        self.assertFalse(previous['different_league_type'])
+
+    def test_adjacent_opponent_relegation_zone_flagged_as_stakes(self):
+        Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team_home, away_team=self.opponent_prev,
+            utc_date=timezone.make_aware(datetime(2026, 9, 1, 15, 0)),
+            status='FINISHED', home_score=2, away_score=1,
+        )
+        Standing.objects.create(
+            team=self.opponent_prev, competition=self.comp, season=2024,
+            rank=19, description='Relegation',
+        )
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/')
+
+        previous = response.json()['fixture_context']['home']['previous']
+        self.assertEqual(previous['opponent_standing']['rank'], 19)
+        self.assertEqual(previous['opponent_stakes'], 'relegation')
+
+    def test_adjacent_opponent_title_zone_flagged_as_stakes(self):
+        Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.opponent_next, away_team=self.team_home,
+            utc_date=timezone.make_aware(datetime(2026, 9, 16, 15, 0)),
+            status='SCHEDULED',
+        )
+        Standing.objects.create(
+            team=self.opponent_next, competition=self.comp, season=2024,
+            rank=1, description='Champions League',
+        )
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/')
+
+        next_match = response.json()['fixture_context']['home']['next']
+        self.assertEqual(next_match['opponent_stakes'], 'title')
+
+    def test_no_standing_row_for_adjacent_opponent_stakes_is_none(self):
+        Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team_home, away_team=self.opponent_prev,
+            utc_date=timezone.make_aware(datetime(2026, 9, 1, 15, 0)),
+            status='FINISHED', home_score=2, away_score=1,
+        )
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/')
+
+        previous = response.json()['fixture_context']['home']['previous']
+        self.assertIsNone(previous['opponent_stakes'])
+
+    def test_query_count(self):
+        Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team_home, away_team=self.opponent_prev,
+            utc_date=timezone.make_aware(datetime(2026, 9, 1, 15, 0)),
+            status='FINISHED', home_score=2, away_score=1,
+        )
+        Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.opponent_next, away_team=self.team_home,
+            utc_date=timezone.make_aware(datetime(2026, 9, 16, 15, 0)),
+            status='SCHEDULED',
+        )
+        Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team_away, away_team=self.opponent_prev,
+            utc_date=timezone.make_aware(datetime(2026, 9, 2, 15, 0)),
+            status='FINISHED', home_score=0, away_score=0,
+        )
+        Standing.objects.create(
+            team=self.opponent_prev, competition=self.comp, season=2024, rank=19,
+        )
+        Standing.objects.create(
+            team=self.opponent_next, competition=self.comp, season=2024, rank=2,
+        )
+
+        # Baseline match-detail query cost (match+joins, incidents, predictions,
+        # head_to_head, player_stats = 5, unrelated to this PR) + 4
+        # adjacent-fixture queries (previous/next x home/away) + 1 standings
+        # lookup (both adjacent opponents share the current match's own
+        # competition+season here, so they collapse into a single query) = 10.
+        with self.assertNumQueries(10):
+            self.client.get(f'/api/matches/{self.target_match.id}/')
+
+
 class TeamSearchTests(APITestCase):
     """`GET /api/teams/?search=` — global team search for the header search box."""
 

@@ -684,3 +684,143 @@ def match_player_trends(match, last=PLAYER_TREND_WINDOW):
         'home': _team_player_trends(match.home_team_id, match.utc_date, last),
         'away': _team_player_trends(match.away_team_id, match.utc_date, last),
     }
+
+
+# --- Fixture context (`MatchDetailSerializer.fixture_context`, SCHEDULED-only) ---
+#
+# H2H-adjacent panel: for each side, the immediate previous FINISHED match
+# and immediate next SCHEDULED match (not a wider recent-form window -- see
+# spec's stated assumption), plus a rotation-risk/stakes read on those
+# adjacent fixtures. Lives on the match detail serializer rather than its
+# own endpoint (design D2) -- only meaningful pre-kickoff, gated on
+# `status == 'SCHEDULED'` there, mirroring the existing `get_odds` branch.
+
+# API-Football's `Standing.description` free text isn't a controlled
+# vocabulary, but every value observed in this codebase's fixtures/sync
+# follows the same "Relegation" / "...Champions League..." substrings API-
+# Football itself uses -- matched case-insensitively rather than as an
+# exhaustive enum. `rank` alone can't say "relegation" (table size varies
+# per competition), so this only ever reads `description`; no description
+# means no signal, never a guess from `rank`.
+_TITLE_ZONE_KEYWORDS = ('champions league', 'title')
+_RELEGATION_ZONE_KEYWORDS = ('relegation',)
+
+
+def _standing_stakes(standing_entry):
+    """`'title' | 'relegation' | None`, keyword-derived from a `_standing_context` entry's `description`.
+
+    `None` whenever there's no `description` to read (no `Standing` row at
+    all, or only the rank-only `calculate_standings()` fallback) -- never
+    fabricated from `rank` alone. See spec's "No Standing data" scenario.
+    """
+    if standing_entry is None or not standing_entry.get('description'):
+        return None
+    description = standing_entry['description'].lower()
+    if any(keyword in description for keyword in _RELEGATION_ZONE_KEYWORDS):
+        return 'relegation'
+    if any(keyword in description for keyword in _TITLE_ZONE_KEYWORDS):
+        return 'title'
+    return None
+
+
+def _adjacent_fixtures(team_id, match):
+    """`{'previous': Match|None, 'next': Match|None}` immediately around `match` for `team_id`.
+
+    `previous` is the last FINISHED match strictly before `match.utc_date`;
+    `next` is the next SCHEDULED match strictly after it, excluding `match`
+    itself (it would otherwise match its own SCHEDULED status/date, since
+    `match` is one of this team's own upcoming fixtures).
+    """
+    team_filter = Q(home_team_id=team_id) | Q(away_team_id=team_id)
+
+    previous = Match.objects.filter(
+        team_filter, status='FINISHED', utc_date__lt=match.utc_date,
+    ).select_related('competition', 'home_team', 'away_team').order_by('-utc_date', '-id').first()
+
+    next_match = Match.objects.filter(
+        team_filter, status='SCHEDULED', utc_date__gt=match.utc_date,
+    ).exclude(pk=match.pk).select_related(
+        'competition', 'home_team', 'away_team',
+    ).order_by('utc_date', 'id').first()
+
+    return {'previous': previous, 'next': next_match}
+
+
+def _adjacent_match_entry(current_match, team_id, adjacent_match, standings_by_team):
+    """One `previous`/`next` entry of `_fixture_context`, or `None` when `adjacent_match` is `None`."""
+    if adjacent_match is None:
+        return None
+
+    is_home = adjacent_match.home_team_id == team_id
+    opponent = adjacent_match.away_team if is_home else adjacent_match.home_team
+    standing_entry = standings_by_team.get(opponent.id)
+
+    return {
+        'match_id': adjacent_match.id,
+        'utc_date': adjacent_match.utc_date,
+        'opponent': {'id': opponent.id, 'name': opponent.name},
+        'competition': {
+            'id': adjacent_match.competition_id,
+            'name': adjacent_match.competition.name,
+            'code': adjacent_match.competition.code,
+            'league_type': adjacent_match.competition.league_type,
+        },
+        'different_competition': adjacent_match.competition_id != current_match.competition_id,
+        'different_league_type': (
+            adjacent_match.competition.league_type != current_match.competition.league_type
+        ),
+        'opponent_standing': None if standing_entry is None else {
+            'rank': standing_entry['rank'],
+            'description': standing_entry['description'],
+        },
+        'opponent_stakes': _standing_stakes(standing_entry),
+    }
+
+
+def _fixture_context(match):
+    """`{'home': {...}, 'away': {...}}` fixture-context panel for `match` (see design D2).
+
+    4 queries for the adjacent matches themselves (previous + next, per
+    side), plus one `_standing_context` call per distinct
+    (competition, season) group among the adjacent opponents found -- most
+    commonly 1, since a team's immediate neighboring fixtures are usually in
+    the same competition as the one being viewed.
+    """
+    home_adjacent = _adjacent_fixtures(match.home_team_id, match)
+    away_adjacent = _adjacent_fixtures(match.away_team_id, match)
+
+    groups = {}  # (competition_id, season) -> {'competition': Competition, 'team_ids': set}
+    for team_id, adjacent in (
+        (match.home_team_id, home_adjacent), (match.away_team_id, away_adjacent),
+    ):
+        for slot in ('previous', 'next'):
+            adjacent_match = adjacent[slot]
+            if adjacent_match is None:
+                continue
+            is_home = adjacent_match.home_team_id == team_id
+            opponent_id = adjacent_match.away_team_id if is_home else adjacent_match.home_team_id
+            key = (adjacent_match.competition_id, adjacent_match.season)
+            group = groups.setdefault(key, {'competition': adjacent_match.competition, 'team_ids': set()})
+            group['team_ids'].add(opponent_id)
+
+    standings_by_team = {}
+    for (competition_id, season), group in groups.items():
+        standings_by_team.update(_standing_context(group['competition'], season, list(group['team_ids'])))
+
+    def side_context(team_id, adjacent):
+        previous, next_match = adjacent['previous'], adjacent['next']
+        return {
+            'rest_days_since_prev': (
+                None if previous is None else (match.utc_date - previous.utc_date).days
+            ),
+            'days_until_next': (
+                None if next_match is None else (next_match.utc_date - match.utc_date).days
+            ),
+            'previous': _adjacent_match_entry(match, team_id, previous, standings_by_team),
+            'next': _adjacent_match_entry(match, team_id, next_match, standings_by_team),
+        }
+
+    return {
+        'home': side_context(match.home_team_id, home_adjacent),
+        'away': side_context(match.away_team_id, away_adjacent),
+    }

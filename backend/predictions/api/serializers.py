@@ -8,6 +8,7 @@ adds a serializer for the standalone predictions list.
 from django.db.models import Q
 from rest_framework import serializers
 
+from predictions.api.services import _fixture_context
 from predictions.models import (
     Competition, Match, MatchIncident, MatchOdds, MatchOddsApiFootball,
     MatchPlayerStats, Player, Prediction, Team, TeamStats,
@@ -179,6 +180,7 @@ class MatchDetailSerializer(serializers.ModelSerializer):
     half_time = serializers.SerializerMethodField()
     head_to_head = serializers.SerializerMethodField()
     player_stats = serializers.SerializerMethodField()
+    fixture_context = serializers.SerializerMethodField()
 
     class Meta:
         model = Match
@@ -189,7 +191,7 @@ class MatchDetailSerializer(serializers.ModelSerializer):
             'result', 'total_goals', 'both_teams_scored', 'xg_total', 'xg_difference',
             'incidents', 'odds', 'prediction',
             'venue', 'referee', 'attendance', 'stats', 'bookmaker_odds', 'advanced_data',
-            'half_time', 'head_to_head', 'player_stats',
+            'half_time', 'head_to_head', 'player_stats', 'fixture_context',
         ]
 
     def get_odds(self, obj):
@@ -309,6 +311,18 @@ class MatchDetailSerializer(serializers.ModelSerializer):
             'total': home_wins + draws + away_wins,
             'recent': recent,
         }
+
+    def get_fixture_context(self, obj):
+        """H2H-adjacent rest-days/rotation-risk/stakes panel, SCHEDULED only.
+
+        Only meaningful pre-kickoff (design D2) — same status-branch shape as
+        `get_odds`/`get_bookmaker_odds` above, kept as a field on this
+        serializer rather than its own endpoint to avoid a 4th round trip for
+        a small H2H-adjacent panel.
+        """
+        if obj.status != 'SCHEDULED':
+            return None
+        return _fixture_context(obj)
 
     def get_player_stats(self, obj):
         performances = MatchPlayerStats.objects.filter(match=obj).select_related(
