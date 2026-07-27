@@ -9,7 +9,7 @@ so the computed queries stay thin and independently testable.
 from django.db.models import Q
 from django.utils import timezone
 
-from predictions.models import Match, TeamStats, TeamTrend
+from predictions.models import Match, Standing, TeamStats, TeamTrend
 from predictions.views import calculate_standings
 
 
@@ -378,8 +378,73 @@ def _ranks_for(competition, season):
     return {row['team_id']: row['position'] for row in calculate_standings(competition, season)}
 
 
-def _team_tendencias(team_id, before_date, last, venue, rank):
-    """Tendencias block for `team_id` over its last `last` FINISHED matches (filtered by `venue`)."""
+def _standing_context(competition, season, team_ids):
+    """`{team_id: {...} | None}` standings context for each id in `team_ids`.
+
+    Prefers the official `Standing` row (rank/points/goals_diff/description +
+    season home/away split) for `competition`+`season`, one indexed query for
+    every id at once. Falls back to `calculate_standings()`'s computed rank
+    -- lazily, only if some id has no `Standing` row -- leaving the rest of
+    the block `None` (no points/split data to compute a fallback for). A
+    team with neither a `Standing` row nor any counted FINISHED match this
+    season maps to `None` entirely -- nothing to show. See design D5.
+    """
+    rows = {
+        row.team_id: row
+        for row in Standing.objects.filter(
+            competition=competition, season=season, team_id__in=team_ids,
+        )
+    }
+
+    fallback_ranks = None
+    context = {}
+    for team_id in team_ids:
+        standing = rows.get(team_id)
+        if standing is not None:
+            context[team_id] = {
+                'rank': standing.rank,
+                'points': standing.points,
+                'goals_diff': standing.goals_diff,
+                'description': standing.description,
+                'played': standing.played,
+                'home': {
+                    'played': standing.home_played,
+                    'win': standing.home_win,
+                    'draw': standing.home_draw,
+                    'lose': standing.home_lose,
+                    'goals_for': standing.home_goals_for,
+                    'goals_against': standing.home_goals_against,
+                },
+                'away': {
+                    'played': standing.away_played,
+                    'win': standing.away_win,
+                    'draw': standing.away_draw,
+                    'lose': standing.away_lose,
+                    'goals_for': standing.away_goals_for,
+                    'goals_against': standing.away_goals_against,
+                },
+                'source': 'official',
+            }
+            continue
+
+        if fallback_ranks is None:
+            fallback_ranks = _ranks_for(competition, season)
+        rank = fallback_ranks.get(team_id)
+        context[team_id] = None if rank is None else {
+            'rank': rank, 'points': None, 'goals_diff': None,
+            'description': None, 'played': None, 'home': None, 'away': None,
+            'source': 'computed',
+        }
+
+    return context
+
+
+def _team_tendencias(team_id, before_date, last, venue, standing):
+    """Tendencias block for `team_id` over its last `last` FINISHED matches (filtered by `venue`).
+
+    `standing` is this team's `_standing_context(...)` entry (`dict | None`);
+    its `rank` (or `None`) also becomes the block's top-level `rank`.
+    """
     pool = _team_recent_pool(team_id, before_date, limit=last, venue=venue)
     matches = len(pool)
 
@@ -414,7 +479,7 @@ def _team_tendencias(team_id, before_date, last, venue, rank):
 
     return {
         'team_id': team_id,
-        'rank': rank,
+        'rank': standing['rank'] if standing else None,
         'matches': matches,
         'wins': wins,
         'draws': draws,
@@ -431,6 +496,13 @@ def _team_tendencias(team_id, before_date, last, venue, rank):
         'failed_to_score': failed_to_score,
         'yellow_cards': _covered_team_stat(pool, team_id, 'yellow_cards_home', 'yellow_cards_away'),
         'corners': _covered_team_stat(pool, team_id, 'corners_home', 'corners_away'),
+        'shots': _covered_team_stat(pool, team_id, 'shots_home', 'shots_away'),
+        'shots_on_target': _covered_team_stat(pool, team_id, 'shots_on_target_home', 'shots_on_target_away'),
+        'fouls': _covered_team_stat(pool, team_id, 'fouls_home', 'fouls_away'),
+        'offsides': _covered_team_stat(pool, team_id, 'offsides_home', 'offsides_away'),
+        'possession': _covered_team_stat(pool, team_id, 'possession_home', 'possession_away'),
+        'xg': _covered_team_stat(pool, team_id, 'xg_home', 'xg_away'),
+        'standing': standing,
         'form': form,
         'goals_scored_distribution': _goal_distribution(scored),
         'goals_conceded_distribution': _goal_distribution(conceded),
@@ -440,10 +512,11 @@ def _team_tendencias(team_id, before_date, last, venue, rank):
 
 def match_tendencias(match, last=10, venue='all'):
     """Home/away tendencias payload for `match`, over each team's last `last` FINISHED matches."""
-    ranks = _ranks_for(match.competition, match.season)
+    team_ids = [match.home_team_id, match.away_team_id]
+    standings = _standing_context(match.competition, match.season, team_ids)
     return {
         'last': last,
         'venue': venue,
-        'home': _team_tendencias(match.home_team_id, match.utc_date, last, venue, ranks.get(match.home_team_id)),
-        'away': _team_tendencias(match.away_team_id, match.utc_date, last, venue, ranks.get(match.away_team_id)),
+        'home': _team_tendencias(match.home_team_id, match.utc_date, last, venue, standings[match.home_team_id]),
+        'away': _team_tendencias(match.away_team_id, match.utc_date, last, venue, standings[match.away_team_id]),
     }

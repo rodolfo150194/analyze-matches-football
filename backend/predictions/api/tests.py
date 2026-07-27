@@ -13,10 +13,12 @@ from django.test import override_settings
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
-from predictions.api.services import TREND_MARKET_KEYS, _team_recent_pool, refresh_team_trends
+from predictions.api.services import (
+    TREND_MARKET_KEYS, _standing_context, _team_recent_pool, refresh_team_trends,
+)
 from predictions.models import (
     Competition, Match, MatchIncident, MatchOdds, MatchOddsApiFootball,
-    MatchPlayerStats, Player, Prediction, Team, TeamStats, TeamTrend,
+    MatchPlayerStats, Player, Prediction, Standing, Team, TeamStats, TeamTrend,
 )
 from predictions.views import calculate_standings
 
@@ -712,6 +714,68 @@ class TendenciasPoolTests(APITestCase):
         self.assertNotIn(on_or_after.id, ids)
 
 
+class StandingContextTests(APITestCase):
+    """Service-level: `_standing_context` — official `Standing` row vs
+    `calculate_standings()` fallback, see design D5.
+    """
+
+    def setUp(self):
+        self.comp = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+        self.team = Team.objects.create(name='Home FC', short_name='HFC', tla='HFC')
+        self.opponent = Team.objects.create(name='Opponent FC', short_name='OFC', tla='OFC')
+
+    def test_uses_official_standing_row_when_it_exists(self):
+        Standing.objects.create(
+            team=self.team, competition=self.comp, season=2024,
+            rank=3, points=31, goals_diff=12, description='Champions League', played=18,
+            home_played=9, home_win=7, home_draw=1, home_lose=1,
+            home_goals_for=20, home_goals_against=8,
+            away_played=9, away_win=3, away_draw=2, away_lose=4,
+            away_goals_for=15, away_goals_against=14,
+        )
+
+        context = _standing_context(self.comp, 2024, [self.team.id])
+
+        self.assertEqual(context[self.team.id], {
+            'rank': 3, 'points': 31, 'goals_diff': 12,
+            'description': 'Champions League', 'played': 18,
+            'home': {
+                'played': 9, 'win': 7, 'draw': 1, 'lose': 1,
+                'goals_for': 20, 'goals_against': 8,
+            },
+            'away': {
+                'played': 9, 'win': 3, 'draw': 2, 'lose': 4,
+                'goals_for': 15, 'goals_against': 14,
+            },
+            'source': 'official',
+        })
+
+    def test_falls_back_to_calculate_standings_rank_when_no_standing_row(self):
+        Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team, away_team=self.opponent,
+            utc_date=timezone.now(), status='FINISHED', home_score=2, away_score=0,
+        )
+        expected_rank = {
+            row['team_id']: row['position'] for row in calculate_standings(self.comp, 2024)
+        }[self.team.id]
+
+        context = _standing_context(self.comp, 2024, [self.team.id])
+
+        self.assertEqual(context[self.team.id], {
+            'rank': expected_rank, 'points': None, 'goals_diff': None,
+            'description': None, 'played': None, 'home': None, 'away': None,
+            'source': 'computed',
+        })
+
+    def test_none_when_no_standing_row_and_no_finished_matches(self):
+        context = _standing_context(self.comp, 2024, [self.team.id])
+
+        self.assertIsNone(context[self.team.id])
+
+
 class MatchTendenciasTests(APITestCase):
     """`GET /api/matches/:id/tendencias/` — see `services.match_tendencias`."""
 
@@ -939,6 +1003,41 @@ class MatchTendenciasTests(APITestCase):
         self.assertIsNone(home['yellow_cards'])
         self.assertIsNone(home['corners'])
 
+    def test_expanded_stats_computed_over_covered_matches_only(self):
+        self._finished(
+            self.team_home, True, days_ago=1, home_score=1, away_score=0,
+            shots_home=10, shots_on_target_home=4, fouls_home=8, offsides_home=1,
+            possession_home=55, xg_home=1.4,
+        )
+        self._finished(self.team_home, True, days_ago=2, home_score=1, away_score=0)  # no stats
+        self._finished(
+            self.team_home, True, days_ago=3, home_score=1, away_score=0,
+            shots_home=14, shots_on_target_home=6, fouls_home=10, offsides_home=3,
+            possession_home=45, xg_home=2.0,
+        )
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+        home = response.json()['home']
+        self.assertEqual(home['shots'], {'total': 24, 'avg': 12.0, 'matches': 2})
+        self.assertEqual(home['shots_on_target'], {'total': 10, 'avg': 5.0, 'matches': 2})
+        self.assertEqual(home['fouls'], {'total': 18, 'avg': 9.0, 'matches': 2})
+        self.assertEqual(home['offsides'], {'total': 4, 'avg': 2.0, 'matches': 2})
+        self.assertEqual(home['possession'], {'total': 100, 'avg': 50.0, 'matches': 2})
+        self.assertEqual(home['xg'], {'total': 3.4, 'avg': 1.7, 'matches': 2})
+        # corners was already computed pre-PR1, just confirming it still rides along.
+        self.assertIsNone(home['corners'])
+
+    def test_expanded_stats_null_when_no_match_has_the_stat(self):
+        self._finished(self.team_home, True, days_ago=1, home_score=1, away_score=0)
+        self._finished(self.team_home, True, days_ago=2, home_score=0, away_score=0)
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+        home = response.json()['home']
+        for key in ('shots', 'shots_on_target', 'fouls', 'offsides', 'possession', 'xg'):
+            self.assertIsNone(home[key])
+
     def test_rank_matches_calculate_standings_position(self):
         self._finished(self.team_home, True, days_ago=1, home_score=3, away_score=0)
         self._finished(self.team_home, True, days_ago=2, home_score=3, away_score=0)
@@ -958,6 +1057,55 @@ class MatchTendenciasTests(APITestCase):
         data = response.json()
         self.assertIsNone(data['home']['rank'])
         self.assertIsNone(data['away']['rank'])
+
+    def test_standing_uses_official_row_and_rank_matches_it(self):
+        Standing.objects.create(
+            team=self.team_home, competition=self.comp, season=2024,
+            rank=4, points=31, goals_diff=12, description='Champions League', played=18,
+            home_played=9, home_win=7, home_draw=1, home_lose=1,
+            home_goals_for=20, home_goals_against=8,
+            away_played=9, away_win=3, away_draw=2, away_lose=4,
+            away_goals_for=15, away_goals_against=14,
+        )
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+        home = response.json()['home']
+        self.assertEqual(home['rank'], 4)
+        self.assertEqual(home['standing'], {
+            'rank': 4, 'points': 31, 'goals_diff': 12,
+            'description': 'Champions League', 'played': 18,
+            'home': {
+                'played': 9, 'win': 7, 'draw': 1, 'lose': 1,
+                'goals_for': 20, 'goals_against': 8,
+            },
+            'away': {
+                'played': 9, 'win': 3, 'draw': 2, 'lose': 4,
+                'goals_for': 15, 'goals_against': 14,
+            },
+            'source': 'official',
+        })
+
+    def test_standing_falls_back_when_no_standing_row(self):
+        self._finished(self.team_home, True, days_ago=1, home_score=3, away_score=0)
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+        home = response.json()['home']
+        self.assertEqual(home['standing']['source'], 'computed')
+        self.assertEqual(home['standing']['rank'], home['rank'])
+        self.assertIsNone(home['standing']['points'])
+        self.assertIsNone(home['standing']['goals_diff'])
+        self.assertIsNone(home['standing']['description'])
+        self.assertIsNone(home['standing']['home'])
+        self.assertIsNone(home['standing']['away'])
+
+    def test_standing_is_none_when_no_standing_row_and_no_finished_matches(self):
+        response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+        data = response.json()
+        self.assertIsNone(data['home']['standing'])
+        self.assertIsNone(data['away']['standing'])
 
     def test_empty_pool_returns_zero_counts_and_null_averages(self):
         response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
@@ -993,10 +1141,24 @@ class MatchTendenciasTests(APITestCase):
         for i in range(15):
             self._finished(self.team_home, True, days_ago=i + 1, home_score=1, away_score=0)
 
-        with self.assertNumQueries(5):
+        # No `Standing` rows here -> `_standing_context` falls back to
+        # `calculate_standings()` for both teams: 1 (match+joins) + 1 (empty
+        # `Standing` lookup) + 2 (`calculate_standings`: matches + team_stats)
+        # + 2 (home/away pools) = 6.
+        with self.assertNumQueries(6):
             self.client.get(
                 f'/api/matches/{self.target_match.id}/tendencias/', {'last': '20'},
             )
+
+    def test_query_count_lower_when_standing_rows_exist_for_both_teams(self):
+        for team in (self.team_home, self.team_away):
+            Standing.objects.create(team=team, competition=self.comp, season=2024, rank=1)
+
+        # Official `Standing` row for both teams -> no `calculate_standings`
+        # fallback query needed: 1 (match+joins) + 1 (`Standing` lookup) +
+        # 2 (home/away pools) = 4.
+        with self.assertNumQueries(4):
+            self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
 
 
 class TeamTrendCacheTests(APITestCase):
