@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
   bestBookmakerPrice,
+  distributionRows,
   matchStatRows,
   splitTimelineByHalf,
   statBarPct,
   timelineEntries,
 } from './selectors'
-import type { BookmakerOdds, MatchDetailFull, MatchIncident } from './types'
+import type { BookmakerOdds, MatchDetailFull, MatchIncident, TendenciasStatDistribution } from './types'
 
 function makeMatch(overrides: Partial<MatchDetailFull> = {}): MatchDetailFull {
   return {
@@ -297,6 +298,58 @@ describe('timelineEntries', () => {
     const entries = timelineEntries([makeIncident({ time: 45, time_added: 2 })], 'Real Madrid', 'Barcelona')
 
     expect(entries[0].minute).toBe(45)
+  })
+})
+
+describe('distributionRows', () => {
+  const homeDist: TendenciasStatDistribution = { matches: 9, over_85: 6, under_85: 3, over_95: 4, under_95: 5 }
+  const awayDist: TendenciasStatDistribution = { matches: 8, over_85: 5, under_85: 3, over_95: 3, under_95: 5 }
+
+  it('builds one Over and one Under row per line under the "all" filter', () => {
+    const rows = distributionRows([8.5, 9.5], homeDist, awayDist, 'all')
+
+    expect(rows.map((r) => r.label)).toEqual(['Over 8.5', 'Under 8.5', 'Over 9.5', 'Under 9.5'])
+  })
+
+  it('reads the over_XX/under_XX keys generated from each line', () => {
+    const rows = distributionRows([8.5], homeDist, awayDist, 'all')
+
+    expect(rows[0]).toMatchObject({ label: 'Over 8.5', home: 6, away: 5 })
+    expect(rows[1]).toMatchObject({ label: 'Under 8.5', home: 3, away: 3 })
+  })
+
+  it('narrows to only Over rows when filter is "over"', () => {
+    const rows = distributionRows([8.5, 9.5], homeDist, awayDist, 'over')
+
+    expect(rows.map((r) => r.label)).toEqual(['Over 8.5', 'Over 9.5'])
+  })
+
+  it('narrows to only Under rows when filter is "under"', () => {
+    const rows = distributionRows([8.5, 9.5], homeDist, awayDist, 'under')
+
+    expect(rows.map((r) => r.label)).toEqual(['Under 8.5', 'Under 9.5'])
+  })
+
+  it('carries each block\'s own matches count as the row denominator, not a shared pool count', () => {
+    const rows = distributionRows([8.5], homeDist, awayDist, 'all')
+
+    expect(rows[0].homeMatches).toBe(9)
+    expect(rows[0].awayMatches).toBe(8)
+  })
+
+  it('renders "—" for a side whose distribution is null', () => {
+    const rows = distributionRows([8.5], null, awayDist, 'all')
+
+    expect(rows[0].home).toBe('—')
+    expect(rows[0].away).toBe(5)
+    expect(rows[0].homeMatches).toBe(0)
+  })
+
+  it('renders "—" for both sides when both distributions are null', () => {
+    const rows = distributionRows([8.5], null, null, 'all')
+
+    expect(rows[0].home).toBe('—')
+    expect(rows[0].away).toBe('—')
   })
 })
 

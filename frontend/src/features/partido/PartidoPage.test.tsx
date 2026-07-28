@@ -282,6 +282,10 @@ function makeTendenciasBlock(overrides: Partial<TendenciasTeamBlock> = {}): Tend
       under_35: 9,
     },
     match_totals: { over_15: 8, under_15: 2, over_25: 5, under_25: 5, over_35: 2, under_35: 8, btts: 6 },
+    stat_markets: {
+      match_totals: { corners: null, shots: null, shots_on_target: null, cards: null },
+      team: { corners: null, shots: null, shots_on_target: null, cards: null },
+    },
     ...overrides,
   }
 }

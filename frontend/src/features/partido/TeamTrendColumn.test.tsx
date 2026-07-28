@@ -35,6 +35,10 @@ const baseData: TendenciasTeamBlock = {
     at_least_1: 6, over_15: 3, under_15: 7, over_25: 2, under_25: 8, over_35: 1, under_35: 9,
   },
   match_totals: { over_15: 8, under_15: 2, over_25: 5, under_25: 5, over_35: 3, under_35: 7, btts: 6 },
+  stat_markets: {
+    match_totals: { corners: null, shots: null, shots_on_target: null, cards: null },
+    team: { corners: null, shots: null, shots_on_target: null, cards: null },
+  },
 }
 
 function renderColumn(data: TendenciasTeamBlock) {

@@ -4,6 +4,7 @@ import type {
   MatchIncident,
   TendenciasGoalDistribution,
   TendenciasMatchTotals,
+  TendenciasStatDistribution,
 } from './types'
 
 export interface StatRow {
@@ -165,6 +166,11 @@ export interface TendenciasRow {
   home: number | string
   away: number | string
   isPromedio: boolean
+  /** Per-row denominator override for `highlightClass`, used when a row's
+   * sample size differs from the outer pool's `matches` (e.g. stat markets
+   * at ~93% coverage vs. the pool's overall match count). */
+  homeMatches?: number
+  awayMatches?: number
 }
 
 /**
@@ -243,6 +249,60 @@ export function matchTotalsRows(
   }
 
   rows.push({ label: 'Ambos anotan', home: homeTotals.btts, away: awayTotals.btts, isPromedio: false })
+
+  return rows
+}
+
+function statLineKey(line: number, prefix: 'over' | 'under'): string {
+  return `${prefix}_${String(line).replace('.', '')}`
+}
+
+/**
+ * Generalized Over/Under row builder for any `TendenciasStatDistribution`
+ * pair (corners/shots/SOT/cards), reused across match-total and team-level
+ * sections in `StatMarketsBreakdown`. `lines` are the raw numeric thresholds
+ * (e.g. `8.5`); keys are generated the same way as the backend's
+ * `_line_distribution` (`8.5` -> `over_85`/`under_85`). A `null` distribution
+ * renders "—" for that side instead of a fabricated `0`, and its side's
+ * `matches` denominator is `0` (skipped by `highlightClass`). Each row
+ * carries its own block's `matches` count (not the outer pool's) — see
+ * design D7/the `highlightClass` per-market-denominator fix.
+ */
+export function distributionRows(
+  lines: number[],
+  homeDist: TendenciasStatDistribution,
+  awayDist: TendenciasStatDistribution,
+  filter: TendenciasFilter,
+): TendenciasRow[] {
+  const rows: TendenciasRow[] = []
+  const homeMatches = homeDist?.matches ?? 0
+  const awayMatches = awayDist?.matches ?? 0
+
+  for (const line of lines) {
+    const label = String(line)
+    if (filter === 'all' || filter === 'over') {
+      const key = statLineKey(line, 'over')
+      rows.push({
+        label: `Over ${label}`,
+        home: homeDist ? homeDist[key] : '—',
+        away: awayDist ? awayDist[key] : '—',
+        isPromedio: false,
+        homeMatches,
+        awayMatches,
+      })
+    }
+    if (filter === 'all' || filter === 'under') {
+      const key = statLineKey(line, 'under')
+      rows.push({
+        label: `Under ${label}`,
+        home: homeDist ? homeDist[key] : '—',
+        away: awayDist ? awayDist[key] : '—',
+        isPromedio: false,
+        homeMatches,
+        awayMatches,
+      })
+    }
+  }
 
   return rows
 }

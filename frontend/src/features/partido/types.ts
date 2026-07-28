@@ -204,6 +204,20 @@ export interface TendenciasMatchTotals {
   btts: number
 }
 
+export type StatMarketKey = 'corners' | 'shots' | 'shots_on_target' | 'cards'
+
+/** `_line_distribution` result: `{matches, over_XX, under_XX, ...}` per line
+ * in `STAT_MARKETS[stat]['total_lines'/'team_lines']`, or `null` when the
+ * covered-match count is below `TREND_MIN_SAMPLE` (5). `matches` here is
+ * this block's own denominator, distinct from the pool's overall `matches`. */
+export type TendenciasStatDistribution = ({ matches: number } & Record<string, number>) | null
+
+/** `_stat_markets(pool, team_id)` result: additive block on `TendenciasTeamBlock`. */
+export interface TendenciasStatMarkets {
+  match_totals: Record<StatMarketKey, TendenciasStatDistribution>
+  team: Record<StatMarketKey, TendenciasStatDistribution>
+}
+
 export interface TendenciasStandingSplit {
   played: number
   win: number
@@ -252,6 +266,7 @@ export interface TendenciasTeamBlock {
   goals_scored_distribution: TendenciasGoalDistribution
   goals_conceded_distribution: TendenciasGoalDistribution
   match_totals: TendenciasMatchTotals
+  stat_markets: TendenciasStatMarkets
 }
 
 export interface MatchTendencias {

@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useMatchTendenciasQuery } from './api'
 import { TeamTrendColumn } from './TeamTrendColumn'
 import { GoalsBreakdown } from './GoalsBreakdown'
+import { StatMarketsBreakdown } from './StatMarketsBreakdown'
 import type { TeamMini } from '../home/types'
 import type { TendenciasVenue, TendenciasWindow } from './types'
 
@@ -75,6 +76,12 @@ export function TendenciasTab({
               onVenueChange={setVenueAway}
             />
           </div>
+        </div>
+      ) : null}
+
+      {homeQuery.data && awayQuery.data ? (
+        <div className="mt-8">
+          <StatMarketsBreakdown home={homeQuery.data.home} away={awayQuery.data.away} />
         </div>
       ) : null}
     </div>

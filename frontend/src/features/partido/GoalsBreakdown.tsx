@@ -20,7 +20,14 @@ function highlightClass(value: number | string, matches: number): string {
   return value / matches >= 0.7 ? 'text-accent font-bold' : ''
 }
 
-function RowsTable({
+/**
+ * Shared row renderer for every Tendencias breakdown section (goals and
+ * stat markets). `homeMatches`/`awayMatches` are the fallback (pool-level)
+ * denominators; a row's own `homeMatches`/`awayMatches` (when set) take
+ * precedence, since stat-market blocks have their own ~93%-coverage sample
+ * size distinct from the pool's overall match count (see design D7).
+ */
+export function RowsTable({
   rows,
   homeMatches,
   awayMatches,
@@ -36,13 +43,17 @@ function RowsTable({
           key={row.label}
           className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 border-b border-border-subtle py-2.5 text-[13px]"
         >
-          <span className={`text-right font-semibold ${row.isPromedio ? '' : highlightClass(row.home, homeMatches)}`}>
+          <span
+            className={`text-right font-semibold ${row.isPromedio ? '' : highlightClass(row.home, row.homeMatches ?? homeMatches)}`}
+          >
             {row.home}
           </span>
           <span className="text-center text-[11px] font-semibold uppercase tracking-[0.05em] text-text-muted">
             {row.label}
           </span>
-          <span className={`font-semibold ${row.isPromedio ? '' : highlightClass(row.away, awayMatches)}`}>
+          <span
+            className={`font-semibold ${row.isPromedio ? '' : highlightClass(row.away, row.awayMatches ?? awayMatches)}`}
+          >
             {row.away}
           </span>
         </div>
