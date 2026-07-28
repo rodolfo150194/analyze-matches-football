@@ -324,6 +324,32 @@ def compute_trends_for_matches(matches):
 TENDENCIAS_WINDOWS = (5, 10, 20)
 TENDENCIAS_VENUES = ('all', 'home', 'away')
 
+# Additive `stat_markets` block (see design D2): table-driven over/under
+# distributions for corners, shots, SOT and cards, at match-total and
+# team (for-only) level. Lines are fixed constants, not per-competition
+# (spec's Fixed Threshold Lines requirement). Cards counts yellow + red
+# per side (design D3) via `'home'`/`'away'` (the yellow fields, deciding
+# coverage) plus `'extra'` (red fields, coalesced with `or 0`).
+STAT_MARKETS = {
+    'corners': {
+        'home': 'corners_home', 'away': 'corners_away',
+        'total_lines': (8.5, 9.5, 10.5), 'team_lines': (3.5, 4.5, 5.5),
+    },
+    'shots': {
+        'home': 'shots_home', 'away': 'shots_away',
+        'total_lines': (20.5, 22.5, 24.5), 'team_lines': (9.5, 11.5, 13.5),
+    },
+    'shots_on_target': {
+        'home': 'shots_on_target_home', 'away': 'shots_on_target_away',
+        'total_lines': (6.5, 7.5, 8.5), 'team_lines': (2.5, 3.5, 4.5),
+    },
+    'cards': {
+        'home': 'yellow_cards_home', 'away': 'yellow_cards_away',
+        'extra': ('red_cards_home', 'red_cards_away'),
+        'total_lines': (3.5, 4.5, 5.5), 'team_lines': (1.5, 2.5),
+    },
+}
+
 
 def _goal_distribution(goals):
     """Over/under counts for a list of per-match goal counts (`over_X + under_X == len(goals)`)."""
@@ -354,6 +380,51 @@ def _match_total_distribution(pool):
     }
 
 
+def _line_distribution(values, lines):
+    """`{'matches': n, 'over_XX': ..., 'under_XX': ...}` per `line` in `lines`, over `values`.
+
+    `None` when `len(values)` (the covered-match count for this stat) is
+    below `TREND_MIN_SAMPLE` -- each stat block gets this gate independently
+    of the pool's overall `matches` (see design D5; unlike the ungated legacy
+    `_goal_distribution`/`_match_total_distribution`, kept as-is for backward
+    compat).
+    """
+    n = len(values)
+    if n < TREND_MIN_SAMPLE:
+        return None
+
+    block = {'matches': n}
+    for line in lines:
+        key = str(line).replace('.', '')
+        over = sum(1 for v in values if v > line)
+        block[f'over_{key}'] = over
+        block[f'under_{key}'] = n - over
+    return block
+
+
+def _covered_match_total_stat(pool, market):
+    """Combined home+away totals for `market` over matches in `pool` where BOTH sides are covered.
+
+    `market` is a `STAT_MARKETS` entry (`'home'`/`'away'` field names, plus
+    optional `'extra'` field names -- e.g. red cards -- coalesced with `or 0`
+    and added to the total without affecting coverage). A missing side is
+    never coalesced to 0 for `'home'`/`'away'` themselves (see design D4) --
+    that would fabricate a low total instead of reporting "no data".
+    """
+    extra_home, extra_away = market.get('extra', (None, None))
+    totals = []
+    for match in pool:
+        home_value = getattr(match, market['home'])
+        away_value = getattr(match, market['away'])
+        if home_value is None or away_value is None:
+            continue
+        total = home_value + away_value
+        if extra_home is not None:
+            total += (getattr(match, extra_home) or 0) + (getattr(match, extra_away) or 0)
+        totals.append(total)
+    return totals
+
+
 def _covered_team_stat(pool, team_id, home_field, away_field):
     """`{total, avg, matches}` for `team_id`'s `home_field`/`away_field` over covered matches in `pool`.
 
@@ -371,6 +442,48 @@ def _covered_team_stat(pool, team_id, home_field, away_field):
 
     total = sum(values)
     return {'total': total, 'avg': round(total / len(values), 2), 'matches': len(values)}
+
+
+def _team_side_stat_values(pool, team_id, market):
+    """`team_id`'s own (for-only) values for `market` over covered matches in `pool`.
+
+    Mirrors `_covered_match_total_stat`'s coverage/`extra`-coalescing rules,
+    but reads only `team_id`'s own side of `market['home']`/`market['away']`.
+    """
+    extra_home, extra_away = market.get('extra', (None, None))
+    values = []
+    for match in pool:
+        is_home = match.home_team_id == team_id
+        field = market['home'] if is_home else market['away']
+        value = getattr(match, field)
+        if value is None:
+            continue
+        if extra_home is not None:
+            extra_field = extra_home if is_home else extra_away
+            value += getattr(match, extra_field) or 0
+        values.append(value)
+    return values
+
+
+def _stat_markets(pool, team_id):
+    """Additive `stat_markets` block for `team_id` over `pool` (see design D1/D2).
+
+    `{'match_totals': {stat: block|None}, 'team': {stat: block|None}}` for
+    every `STAT_MARKETS` key -- `match_totals` on the combined home+away
+    total, `team` on `team_id`'s own (for-only) values. Each block carries
+    its own covered-match count and is `None` below `TREND_MIN_SAMPLE`,
+    independent of the pool's overall `matches` (design D5).
+    """
+    match_totals = {}
+    team = {}
+    for stat_key, market in STAT_MARKETS.items():
+        match_totals[stat_key] = _line_distribution(
+            _covered_match_total_stat(pool, market), market['total_lines'],
+        )
+        team[stat_key] = _line_distribution(
+            _team_side_stat_values(pool, team_id, market), market['team_lines'],
+        )
+    return {'match_totals': match_totals, 'team': team}
 
 
 def _ranks_for(competition, season):
@@ -507,6 +620,7 @@ def _team_tendencias(team_id, before_date, last, venue, standing):
         'goals_scored_distribution': _goal_distribution(scored),
         'goals_conceded_distribution': _goal_distribution(conceded),
         'match_totals': _match_total_distribution(pool),
+        'stat_markets': _stat_markets(pool, team_id),
     }
 
 

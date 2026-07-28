@@ -14,7 +14,8 @@ from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from predictions.api.services import (
-    TREND_MARKET_KEYS, _standing_context, _team_recent_pool, refresh_team_trends,
+    STAT_MARKETS, TREND_MARKET_KEYS, _covered_match_total_stat, _line_distribution,
+    _stat_markets, _standing_context, _team_recent_pool, refresh_team_trends,
 )
 from predictions.models import (
     Competition, Match, MatchIncident, MatchOdds, MatchOddsApiFootball,
@@ -714,6 +715,172 @@ class TendenciasPoolTests(APITestCase):
         self.assertNotIn(on_or_after.id, ids)
 
 
+class LineDistributionTests(APITestCase):
+    """Service-level: `_line_distribution` — the shared over/under counter
+    behind `stat_markets` (see design D1, `_covered_team_stat`'s null-below-
+    min-sample precedent).
+    """
+
+    def test_over_under_counts_sum_to_covered_matches(self):
+        result = _line_distribution([5, 8, 9, 11, 12, 6], lines=(8.5, 9.5, 10.5))
+
+        self.assertEqual(result['matches'], 6)
+        self.assertEqual(result['over_85'] + result['under_85'], 6)
+        self.assertEqual(result['over_95'] + result['under_95'], 6)
+        self.assertEqual(result['over_105'] + result['under_105'], 6)
+        self.assertEqual(result['over_85'], 3)  # 9, 11, 12
+        self.assertEqual(result['over_105'], 2)  # 11, 12
+
+    def test_none_when_covered_below_min_sample(self):
+        result = _line_distribution([5, 8, 9, 11], lines=(8.5,))
+
+        self.assertIsNone(result)
+
+
+class CoveredMatchTotalStatTests(APITestCase):
+    """Service-level: `_covered_match_total_stat` — combined home+away totals,
+    both-sides-covered discipline (see design D4), `extra` fields coalesced
+    with `or 0` (see design D3, cards).
+    """
+
+    def setUp(self):
+        self.comp = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+        self.team = Team.objects.create(name='Home FC', short_name='HFC', tla='HFC')
+        self.opponent = Team.objects.create(name='Opponent FC', short_name='OFC', tla='OFC')
+
+    def _match(self, days_ago, **stats):
+        return Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team, away_team=self.opponent,
+            utc_date=timezone.now() - timedelta(days=days_ago),
+            status='FINISHED', home_score=1, away_score=0, **stats,
+        )
+
+    def test_excludes_matches_missing_either_side(self):
+        self._match(1, corners_home=5, corners_away=3)  # covered, total 8
+        self._match(2, corners_home=6, corners_away=None)  # away missing
+        self._match(3, corners_home=None, corners_away=4)  # home missing
+        self._match(4, corners_home=7, corners_away=3)  # covered, total 10
+
+        pool = _team_recent_pool(self.team.id, timezone.now())
+        totals = _covered_match_total_stat(pool, {'home': 'corners_home', 'away': 'corners_away'})
+
+        self.assertEqual(totals, [8, 10])  # most-recent-first pool order
+
+    def test_extra_fields_are_coalesced_with_or_zero_and_added(self):
+        market = {
+            'home': 'yellow_cards_home', 'away': 'yellow_cards_away',
+            'extra': ('red_cards_home', 'red_cards_away'),
+        }
+        self._match(1, yellow_cards_home=2, yellow_cards_away=1, red_cards_home=1, red_cards_away=None)
+
+        pool = _team_recent_pool(self.team.id, timezone.now())
+        totals = _covered_match_total_stat(pool, market)
+
+        self.assertEqual(totals, [4])  # 2 + 1 + 1 + 0
+
+
+class StatMarketsCardsTests(APITestCase):
+    """Service-level: `STAT_MARKETS['cards']` — yellow+red per side, coverage
+    keyed on the yellow field only, never `booking_points_*` (see design D3).
+    """
+
+    def setUp(self):
+        self.comp = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+        self.team = Team.objects.create(name='Home FC', short_name='HFC', tla='HFC')
+        self.opponent = Team.objects.create(name='Opponent FC', short_name='OFC', tla='OFC')
+
+    def _match(self, days_ago, **stats):
+        return Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team, away_team=self.opponent,
+            utc_date=timezone.now() - timedelta(days=days_ago),
+            status='FINISHED', home_score=1, away_score=0, **stats,
+        )
+
+    def test_match_total_counts_yellow_plus_red_per_side(self):
+        self._match(1, yellow_cards_home=3, yellow_cards_away=2, red_cards_home=1, red_cards_away=0)
+
+        pool = _team_recent_pool(self.team.id, timezone.now())
+        totals = _covered_match_total_stat(pool, STAT_MARKETS['cards'])
+
+        self.assertEqual(totals, [6])  # 3 + 2 + 1 + 0
+
+    def test_coverage_ignores_missing_red_cards(self):
+        # Yellow present on both sides, red missing on both -- still covered.
+        self._match(1, yellow_cards_home=1, yellow_cards_away=1)
+
+        pool = _team_recent_pool(self.team.id, timezone.now())
+        totals = _covered_match_total_stat(pool, STAT_MARKETS['cards'])
+
+        self.assertEqual(totals, [2])
+
+
+class StatMarketsTeamLevelTests(APITestCase):
+    """Service-level: `_stat_markets(pool, team_id)` — team-level for-only
+    distributions at `STAT_MARKETS[*]['team_lines']` (see design D1/D4).
+    """
+
+    def setUp(self):
+        self.comp = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+        self.team = Team.objects.create(name='Home FC', short_name='HFC', tla='HFC')
+        self.opponent = Team.objects.create(name='Opponent FC', short_name='OFC', tla='OFC')
+
+    def _match(self, is_home, days_ago, **stats):
+        kwargs = dict(
+            competition=self.comp, season=2024,
+            utc_date=timezone.now() - timedelta(days=days_ago),
+            status='FINISHED', home_score=1, away_score=0,
+        )
+        if is_home:
+            return Match.objects.create(home_team=self.team, away_team=self.opponent, **kwargs, **stats)
+        flipped = {}
+        for key, value in stats.items():
+            if key.endswith('_home'):
+                flipped[key[:-5] + '_away'] = value
+            elif key.endswith('_away'):
+                flipped[key[:-5] + '_home'] = value
+            else:
+                flipped[key] = value
+        return Match.objects.create(home_team=self.opponent, away_team=self.team, **kwargs, **flipped)
+
+    def test_team_level_uses_own_shots_only_not_opponents(self):
+        # team's own shots: 8, 10, 12, 9, 14 -- opponent's recorded shots (999)
+        # must never leak into this team's own distribution.
+        for shots in (8, 10, 12, 9, 14):
+            self._match(True, days_ago=shots, shots_home=shots, shots_away=999)
+
+        pool = _team_recent_pool(self.team.id, timezone.now())
+        result = _stat_markets(pool, self.team.id)
+
+        team_shots = result['team']['shots']
+        self.assertEqual(team_shots['matches'], 5)
+        self.assertEqual(team_shots['over_95'], 3)  # 10, 12, 14
+        self.assertEqual(team_shots['over_135'], 1)  # 14
+
+    def test_team_level_cards_counts_yellow_plus_red_for_that_side_only(self):
+        # team's own cards: 1, 2, 2, 3, 1 (yellow + red) over lines 1.5/2.5.
+        self._match(True, days_ago=1, yellow_cards_home=1, red_cards_home=0)
+        self._match(True, days_ago=2, yellow_cards_home=1, red_cards_home=1)
+        self._match(True, days_ago=3, yellow_cards_home=2, red_cards_home=0)
+        self._match(True, days_ago=4, yellow_cards_home=2, red_cards_home=1)
+        self._match(True, days_ago=5, yellow_cards_home=1, red_cards_home=0)
+
+        pool = _team_recent_pool(self.team.id, timezone.now())
+        result = _stat_markets(pool, self.team.id)
+
+        team_cards = result['team']['cards']
+        self.assertEqual(team_cards['matches'], 5)
+        self.assertEqual(team_cards['over_15'], 3)  # 2, 2, 3
+        self.assertEqual(team_cards['over_25'], 1)  # 3
+
+
 class StandingContextTests(APITestCase):
     """Service-level: `_standing_context` — official `Standing` row vs
     `calculate_standings()` fallback, see design D5.
@@ -1149,6 +1316,63 @@ class MatchTendenciasTests(APITestCase):
             self.client.get(
                 f'/api/matches/{self.target_match.id}/tendencias/', {'last': '20'},
             )
+
+    def test_stat_markets_additive_key_present_with_match_totals_and_team(self):
+        for i in range(5):
+            self._finished(
+                self.team_home, True, days_ago=i + 1, home_score=1, away_score=0,
+                corners_home=6, corners_away=4,
+                shots_home=10, shots_away=8,
+                shots_on_target_home=4, shots_on_target_away=3,
+                yellow_cards_home=2, yellow_cards_away=1,
+            )
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+        home = response.json()['home']
+        self.assertIn('stat_markets', home)
+        corners_total = home['stat_markets']['match_totals']['corners']
+        self.assertEqual(corners_total['matches'], 5)
+        self.assertEqual(corners_total['over_85'], 5)  # 6 + 4 = 10 > 8.5 every match
+        corners_team = home['stat_markets']['team']['corners']
+        self.assertEqual(corners_team['matches'], 5)
+        self.assertEqual(corners_team['over_35'], 5)  # team's own corners = 6 > 3.5 every match
+        # Existing `match_totals` (goals/BTTS) shape stays unchanged -- new
+        # fields are additive under `stat_markets`, never merged in here.
+        self.assertEqual(
+            set(home['match_totals'].keys()),
+            {'over_15', 'under_15', 'over_25', 'under_25', 'over_35', 'under_35', 'btts'},
+        )
+        self.assertIn('goals_scored_distribution', home)
+        self.assertIn('goals_conceded_distribution', home)
+
+    def test_stat_markets_null_below_min_sample(self):
+        for i in range(3):  # below TREND_MIN_SAMPLE (5)
+            self._finished(
+                self.team_home, True, days_ago=i + 1, home_score=1, away_score=0,
+                corners_home=6, corners_away=4,
+            )
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+        home = response.json()['home']
+        self.assertIsNone(home['stat_markets']['match_totals']['corners'])
+        self.assertIsNone(home['stat_markets']['team']['corners'])
+
+    def test_stat_markets_null_when_fully_uncovered(self):
+        for i in range(6):
+            self._finished(self.team_home, True, days_ago=i + 1, home_score=1, away_score=0)  # no stats
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+        home = response.json()['home']
+        for stat in ('corners', 'shots', 'shots_on_target', 'cards'):
+            self.assertIsNone(home['stat_markets']['match_totals'][stat])
+            self.assertIsNone(home['stat_markets']['team'][stat])
+        # Legacy goals distributions stay ungated -- computed even with zero
+        # stat_markets coverage (backward compat, see design D5).
+        self.assertIsNotNone(home['goals_scored_distribution'])
+        self.assertIsNotNone(home['match_totals'])
 
     def test_query_count_lower_when_standing_rows_exist_for_both_teams(self):
         for team in (self.team_home, self.team_away):
