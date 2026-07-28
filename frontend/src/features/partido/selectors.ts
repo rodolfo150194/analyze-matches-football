@@ -1,5 +1,11 @@
 import type {
   BookmakerOdds,
+  InsightCandidate,
+  InsightCategoryKey,
+  InsightMarket,
+  InsightScope,
+  InsightScopeName,
+  InsightStrategy,
   MatchDetailFull,
   MatchIncident,
   TendenciasGoalDistribution,
@@ -304,6 +310,153 @@ export function distributionRows(
     }
   }
 
+  return rows
+}
+
+/** Reuses the exact Spanish wording from `StatMarketsBreakdown`'s
+ * `STAT_MARKET_SECTIONS` for the shared categories. */
+export const INSIGHT_CATEGORY_LABELS: Record<InsightCategoryKey, string> = {
+  result: 'Resultado',
+  goals: 'Goles',
+  corners: 'Córners',
+  shots: 'Tiros',
+  shots_on_target: 'Tiros al arco',
+  cards: 'Tarjetas',
+}
+
+export const INSIGHT_SCOPE_LABELS: Record<InsightScopeName, string> = {
+  h2h: 'H2H',
+  home: 'Local',
+  away: 'Visitante',
+}
+
+const INSIGHT_SCOPE_NOUNS: Record<InsightScopeName, string> = {
+  h2h: 'enfrentamientos',
+  home: 'partidos como local',
+  away: 'partidos como visitante',
+}
+
+const INSIGHT_UNIT_LABELS: Record<InsightCategoryKey, string> = {
+  result: '',
+  goals: 'goles',
+  corners: 'córners',
+  shots: 'tiros',
+  shots_on_target: 'tiros al arco',
+  cards: 'tarjetas',
+}
+
+/**
+ * Market label for one agreeing scope's `insightSentence` line. `result`
+ * candidates are named from `teamNames` (`'1'`/`'2'` -> that side's win,
+ * `'X'` -> a plain "Empate", `'1X'`/`'X2'` -> double-chance); every other
+ * category is a plain "Over/Under <line> <unit>" line.
+ */
+function insightMarketLabel(
+  categoryKey: InsightCategoryKey,
+  market: InsightMarket,
+  line: number | null,
+  teamNames: { home: string; away: string },
+): string {
+  if (categoryKey === 'result') {
+    switch (market) {
+      case '1':
+        return `Victoria de ${teamNames.home}`
+      case '2':
+        return `Victoria de ${teamNames.away}`
+      case '1X':
+        return `${teamNames.home} o empate`
+      case 'X2':
+        return `${teamNames.away} o empate`
+      default:
+        return 'Empate'
+    }
+  }
+  const unit = INSIGHT_UNIT_LABELS[categoryKey]
+  return `${market === 'over' ? 'Over' : 'Under'} ${line} ${unit}`
+}
+
+/**
+ * One agreeing-scope line for a category's strategy banner, e.g.
+ * "Over 9.5 córners en 7 de 8 enfrentamientos · 88%". `market`/`line` come
+ * from the category's `strategy` (shared across scopes); `candidate` is
+ * that scope's own `{rate, sample}` entry from `strategy.scopes`. `hits` is
+ * derived from `rate * sample` since the backend doesn't send a raw count.
+ */
+export function insightSentence(
+  categoryKey: InsightCategoryKey,
+  market: InsightMarket,
+  line: number | null,
+  scope: InsightScopeName,
+  candidate: InsightCandidate,
+  teamNames: { home: string; away: string },
+): string {
+  const hits = Math.round(candidate.rate * candidate.sample)
+  const pct = `${Math.round(candidate.rate * 100)}%`
+  const marketLabel = insightMarketLabel(categoryKey, market, line, teamNames)
+
+  return `${marketLabel} en ${hits} de ${candidate.sample} ${INSIGHT_SCOPE_NOUNS[scope]} · ${pct}`
+}
+
+const CONFIDENCE_TONES: Record<InsightStrategy['confidence'], string> = {
+  high: 'text-accent',
+  medium: 'text-amber',
+  low: 'text-text-muted',
+}
+
+/** Tailwind text-color class for a strategy's confidence tint, mirroring `gradeTone`. */
+export function confidenceTone(confidence: InsightStrategy['confidence']): string {
+  return CONFIDENCE_TONES[confidence] ?? 'text-text-muted'
+}
+
+/** Total lines per stat category, mirroring `StatMarketsBreakdown`'s
+ * `STAT_MARKET_SECTIONS.totalLines` (`_scope_candidates`/
+ * `_category_scope_block` only use match-total lines for insights). */
+const INSIGHT_STAT_TOTAL_LINES: Record<'corners' | 'shots' | 'shots_on_target' | 'cards', number[]> = {
+  corners: [8.5, 9.5, 10.5],
+  shots: [20.5, 22.5, 24.5],
+  shots_on_target: [6.5, 7.5, 8.5],
+  cards: [3.5, 4.5, 5.5],
+}
+
+export interface InsightRow {
+  label: string
+  value: number | string
+}
+
+/**
+ * Single-column distribution rows for one category/scope pair: `result`'s
+ * W/D/L split, `goals`' over/under + BTTS, or a stat market's over/under at
+ * its `STAT_MARKETS` total lines. `null` (a stat scope below
+ * `TREND_MIN_SAMPLE`) renders one placeholder row instead of a fabricated
+ * distribution.
+ */
+export function insightScopeRows(categoryKey: InsightCategoryKey, scope: InsightScope): InsightRow[] {
+  if (scope === null) return [{ label: 'Sin datos suficientes', value: '—' }]
+
+  if (categoryKey === 'result') {
+    return [
+      { label: 'Ganados', value: scope.wins },
+      { label: 'Empatados', value: scope.draws },
+      { label: 'Perdidos', value: scope.losses },
+    ]
+  }
+
+  if (categoryKey === 'goals') {
+    const rows: InsightRow[] = []
+    for (const { key, label } of GOAL_THRESHOLDS) {
+      rows.push({ label: `Over ${label}`, value: scope[key] })
+      rows.push({ label: `Under ${label}`, value: scope[underKey(key)] })
+    }
+    rows.push({ label: 'Ambos anotan', value: scope.btts })
+    return rows
+  }
+
+  const rows: InsightRow[] = []
+  for (const line of INSIGHT_STAT_TOTAL_LINES[categoryKey]) {
+    const label = String(line)
+    rows.push({ label: `Over ${label}`, value: scope[statLineKey(line, 'over')] })
+    rows.push({ label: `Under ${label}`, value: scope[statLineKey(line, 'under')] })
+  }
   return rows
 }
 

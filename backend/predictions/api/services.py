@@ -800,6 +800,205 @@ def match_player_trends(match, last=PLAYER_TREND_WINDOW):
     }
 
 
+# --- Insights (`GET /api/matches/:id/insights/`) -------------------------
+#
+# Cross-scope "best combined market" per category: for each of result/goals/
+# corners/shots/shots_on_target/cards, checks whether H2H history, the home
+# team's own recent form, and the away team's own recent form independently
+# agree on the same market+line clearing TREND_MIN_SAMPLE/TREND_THRESHOLD --
+# the more scopes agree, the higher the confidence. Backend returns
+# structured numbers only; copy/formatting lives in the frontend.
+
+
+def _h2h_pool(team_a_id, team_b_id, before_date, limit=TREND_FETCH_POOL):
+    """Last `limit` FINISHED head-to-head matches between the two teams, strictly before `before_date`, most-recent-first."""
+    return list(
+        Match.objects.filter(
+            Q(home_team_id=team_a_id, away_team_id=team_b_id)
+            | Q(home_team_id=team_b_id, away_team_id=team_a_id),
+            status='FINISHED',
+            utc_date__lt=before_date,
+        ).order_by('-utc_date', '-id')[:limit]
+    )
+
+
+# `result`/`goals` are special-cased (no fixed line table); corners/shots/
+# shots_on_target/cards reuse their exact `STAT_MARKETS` entry so the field
+# names/lines are never duplicated.
+INSIGHT_CATEGORIES = {
+    'result': None,
+    'goals': None,
+    'corners': STAT_MARKETS['corners'],
+    'shots': STAT_MARKETS['shots'],
+    'shots_on_target': STAT_MARKETS['shots_on_target'],
+    'cards': STAT_MARKETS['cards'],
+}
+
+# `_scope_candidates` always maps its reference team's win to market '1' --
+# correct when the reference is the home team (h2h/home scopes), backwards
+# for the away scope (reference = away team, whose own win means '2'). The
+# away scope's `result` candidates get this swap applied by `match_insights`.
+_RESULT_POLARITY_SWAP = {'1': '2', '2': '1', 'X': 'X', '1X': 'X2', 'X2': '1X'}
+
+
+def _result_candidates(pool, team_id):
+    """1/X/2 (+1X/X2 double-chance) candidates: `team_id`'s win -> '1', loss -> '2'."""
+    letters = [letter for letter in (_result_letter(m, team_id) for m in pool) if letter is not None]
+    n = len(letters)
+    wins = sum(1 for letter in letters if letter == 'W')
+    draws = sum(1 for letter in letters if letter == 'D')
+    losses = sum(1 for letter in letters if letter == 'L')
+
+    def candidate(market, hits):
+        return {'market': market, 'line': None, 'hits': hits, 'sample': n, 'rate': (hits / n) if n else 0.0}
+
+    return [
+        candidate('1', wins),
+        candidate('X', draws),
+        candidate('2', losses),
+        candidate('1X', wins + draws),
+        candidate('X2', draws + losses),
+    ]
+
+
+def _invert_result_polarity(candidates):
+    """Swap '1'<->'2'/'1X'<->'X2' labels on `result` candidates computed for the away scope."""
+    return [{**c, 'market': _RESULT_POLARITY_SWAP[c['market']]} for c in candidates]
+
+
+def _goals_candidates(pool):
+    """Over/under candidates at 1.5/2.5/3.5, from `_match_total_distribution`."""
+    n = len(pool)
+    dist = _match_total_distribution(pool)
+    candidates = []
+    for line, suffix in ((1.5, '15'), (2.5, '25'), (3.5, '35')):
+        over, under = dist[f'over_{suffix}'], dist[f'under_{suffix}']
+        candidates.append({'market': 'over', 'line': line, 'hits': over, 'sample': n, 'rate': (over / n) if n else 0.0})
+        candidates.append({'market': 'under', 'line': line, 'hits': under, 'sample': n, 'rate': (under / n) if n else 0.0})
+    return candidates
+
+
+def _stat_candidates(values, lines):
+    """Over/under candidates at each `line`, over already-covered-filtered `values`."""
+    n = len(values)
+    candidates = []
+    for line in lines:
+        over = sum(1 for v in values if v > line)
+        under = n - over
+        candidates.append({'market': 'over', 'line': line, 'hits': over, 'sample': n, 'rate': (over / n) if n else 0.0})
+        candidates.append({'market': 'under', 'line': line, 'hits': under, 'sample': n, 'rate': (under / n) if n else 0.0})
+    return candidates
+
+
+def _scope_candidates(pool, category_key, home_team_id):
+    """Flat list of market-outcome candidates for `category_key` over `pool` (see `_category_strategy`).
+
+    `home_team_id` anchors the `result` category's 1/X/2 polarity. Other
+    categories use match-TOTAL distributions only -- team-level for-only
+    splits stay exclusive to Tendencias.
+    """
+    if category_key == 'result':
+        return _result_candidates(pool, home_team_id)
+    if category_key == 'goals':
+        return _goals_candidates(pool)
+    market = INSIGHT_CATEGORIES[category_key]
+    return _stat_candidates(_covered_match_total_stat(pool, market), market['total_lines'])
+
+
+def _category_scope_block(pool, category_key, team_id):
+    """Raw distribution + match count for one scope of `category_key` (display data, not the strategy pick)."""
+    if category_key == 'result':
+        letters = [_result_letter(m, team_id) for m in pool]
+        return {
+            'wins': sum(1 for letter in letters if letter == 'W'),
+            'draws': sum(1 for letter in letters if letter == 'D'),
+            'losses': sum(1 for letter in letters if letter == 'L'),
+            'matches': len(pool),
+        }
+    if category_key == 'goals':
+        return {**_match_total_distribution(pool), 'matches': len(pool)}
+    market = INSIGHT_CATEGORIES[category_key]
+    return _line_distribution(_covered_match_total_stat(pool, market), market['total_lines'])
+
+
+def _category_strategy(h2h_scopes, home_scopes, away_scopes):
+    """Best-agreeing `(market, line)` combo across the 3 scopes, or `None` if nothing clears the gate.
+
+    Candidates (each scope's `_scope_candidates(...)` list) are grouped by
+    `(market, line)`; the combo with the most scopes clearing
+    `TREND_MIN_SAMPLE`/`TREND_THRESHOLD` wins (ties -> highest average rate,
+    then highest total sample across the agreeing scopes; a further tie
+    keeps the first-seen combo, matching `_team_player_trends`' `max()`
+    tie-break convention).
+    """
+    named_scopes = (('h2h', h2h_scopes), ('home', home_scopes), ('away', away_scopes))
+
+    by_key = {}  # (market, line) -> {scope_name: candidate}
+    for scope_name, candidates in named_scopes:
+        for candidate in candidates:
+            key = (candidate['market'], candidate['line'])
+            by_key.setdefault(key, {})[scope_name] = candidate
+
+    def clears_gate(candidate):
+        return candidate['sample'] >= TREND_MIN_SAMPLE and candidate['rate'] >= TREND_THRESHOLD
+
+    best = None  # (key, agreeing_scopes, avg_rate, total_sample)
+    for key, scope_candidates in by_key.items():
+        agreeing = [name for name, c in scope_candidates.items() if clears_gate(c)]
+        if not agreeing:
+            continue
+        avg_rate = sum(scope_candidates[name]['rate'] for name in agreeing) / len(agreeing)
+        total_sample = sum(scope_candidates[name]['sample'] for name in agreeing)
+        candidate_tuple = (key, agreeing, avg_rate, total_sample)
+        if best is None or (len(agreeing), avg_rate, total_sample) > (len(best[1]), best[2], best[3]):
+            best = candidate_tuple
+
+    if best is None:
+        return None
+
+    (market, line), agreeing, _avg_rate, _total_sample = best
+    scope_candidates = by_key[(market, line)]
+    confidence = {3: 'high', 2: 'medium', 1: 'low'}[len(agreeing)]
+
+    return {
+        'market': market,
+        'line': line,
+        'confidence': confidence,
+        'agreeing_scopes': agreeing,
+        'scopes': {
+            name: {'rate': c['rate'], 'sample': c['sample']}
+            for name, c in scope_candidates.items()
+        },
+    }
+
+
+def match_insights(match, last=10):
+    """Cross-scope 'best combined market' per category for `match` (see `_category_strategy`)."""
+    pool = _h2h_pool(match.home_team_id, match.away_team_id, match.utc_date, limit=last)
+    home_pool = _team_recent_pool(match.home_team_id, match.utc_date, limit=last)
+    away_pool = _team_recent_pool(match.away_team_id, match.utc_date, limit=last)
+
+    categories = []
+    for key in INSIGHT_CATEGORIES:
+        h2h_scopes = _scope_candidates(pool, key, match.home_team_id)
+        home_scopes = _scope_candidates(home_pool, key, match.home_team_id)
+        away_scopes = _scope_candidates(away_pool, key, match.away_team_id)
+        if key == 'result':
+            away_scopes = _invert_result_polarity(away_scopes)
+
+        categories.append({
+            'key': key,
+            'scopes': {
+                'h2h': _category_scope_block(pool, key, match.home_team_id),
+                'home': _category_scope_block(home_pool, key, match.home_team_id),
+                'away': _category_scope_block(away_pool, key, match.away_team_id),
+            },
+            'strategy': _category_strategy(h2h_scopes, home_scopes, away_scopes),
+        })
+
+    return {'last': last, 'h2h_matches': len(pool), 'categories': categories}
+
+
 # --- Fixture context (`MatchDetailSerializer.fixture_context`, SCHEDULED-only) ---
 #
 # H2H-adjacent panel: for each side, the immediate previous FINISHED match

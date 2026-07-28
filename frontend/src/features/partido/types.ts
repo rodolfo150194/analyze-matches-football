@@ -354,3 +354,50 @@ export interface FixtureContext {
   home: FixtureContextSide
   away: FixtureContextSide
 }
+
+/** `_category_strategy`'s 3 named scopes on `GET /matches/:id/insights/`. */
+export type InsightScopeName = 'h2h' | 'home' | 'away'
+
+export type InsightCategoryKey = 'result' | 'goals' | 'corners' | 'shots' | 'shots_on_target' | 'cards'
+
+/** `_category_scope_block` result for one scope of one category. Field
+ * names vary by category (`wins`/`draws`/`losses` for `result`, over/under +
+ * `btts` for `goals`, over/under per `STAT_MARKETS` total line otherwise)
+ * but every shape carries its own `matches` count — mirrors
+ * `TendenciasStatDistribution`. `null` for corners/shots/shots_on_target/
+ * cards when the covered-match count is below `TREND_MIN_SAMPLE` (5); never
+ * `null` for `result`/`goals`, which aren't sample-gated on the backend. */
+export type InsightScope = ({ matches: number } & Record<string, number>) | null
+
+export type InsightMarket = 'over' | 'under' | '1' | 'X' | '2' | '1X' | 'X2'
+
+/** One agreeing scope's `{rate, sample}` entry inside `InsightStrategy.scopes`. */
+export interface InsightCandidate {
+  rate: number
+  sample: number
+}
+
+/** `_category_strategy` result: the best-agreeing market+line combo across
+ * the 3 scopes, or `null` (on `InsightCategory.strategy`) when none clears
+ * `TREND_MIN_SAMPLE`/`TREND_THRESHOLD` in any scope. `scopes` only carries
+ * the entries in `agreeing_scopes`. */
+export interface InsightStrategy {
+  market: InsightMarket
+  line: number | null
+  confidence: 'high' | 'medium' | 'low'
+  agreeing_scopes: InsightScopeName[]
+  scopes: Partial<Record<InsightScopeName, InsightCandidate>>
+}
+
+export interface InsightCategory {
+  key: InsightCategoryKey
+  scopes: Record<InsightScopeName, InsightScope>
+  strategy: InsightStrategy | null
+}
+
+/** `GET /matches/:id/insights/` — see `services.match_insights`. */
+export interface MatchInsights {
+  last: TendenciasWindow
+  h2h_matches: number
+  categories: InsightCategory[]
+}

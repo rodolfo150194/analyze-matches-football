@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { apiClient } from '../../api/client'
 import type {
   MatchDetailFull,
+  MatchInsights,
   MatchPlayerTrends,
   MatchTendencias,
   TendenciasVenue,
@@ -55,6 +56,20 @@ export function useMatchPlayerTrendsQuery(matchId: number | null) {
   return useQuery({
     queryKey: ['match', matchId, 'player-trends'],
     queryFn: () => apiClient<MatchPlayerTrends>(`/matches/${matchId}/player-trends/`),
+    enabled: matchId !== null,
+  })
+}
+
+/**
+ * `GET /matches/:id/insights/` — cross-scope "best combined market" per
+ * category (result/goals/corners/shots/shots_on_target/cards), each backed
+ * by up to 3 independently-agreeing scopes (h2h/home/away). Same window
+ * toggle shape as `useMatchTendenciasQuery`, no venue filter.
+ */
+export function useMatchInsightsQuery(matchId: number | null, last: TendenciasWindow) {
+  return useQuery({
+    queryKey: ['match', matchId, 'insights', last],
+    queryFn: () => apiClient<MatchInsights>(`/matches/${matchId}/insights/`, { last }),
     enabled: matchId !== null,
   })
 }

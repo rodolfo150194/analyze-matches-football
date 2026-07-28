@@ -29,7 +29,7 @@ from .serializers import (
 )
 from .services import (
     TENDENCIAS_VENUES, TENDENCIAS_WINDOWS, compute_trends_for_matches, current_team_stats,
-    match_player_trends, match_tendencias, team_form, team_xg_trend,
+    match_insights, match_player_trends, match_tendencias, team_form, team_xg_trend,
 )
 from .services import upcoming_fixtures as get_upcoming_fixtures
 
@@ -246,6 +246,21 @@ class MatchViewSet(ReadOnlyModelViewSet):
         last = int(last_param)
 
         return Response(match_player_trends(match, last=last))
+
+    @action(detail=True, methods=['get'], url_path='insights')
+    def insights(self, request, pk=None):
+        """Cross-scope best-market suggestion per category: `GET /api/matches/:id/insights/?last=`.
+
+        See `services.match_insights` for the scope-agreement/confidence rules.
+        """
+        match = self.get_object()
+
+        last_param = request.query_params.get('last', str(TENDENCIAS_WINDOWS[1]))
+        if last_param not in {str(window) for window in TENDENCIAS_WINDOWS}:
+            raise ValidationError({'last': f'Must be one of {list(TENDENCIAS_WINDOWS)}.'})
+        last = int(last_param)
+
+        return Response(match_insights(match, last=last))
 
 
 class TeamViewSet(mixins.RetrieveModelMixin, mixins.ListModelMixin, GenericViewSet):

@@ -14,7 +14,7 @@ from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from predictions.api.services import (
-    STAT_MARKETS, TREND_MARKET_KEYS, _covered_match_total_stat, _line_distribution,
+    STAT_MARKETS, TREND_MARKET_KEYS, _covered_match_total_stat, _h2h_pool, _line_distribution,
     _stat_markets, _standing_context, _team_recent_pool, refresh_team_trends,
 )
 from predictions.models import (
@@ -1383,6 +1383,217 @@ class MatchTendenciasTests(APITestCase):
         # 2 (home/away pools) = 4.
         with self.assertNumQueries(4):
             self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+
+class MatchInsightsTests(APITestCase):
+    """`GET /api/matches/:id/insights/` — see `services.match_insights`."""
+
+    def setUp(self):
+        self.comp = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+        self.team_home = Team.objects.create(name='Home FC', short_name='HFC', tla='HFC')
+        self.team_away = Team.objects.create(name='Away FC', short_name='AFC', tla='AFC')
+        self.opponent = Team.objects.create(name='Opponent FC', short_name='OFC', tla='OFC')
+
+        self.target_match = Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team_home, away_team=self.team_away,
+            utc_date=timezone.make_aware(datetime(2026, 9, 1, 15, 0)),
+            status='SCHEDULED',
+        )
+
+    def _h2h(self, days_ago, **stats):
+        """A FINISHED match between `team_home`/`team_away`, `days_ago` days before kickoff."""
+        return Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team_home, away_team=self.team_away,
+            utc_date=timezone.make_aware(datetime(2026, 8, 1, 15, 0)) - timedelta(days=days_ago),
+            status='FINISHED', **stats,
+        )
+
+    def test_excludes_the_target_match_itself(self):
+        # target_match is SCHEDULED (not FINISHED) so it would be excluded
+        # anyway -- assert it's never counted even if somehow FINISHED-like.
+        pool = _h2h_pool(
+            self.team_home.id, self.team_away.id, self.target_match.utc_date,
+        )
+
+        ids = {match.id for match in pool}
+        self.assertNotIn(self.target_match.id, ids)
+
+    def test_excludes_non_finished_and_future_dated(self):
+        finished = self._h2h(days_ago=1, home_score=1, away_score=0)
+        scheduled = Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team_home, away_team=self.team_away,
+            utc_date=timezone.make_aware(datetime(2026, 8, 1, 15, 0)) - timedelta(days=2),
+            status='SCHEDULED',
+        )
+        future_finished = Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team_home, away_team=self.team_away,
+            utc_date=self.target_match.utc_date + timedelta(days=1),
+            status='FINISHED', home_score=2, away_score=0,
+        )
+
+        pool = _h2h_pool(self.team_home.id, self.team_away.id, self.target_match.utc_date)
+
+        ids = {match.id for match in pool}
+        self.assertEqual(ids, {finished.id})
+        self.assertNotIn(scheduled.id, ids)
+        self.assertNotIn(future_finished.id, ids)
+
+    def test_includes_both_home_away_orientations(self):
+        leg_1 = self._h2h(days_ago=1, home_score=1, away_score=0)
+        leg_2 = Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team_away, away_team=self.team_home,
+            utc_date=timezone.make_aware(datetime(2026, 8, 1, 15, 0)) - timedelta(days=2),
+            status='FINISHED', home_score=2, away_score=1,
+        )
+
+        pool = _h2h_pool(self.team_home.id, self.team_away.id, self.target_match.utc_date)
+
+        ids = {match.id for match in pool}
+        self.assertEqual(ids, {leg_1.id, leg_2.id})
+
+    def test_ordering_most_recent_first_and_limit_respected(self):
+        for i in range(4):
+            self._h2h(days_ago=i + 1, home_score=1, away_score=0)
+
+        pool = _h2h_pool(self.team_home.id, self.team_away.id, self.target_match.utc_date, limit=2)
+
+        self.assertEqual(len(pool), 2)
+        dates = [match.utc_date for match in pool]
+        self.assertEqual(dates, sorted(dates, reverse=True))
+
+    def _own_form(self, team, opponent, days_ago, **stats):
+        """A FINISHED match for `team` (at home) against `opponent`, `days_ago` days before kickoff."""
+        return Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=team, away_team=opponent,
+            utc_date=timezone.make_aware(datetime(2026, 8, 1, 15, 0)) - timedelta(days=days_ago),
+            status='FINISHED', **stats,
+        )
+
+    def test_unknown_match_returns_404(self):
+        response = self.client.get('/api/matches/999999/insights/')
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_invalid_last_returns_400(self):
+        response = self.client.get(
+            f'/api/matches/{self.target_match.id}/insights/', {'last': '7'},
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_default_last_and_top_level_shape(self):
+        response = self.client.get(f'/api/matches/{self.target_match.id}/insights/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data['last'], 10)
+        self.assertEqual(data['h2h_matches'], 0)
+        self.assertIn('categories', data)
+        keys = [category['key'] for category in data['categories']]
+        self.assertEqual(
+            keys, ['result', 'goals', 'corners', 'shots', 'shots_on_target', 'cards'],
+        )
+        for category in data['categories']:
+            self.assertIn('scopes', category)
+            self.assertIn('h2h', category['scopes'])
+            self.assertIn('home', category['scopes'])
+            self.assertIn('away', category['scopes'])
+            self.assertIn('strategy', category)
+
+    def test_explicit_last_10_is_accepted(self):
+        response = self.client.get(
+            f'/api/matches/{self.target_match.id}/insights/', {'last': '10'},
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_strategy_none_when_all_scopes_below_min_sample(self):
+        # 3 H2H matches only -- since neither team has any other FINISHED
+        # match, this is also the entirety of each side's own-form pool, so
+        # all 3 scopes share the same below-TREND_MIN_SAMPLE (5) sample.
+        for i in range(3):
+            self._h2h(days_ago=i + 1, home_score=1, away_score=0, corners_home=6, corners_away=4)
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/insights/')
+
+        corners = next(c for c in response.json()['categories'] if c['key'] == 'corners')
+        self.assertIsNone(corners['strategy'])
+
+    def test_strategy_medium_confidence_when_two_scopes_agree(self):
+        # H2H: 5 matches, corners total 12 -- over every STAT_MARKETS line
+        # (8.5/9.5/10.5), so this is a clean "over" signal, not just an
+        # 8.5-specific one. `team_home` has no other FINISHED matches, so
+        # this is also its entire own-form pool -- home agrees with h2h for
+        # free.
+        for i in range(5):
+            self._h2h(days_ago=i + 1, home_score=1, away_score=0, corners_home=7, corners_away=5)
+        # Away form: 5 further matches, corners total 3 -- under every line.
+        # Combined with the same 5 H2H matches (`team_away` played those
+        # too), away's own pool is 10 matches split 5-over/5-under at every
+        # line -- no rate clears TREND_THRESHOLD (0.7).
+        for i in range(5):
+            self._own_form(
+                self.team_away, self.opponent, days_ago=i + 1,
+                home_score=1, away_score=0, corners_home=2, corners_away=1,
+            )
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/insights/')
+
+        corners = next(c for c in response.json()['categories'] if c['key'] == 'corners')
+        strategy = corners['strategy']
+        self.assertIsNotNone(strategy)
+        self.assertEqual(strategy['market'], 'over')
+        self.assertEqual(strategy['line'], 8.5)
+        self.assertEqual(strategy['confidence'], 'medium')
+        self.assertEqual(set(strategy['agreeing_scopes']), {'h2h', 'home'})
+
+    def test_strategy_high_confidence_when_all_three_scopes_agree(self):
+        for i in range(5):
+            self._h2h(days_ago=i + 1, home_score=1, away_score=0, corners_home=6, corners_away=4)
+        for i in range(5):
+            self._own_form(
+                self.team_home, self.opponent, days_ago=i + 1,
+                home_score=1, away_score=0, corners_home=6, corners_away=4,
+            )
+        for i in range(5):
+            self._own_form(
+                self.team_away, self.opponent, days_ago=i + 1,
+                home_score=1, away_score=0, corners_home=6, corners_away=4,
+            )
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/insights/')
+
+        corners = next(c for c in response.json()['categories'] if c['key'] == 'corners')
+        strategy = corners['strategy']
+        self.assertIsNotNone(strategy)
+        self.assertEqual(strategy['market'], 'over')
+        self.assertEqual(strategy['line'], 8.5)
+        self.assertEqual(strategy['confidence'], 'high')
+        self.assertEqual(set(strategy['agreeing_scopes']), {'h2h', 'home', 'away'})
+
+    def test_result_category_away_scope_own_win_maps_to_market_2(self):
+        # H2H: no history (sample 0, below gate). Home form: no signal either
+        # (mixed W/D/L). Away form: team_away wins its own matches 5/5 --
+        # this must surface as market '2' (away win), not '1'.
+        for i in range(5):
+            self._own_form(self.team_away, self.opponent, days_ago=i + 1, home_score=2, away_score=0)
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/insights/')
+
+        result = next(c for c in response.json()['categories'] if c['key'] == 'result')
+        strategy = result['strategy']
+        self.assertIsNotNone(strategy)
+        self.assertEqual(strategy['market'], '2')
+        self.assertEqual(strategy['confidence'], 'low')
+        self.assertEqual(strategy['agreeing_scopes'], ['away'])
 
 
 class MatchPlayerTrendsTests(APITestCase):

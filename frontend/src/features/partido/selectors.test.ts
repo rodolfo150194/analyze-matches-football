@@ -1,13 +1,24 @@
 import { describe, expect, it } from 'vitest'
 import {
   bestBookmakerPrice,
+  confidenceTone,
   distributionRows,
+  INSIGHT_CATEGORY_LABELS,
+  insightScopeRows,
+  insightSentence,
   matchStatRows,
   splitTimelineByHalf,
   statBarPct,
   timelineEntries,
 } from './selectors'
-import type { BookmakerOdds, MatchDetailFull, MatchIncident, TendenciasStatDistribution } from './types'
+import type {
+  BookmakerOdds,
+  InsightCandidate,
+  InsightScope,
+  MatchDetailFull,
+  MatchIncident,
+  TendenciasStatDistribution,
+} from './types'
 
 function makeMatch(overrides: Partial<MatchDetailFull> = {}): MatchDetailFull {
   return {
@@ -390,5 +401,116 @@ describe('splitTimelineByHalf', () => {
 
   it('returns empty buckets when there are no entries', () => {
     expect(splitTimelineByHalf([])).toEqual({ firstHalf: [], secondHalf: [] })
+  })
+})
+
+describe('INSIGHT_CATEGORY_LABELS', () => {
+  it('reuses the exact Spanish wording already used by StatMarketsBreakdown for shared categories', () => {
+    expect(INSIGHT_CATEGORY_LABELS.corners).toBe('Córners')
+    expect(INSIGHT_CATEGORY_LABELS.shots).toBe('Tiros')
+    expect(INSIGHT_CATEGORY_LABELS.shots_on_target).toBe('Tiros al arco')
+    expect(INSIGHT_CATEGORY_LABELS.cards).toBe('Tarjetas')
+  })
+
+  it('labels the two new categories in the same tone', () => {
+    expect(INSIGHT_CATEGORY_LABELS.result).toBe('Resultado')
+    expect(INSIGHT_CATEGORY_LABELS.goals).toBe('Goles')
+  })
+})
+
+describe('insightSentence', () => {
+  const teamNames = { home: 'Real Madrid', away: 'Barcelona' }
+
+  it('formats an over/under stat market candidate', () => {
+    const candidate: InsightCandidate = { rate: 0.875, sample: 8 }
+
+    const sentence = insightSentence('corners', 'over', 9.5, 'h2h', candidate, teamNames)
+
+    expect(sentence).toBe('Over 9.5 córners en 7 de 8 enfrentamientos · 88%')
+  })
+
+  it('formats a goals candidate using the goals unit label', () => {
+    const candidate: InsightCandidate = { rate: 0.8, sample: 5 }
+
+    const sentence = insightSentence('goals', 'under', 3.5, 'home', candidate, teamNames)
+
+    expect(sentence).toBe('Under 3.5 goles en 4 de 5 partidos como local · 80%')
+  })
+
+  it('names the home team for a "1" result market', () => {
+    const candidate: InsightCandidate = { rate: 1, sample: 5 }
+
+    const sentence = insightSentence('result', '1', null, 'away', candidate, teamNames)
+
+    expect(sentence).toBe('Victoria de Real Madrid en 5 de 5 partidos como visitante · 100%')
+  })
+
+  it('names the away team for a "2" result market', () => {
+    const candidate: InsightCandidate = { rate: 1, sample: 5 }
+
+    const sentence = insightSentence('result', '2', null, 'away', candidate, teamNames)
+
+    expect(sentence).toBe('Victoria de Barcelona en 5 de 5 partidos como visitante · 100%')
+  })
+
+  it('labels a draw ("X") result market without a team name', () => {
+    const candidate: InsightCandidate = { rate: 0.7, sample: 10 }
+
+    const sentence = insightSentence('result', 'X', null, 'h2h', candidate, teamNames)
+
+    expect(sentence).toBe('Empate en 7 de 10 enfrentamientos · 70%')
+  })
+})
+
+describe('confidenceTone', () => {
+  it('returns distinct tint classes for high/medium/low', () => {
+    expect(confidenceTone('high')).toBe('text-accent')
+    expect(confidenceTone('medium')).toBe('text-amber')
+    expect(confidenceTone('low')).toBe('text-text-muted')
+  })
+})
+
+describe('insightScopeRows', () => {
+  it('builds W/D/L rows for the result category', () => {
+    const scope: InsightScope = { wins: 3, draws: 1, losses: 2, matches: 6 }
+
+    const rows = insightScopeRows('result', scope)
+
+    expect(rows).toEqual([
+      { label: 'Ganados', value: 3 },
+      { label: 'Empatados', value: 1 },
+      { label: 'Perdidos', value: 2 },
+    ])
+  })
+
+  it('builds over/under + BTTS rows for the goals category', () => {
+    const scope: InsightScope = {
+      over_15: 5, under_15: 1, over_25: 4, under_25: 2, over_35: 2, under_35: 4, btts: 3, matches: 6,
+    }
+
+    const rows = insightScopeRows('goals', scope)
+
+    expect(rows.map((r) => r.label)).toEqual([
+      'Over 1.5', 'Under 1.5', 'Over 2.5', 'Under 2.5', 'Over 3.5', 'Under 3.5', 'Ambos anotan',
+    ])
+    expect(rows[0]).toEqual({ label: 'Over 1.5', value: 5 })
+    expect(rows[6]).toEqual({ label: 'Ambos anotan', value: 3 })
+  })
+
+  it('builds over/under rows at each STAT_MARKETS total line for a stat category', () => {
+    const scope: InsightScope = { matches: 8, over_85: 6, under_85: 2, over_95: 4, under_95: 4, over_105: 2, under_105: 6 }
+
+    const rows = insightScopeRows('corners', scope)
+
+    expect(rows.map((r) => r.label)).toEqual([
+      'Over 8.5', 'Under 8.5', 'Over 9.5', 'Under 9.5', 'Over 10.5', 'Under 10.5',
+    ])
+    expect(rows[0]).toEqual({ label: 'Over 8.5', value: 6 })
+  })
+
+  it('returns a placeholder row when a stat category scope is null (below sample size)', () => {
+    const rows = insightScopeRows('corners', null)
+
+    expect(rows).toEqual([{ label: 'Sin datos suficientes', value: '—' }])
   })
 })
