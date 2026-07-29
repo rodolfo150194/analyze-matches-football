@@ -11,7 +11,7 @@ from unittest import mock
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.db import IntegrityError, connection, transaction
+from django.db import IntegrityError, transaction
 from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 
@@ -19,7 +19,7 @@ import unittest
 
 from predictions.api_football import APIFootball, DailyQuotaExhausted, RateBudget
 from predictions.models import (
-    ApiFootballSyncState, Bet, Coach, Competition, Match, MatchOdds, MatchOddsApiFootball,
+    ApiFootballSyncState, Bet, Coach, Competition, Match, MatchOddsApiFootball,
     MatchPlayerStats, Player, Prediction, Team,
 )
 from predictions.sofascore_api import SofascoreAPI
@@ -280,35 +280,12 @@ class ResetDatabaseBackupTest(TransactionTestCase):
     copy, not dumpdata, per design ADR-6) and abort the wipe (no rows
     deleted) if that copy fails.
 
-    Fix-pass discovery: `MatchOdds` (models.py) has a pre-existing, unrelated
-    `OneToOneField(Match, on_delete=CASCADE)` that was never migrated (same
-    drift documented in apply-progress as belonging to a future migration
-    0015, NOT this PR). Because that table does not exist, ANY real
-    `Match.objects.all().delete()` — including the one this test now
-    genuinely exercises for CRITICAL-1 — raises `OperationalError: no such
-    table: match_odds` while Django's deletion collector tries to cascade.
-    This is a latent, out-of-scope production bug (reset_database would hit
-    the same error against the real un-migrated dev DB today), not something
-    to silently fix here by adding an unrelated migration. We create the
-    `match_odds` table for the duration of this TestCase only (via
-    `schema_editor`) so the wipe's success path can be tested against the
-    real command without bundling the MatchOdds/Bet.closing_odds migration
-    into PR1. `TransactionTestCase` (not `TestCase`) is required here because
-    SQLite's schema editor cannot run schema DDL inside the outer atomic
+    `MatchOdds` has a `OneToOneField(Match, on_delete=CASCADE)`, so
+    `Match.objects.all().delete()` cascades into the `match_odds` table
+    (migration 0018_matchodds). `TransactionTestCase` (not `TestCase`) is
+    required here because `reset_database` runs outside the outer atomic
     transaction `TestCase` wraps every test in.
     """
-
-    @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        with connection.schema_editor() as schema_editor:
-            schema_editor.create_model(MatchOdds)
-
-    @classmethod
-    def tearDownClass(cls):
-        with connection.schema_editor() as schema_editor:
-            schema_editor.delete_model(MatchOdds)
-        super().tearDownClass()
 
     def setUp(self):
         self.competition = Competition.objects.create(
