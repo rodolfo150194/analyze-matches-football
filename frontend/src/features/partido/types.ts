@@ -151,6 +151,22 @@ export interface PlayerMatchStats {
   shots: number
   key_passes: number
   tackles: number
+  shirt_number: number | null
+  yellow_card: boolean
+  red_card: boolean
+  shots_on_target: number
+  passes_attempted: number
+  interceptions: number
+  blocked_shots: number
+  duels_won: number
+  duels_lost: number
+  dribbles_successful: number
+  dribbles_attempted: number
+  was_fouled: number
+  fouls_committed: number
+  offsides: number
+  /** Present only for goalkeeper rows (`position === 'G'`); omitted entirely otherwise. */
+  saves?: number
 }
 
 export interface PlayerStatsBySide {

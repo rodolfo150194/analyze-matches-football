@@ -2309,6 +2309,54 @@ class MatchDetailTests(APITestCase):
         player_stats = response.json()['player_stats']
         self.assertEqual(player_stats, {'home': [], 'away': []})
 
+    def test_match_detail_player_stats_includes_new_sourced_fields(self):
+        match = Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self.team_a, away_team=self.team_b,
+            utc_date=timezone.make_aware(datetime(2026, 8, 12, 15, 0)),
+            status='FINISHED', home_score=1, away_score=0,
+        )
+        outfield_player = Player.objects.create(name='Outfield Star', short_name='OStar', position='DF')
+        keeper_player = Player.objects.create(name='Keeper One', short_name='K1', position='GK')
+        MatchPlayerStats.objects.create(
+            match=match, player=outfield_player, team=self.team_a,
+            started=True, minutes_played=90, position='D',
+            shirt_number=4, yellow_card=True, red_card=False,
+            shots_on_target=2, passes_attempted=45, interceptions=3,
+            blocked_shots=1, duels_won=5, duels_lost=2,
+            dribbles_successful=1, dribbles_attempted=3,
+            was_fouled=2, fouls_committed=1, offsides=0,
+        )
+        MatchPlayerStats.objects.create(
+            match=match, player=keeper_player, team=self.team_b,
+            started=True, minutes_played=90, position='G',
+            saves=4,
+        )
+
+        response = self.client.get(f'/api/matches/{match.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        player_stats = response.json()['player_stats']
+        outfield_row = player_stats['home'][0]
+        self.assertEqual(outfield_row['shirt_number'], 4)
+        self.assertTrue(outfield_row['yellow_card'])
+        self.assertFalse(outfield_row['red_card'])
+        self.assertEqual(outfield_row['shots_on_target'], 2)
+        self.assertEqual(outfield_row['passes_attempted'], 45)
+        self.assertEqual(outfield_row['interceptions'], 3)
+        self.assertEqual(outfield_row['blocked_shots'], 1)
+        self.assertEqual(outfield_row['duels_won'], 5)
+        self.assertEqual(outfield_row['duels_lost'], 2)
+        self.assertEqual(outfield_row['dribbles_successful'], 1)
+        self.assertEqual(outfield_row['dribbles_attempted'], 3)
+        self.assertEqual(outfield_row['was_fouled'], 2)
+        self.assertEqual(outfield_row['fouls_committed'], 1)
+        self.assertEqual(outfield_row['offsides'], 0)
+        self.assertNotIn('saves', outfield_row, 'saves must be omitted entirely for non-GK rows')
+
+        keeper_row = player_stats['away'][0]
+        self.assertEqual(keeper_row['saves'], 4)
+
 
 class FixtureContextTests(APITestCase):
     """`MatchDetailSerializer.fixture_context`, SCHEDULED-only — see design D2

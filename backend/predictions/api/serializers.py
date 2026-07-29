@@ -348,7 +348,23 @@ class MatchDetailSerializer(serializers.ModelSerializer):
                 'shots': performance.shots,
                 'key_passes': performance.key_passes,
                 'tackles': performance.tackles,
+                'shirt_number': performance.shirt_number,
+                'yellow_card': performance.yellow_card,
+                'red_card': performance.red_card,
+                'shots_on_target': performance.shots_on_target,
+                'passes_attempted': performance.passes_attempted,
+                'interceptions': performance.interceptions,
+                'blocked_shots': performance.blocked_shots,
+                'duels_won': performance.duels_won,
+                'duels_lost': performance.duels_lost,
+                'dribbles_successful': performance.dribbles_successful,
+                'dribbles_attempted': performance.dribbles_attempted,
+                'was_fouled': performance.was_fouled,
+                'fouls_committed': performance.fouls_committed,
+                'offsides': performance.offsides,
             }
+            if performance.position == 'G':
+                row['saves'] = performance.saves
             if performance.team_id == obj.home_team_id:
                 home.append(row)
             else:
