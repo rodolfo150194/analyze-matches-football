@@ -49,6 +49,35 @@ function StatCard({ label, value }: { label: string; value: string }) {
   )
 }
 
+function VenueField({ label, value }: { label: string; value: string | null }) {
+  return (
+    <div>
+      <div className="mb-1 text-[11px] uppercase tracking-[0.05em] text-text-muted">{label}</div>
+      <div className="text-sm font-semibold">{value ?? 'N/D'}</div>
+    </div>
+  )
+}
+
+function VenueImage({ src, alt }: { src: string | null; alt: string }) {
+  const [failed, setFailed] = useState(false)
+  const showImage = src !== null && !failed
+
+  return (
+    <div className="flex min-h-[140px] items-center justify-center overflow-hidden rounded-card bg-panel-alt">
+      {showImage ? (
+        <img
+          src={src}
+          alt={alt}
+          className="h-full w-full object-cover"
+          onError={() => setFailed(true)}
+        />
+      ) : (
+        <span className="text-[11px] text-text-muted">Sin imagen</span>
+      )}
+    </div>
+  )
+}
+
 export function EquipoPage() {
   const navigate = useNavigate()
   const { teamId: teamIdParam } = useParams<{ teamId: string }>()
@@ -186,6 +215,24 @@ export function EquipoPage() {
               })}
             </div>
           )}
+        </div>
+      </div>
+
+      <div className="mt-14">
+        <h2 className="mb-5 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
+          Estadio
+        </h2>
+        <div className="grid gap-5 rounded-card border border-border-subtle bg-panel p-5 sm:grid-cols-[1fr_1.2fr]">
+          <VenueImage src={team.venue?.image ?? null} alt={team.venue?.name ?? team.name} />
+          <div className="grid grid-cols-2 gap-4">
+            <VenueField label="Nombre" value={team.venue?.name ?? null} />
+            <VenueField label="Ciudad" value={team.venue?.city ?? null} />
+            <VenueField
+              label="Capacidad"
+              value={team.venue?.capacity != null ? team.venue.capacity.toLocaleString('es-ES') : null}
+            />
+            <VenueField label="Superficie" value={team.venue?.surface ?? null} />
+          </div>
         </div>
       </div>
 

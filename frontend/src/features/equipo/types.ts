@@ -27,6 +27,14 @@ export interface SquadPlayer {
   photo: string | null
 }
 
+export interface TeamVenue {
+  name: string
+  city: string | null
+  capacity: number | null
+  surface: string | null
+  image: string | null
+}
+
 export interface TeamProfile {
   id: number
   name: string
@@ -38,4 +46,5 @@ export interface TeamProfile {
   xg_trend: XgTrendItem[]
   upcoming_fixtures: MatchListItem[]
   squad: SquadPlayer[]
+  venue: TeamVenue | null
 }

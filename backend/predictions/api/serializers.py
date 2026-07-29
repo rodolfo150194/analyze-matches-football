@@ -419,12 +419,13 @@ class TeamProfileSerializer(serializers.ModelSerializer):
     xg_trend = serializers.SerializerMethodField()
     upcoming_fixtures = serializers.SerializerMethodField()
     squad = serializers.SerializerMethodField()
+    venue = serializers.SerializerMethodField()
 
     class Meta:
         model = Team
         fields = [
             'id', 'name', 'short_name', 'tla', 'crest_url',
-            'team_stats', 'form', 'xg_trend', 'upcoming_fixtures', 'squad',
+            'team_stats', 'form', 'xg_trend', 'upcoming_fixtures', 'squad', 'venue',
         ]
 
     def get_team_stats(self, obj):
@@ -444,6 +445,18 @@ class TeamProfileSerializer(serializers.ModelSerializer):
     def get_upcoming_fixtures(self, obj):
         fixtures = self.context.get('upcoming_fixtures', [])
         return MatchListSerializer(fixtures, many=True).data
+
+    def get_venue(self, obj):
+        """Home-venue block; None until the venue sync populates a name."""
+        if not obj.venue_name:
+            return None
+        return {
+            'name': obj.venue_name,
+            'city': obj.venue_city or None,
+            'capacity': obj.venue_capacity,
+            'surface': obj.venue_surface or None,
+            'image': obj.venue_image or None,
+        }
 
 
 class CompetitionMiniSerializer(serializers.ModelSerializer):

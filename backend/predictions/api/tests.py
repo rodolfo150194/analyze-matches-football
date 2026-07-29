@@ -9,7 +9,9 @@ endpoint is added in batch A5.
 from datetime import datetime, timedelta
 from unittest import mock
 
+from django.db import connection
 from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
@@ -2904,6 +2906,67 @@ class TeamProfileTests(APITestCase):
         response = self.client.get('/api/teams/999999/')
 
         self.assertEqual(response.status_code, 404)
+
+    def test_venue_object_when_populated(self):
+        self.team.venue_name = 'Camp Nou'
+        self.team.venue_city = 'Barcelona'
+        self.team.venue_capacity = 99000
+        self.team.venue_surface = 'Grass'
+        self.team.venue_image = 'https://example.com/camp-nou.jpg'
+        self.team.save()
+
+        response = self.client.get(f'/api/teams/{self.team.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data['venue'], {
+            'name': 'Camp Nou',
+            'city': 'Barcelona',
+            'capacity': 99000,
+            'surface': 'Grass',
+            'image': 'https://example.com/camp-nou.jpg',
+        })
+
+    def test_venue_null_when_no_venue_data(self):
+        response = self.client.get(f'/api/teams/{self.team.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertIsNone(data['venue'])
+
+    def test_venue_blank_strings_normalized_to_null(self):
+        self.team.venue_name = 'Some Stadium'
+        self.team.venue_city = ''
+        self.team.venue_surface = ''
+        self.team.venue_image = ''
+        self.team.save()
+
+        response = self.client.get(f'/api/teams/{self.team.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertIsNone(data['venue']['city'])
+        self.assertIsNone(data['venue']['surface'])
+        self.assertIsNone(data['venue']['image'])
+
+    def test_venue_adds_no_queries(self):
+        bare_team = Team.objects.create(name='Bare Team', short_name='BAR', tla='BAR')
+        venue_team = Team.objects.create(
+            name='Venue Team', short_name='VEN', tla='VEN',
+            venue_name='Some Stadium', venue_city='Some City',
+            venue_capacity=50000, venue_surface='Grass',
+            venue_image='https://example.com/stadium.jpg',
+        )
+
+        with CaptureQueriesContext(connection) as bare_queries:
+            response = self.client.get(f'/api/teams/{bare_team.id}/')
+        self.assertEqual(response.status_code, 200)
+
+        with CaptureQueriesContext(connection) as venue_queries:
+            response = self.client.get(f'/api/teams/{venue_team.id}/')
+        self.assertEqual(response.status_code, 200)
+
+        self.assertEqual(len(bare_queries.captured_queries), len(venue_queries.captured_queries))
 
 
 class PredictionsListTests(APITestCase):

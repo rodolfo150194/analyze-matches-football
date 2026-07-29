@@ -69,6 +69,7 @@ function makeTeam(overrides: Partial<TeamProfile> = {}): TeamProfile {
       },
     ],
     squad: [],
+    venue: null,
     ...overrides,
   }
 }
@@ -106,7 +107,8 @@ describe('EquipoPage', () => {
     expect(await screen.findByRole('heading', { name: 'Liverpool' })).toBeInTheDocument()
     expect(screen.getByText('1.85')).toBeInTheDocument()
     expect(screen.getByText('0.92')).toBeInTheDocument()
-    expect(screen.getAllByText('N/D')).toHaveLength(2) // Posesión + Ataque, no backing field
+    // 2 stat cards (Posesión + Ataque, no backing field) + 4 venue fields (venue: null)
+    expect(screen.getAllByText('N/D')).toHaveLength(6)
   })
 
   it('shows N/D for all 4 stat cards when team_stats is null (no current_season configured)', async () => {
@@ -115,7 +117,39 @@ describe('EquipoPage', () => {
     renderEquipoPage()
 
     await screen.findByRole('heading', { name: 'Liverpool' })
-    expect(screen.getAllByText('N/D')).toHaveLength(4)
+    // 4 stat cards + 4 venue fields (venue: null)
+    expect(screen.getAllByText('N/D')).toHaveLength(8)
+  })
+
+  it('renders venue details when venue data is present', async () => {
+    mockedApiClient.mockResolvedValue(
+      makeTeam({
+        venue: {
+          name: 'Anfield',
+          city: 'Liverpool',
+          capacity: 61276,
+          surface: 'Grass',
+          image: 'https://example.com/anfield.jpg',
+        },
+      }),
+    )
+
+    renderEquipoPage()
+
+    await screen.findByRole('heading', { name: 'Liverpool' })
+    expect(screen.getByText('Anfield')).toBeInTheDocument()
+    expect(screen.getByText('61.276')).toBeInTheDocument()
+    expect(screen.getByText('Grass')).toBeInTheDocument()
+  })
+
+  it('shows N/D for venue fields when venue is null', async () => {
+    mockedApiClient.mockResolvedValue(makeTeam({ venue: null }))
+
+    renderEquipoPage()
+
+    await screen.findByRole('heading', { name: 'Liverpool' })
+    expect(screen.getByText('Sin imagen')).toBeInTheDocument()
+    expect(screen.getAllByText('N/D')).toHaveLength(6)
   })
 
   it('renders 5 form squares mapped from the form string', async () => {
