@@ -172,6 +172,7 @@ export interface MatchDetailFull extends MatchDetail {
   head_to_head: HeadToHead
   player_stats: PlayerStatsBySide
   fixture_context: FixtureContext | null
+  injuries: MatchInjuries | null
 }
 
 export type TendenciasVenue = 'all' | 'home' | 'away'
@@ -353,6 +354,22 @@ export interface FixtureContextSide {
 export interface FixtureContext {
   home: FixtureContextSide
   away: FixtureContextSide
+}
+
+export interface MatchInjuryEntry {
+  player_id: number | null
+  player_name: string
+  injury_type: string
+  reason: string | null
+}
+
+/** `MatchDetailSerializer.get_injuries` — `null` unless SCHEDULED (design D5).
+ *  `synced_at === null` means never fetched; empty lists with a non-null
+ *  `synced_at` mean "nobody reported out". */
+export interface MatchInjuries {
+  synced_at: string | null
+  home: MatchInjuryEntry[]
+  away: MatchInjuryEntry[]
 }
 
 /** `_category_strategy`'s 3 named scopes on `GET /matches/:id/insights/`. */

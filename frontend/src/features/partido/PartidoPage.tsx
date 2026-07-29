@@ -14,6 +14,7 @@ import { MomentumChart } from './MomentumChart'
 import { HalfTimeSplit } from './HalfTimeSplit'
 import { FixtureContext } from './FixtureContext'
 import { HeadToHead } from './HeadToHead'
+import { MatchInjuries } from './MatchInjuries'
 import { PlayerStatsTable } from './PlayerStatsTable'
 import { PlayerTrendsTab } from './PlayerTrendsTab'
 import { TendenciasTab } from './TendenciasTab'
@@ -317,6 +318,7 @@ export function PartidoPage() {
               homeTeam={match.home_team}
               awayTeam={match.away_team}
             />
+            <MatchInjuries injuries={match.injuries} homeTeam={match.home_team} awayTeam={match.away_team} />
             <HeadToHead headToHead={match.head_to_head} homeTeam={match.home_team} awayTeam={match.away_team} />
           </>
         )}

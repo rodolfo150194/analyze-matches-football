@@ -9,6 +9,7 @@ import type {
   AdvancedData,
   FixtureContext as FixtureContextData,
   MatchDetailFull,
+  MatchInjuries as MatchInjuriesData,
   MatchPlayerTrends,
   MatchStats,
   MatchTendencias,
@@ -237,6 +238,7 @@ function makeMatch(overrides: Partial<MatchDetailFull> = {}): MatchDetailFull {
     head_to_head: { home_wins: 0, draws: 0, away_wins: 0, total: 0, recent: [] },
     player_stats: { home: [], away: [] },
     fixture_context: null,
+    injuries: null,
     ...overrides,
   }
 }
@@ -786,6 +788,40 @@ describe('PartidoPage', () => {
     await user.click(await screen.findByRole('tab', { name: /h2h/i }))
     await screen.findByRole('tab', { name: /h2h/i, selected: true })
     expect(screen.queryByText('Contexto de calendario')).not.toBeInTheDocument()
+  })
+
+  it('renders the injuries panel above the h2h history, even when head_to_head.total is 0', async () => {
+    const injuries: MatchInjuriesData = {
+      synced_at: '2026-07-29T00:00:00Z',
+      home: [{ player_id: 10, player_name: 'Courtois', injury_type: 'Missing Fixture', reason: null }],
+      away: [],
+    }
+    mockHappyPath(
+      makeMatch({
+        status: 'SCHEDULED',
+        injuries,
+        head_to_head: { home_wins: 0, draws: 0, away_wins: 0, total: 0, recent: [] },
+      }),
+    )
+    const user = userEvent.setup()
+
+    renderPartidoPage()
+
+    await user.click(await screen.findByRole('tab', { name: /h2h/i }))
+    expect(await screen.findByText('Bajas y dudas')).toBeInTheDocument()
+    expect(screen.getByText('Courtois')).toBeInTheDocument()
+    expect(screen.queryByText('Historial de enfrentamientos')).not.toBeInTheDocument()
+  })
+
+  it('hides the injuries panel when injuries is null (non-SCHEDULED match)', async () => {
+    mockHappyPath(makeMatch({ injuries: null }))
+    const user = userEvent.setup()
+
+    renderPartidoPage()
+
+    await user.click(await screen.findByRole('tab', { name: /h2h/i }))
+    await screen.findByRole('tab', { name: /h2h/i, selected: true })
+    expect(screen.queryByText('Bajas y dudas')).not.toBeInTheDocument()
   })
 
   it('shows the player stats table when player_stats is non-empty, for a finished match', async () => {
