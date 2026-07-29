@@ -11,7 +11,7 @@ from rest_framework import serializers
 
 from predictions.api.services import _fixture_context
 from predictions.models import (
-    Competition, Match, MatchIncident, MatchOdds, MatchOddsApiFootball,
+    Competition, Match, MatchIncident, MatchInjury, MatchOdds, MatchOddsApiFootball,
     MatchPlayerStats, Player, Prediction, Team, TeamStats,
 )
 
@@ -182,6 +182,7 @@ class MatchDetailSerializer(serializers.ModelSerializer):
     head_to_head = serializers.SerializerMethodField()
     player_stats = serializers.SerializerMethodField()
     fixture_context = serializers.SerializerMethodField()
+    injuries = serializers.SerializerMethodField()
 
     class Meta:
         model = Match
@@ -192,7 +193,7 @@ class MatchDetailSerializer(serializers.ModelSerializer):
             'result', 'total_goals', 'both_teams_scored', 'xg_total', 'xg_difference',
             'incidents', 'odds', 'prediction',
             'venue', 'referee', 'attendance', 'stats', 'bookmaker_odds', 'advanced_data',
-            'half_time', 'head_to_head', 'player_stats', 'fixture_context',
+            'half_time', 'head_to_head', 'player_stats', 'fixture_context', 'injuries',
         ]
 
     def get_odds(self, obj):
@@ -354,6 +355,33 @@ class MatchDetailSerializer(serializers.ModelSerializer):
                 away.append(row)
 
         return {'home': home, 'away': away}
+
+    def get_injuries(self, obj):
+        """Pre-kickoff absences, SCHEDULED only (design D5).
+
+        `synced_at` is what lets the UI distinguish "never fetched" from
+        "fetched, nobody out" — an empty-but-non-null result is a real
+        signal, not the absence of one.
+        """
+        if obj.status != 'SCHEDULED':
+            return None
+        rows = MatchInjury.objects.filter(match=obj).select_related('player').order_by('player_name')
+        home, away = [], []
+        for row in rows:
+            bucket = (
+                home if row.team_id == obj.home_team_id
+                else away if row.team_id == obj.away_team_id
+                else None
+            )
+            if bucket is None:
+                continue
+            bucket.append({
+                'player_id': row.player_id,
+                'player_name': row.player_name,
+                'injury_type': row.injury_type,
+                'reason': row.reason,
+            })
+        return {'synced_at': obj.injuries_synced_at, 'home': home, 'away': away}
 
 
 class TeamStatsSerializer(serializers.ModelSerializer):

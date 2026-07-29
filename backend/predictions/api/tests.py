@@ -18,7 +18,7 @@ from predictions.api.services import (
     _stat_markets, _standing_context, _team_recent_pool, refresh_team_trends,
 )
 from predictions.models import (
-    Competition, Match, MatchIncident, MatchOdds, MatchOddsApiFootball,
+    Competition, Match, MatchIncident, MatchInjury, MatchOdds, MatchOddsApiFootball,
     MatchPlayerStats, Player, Prediction, Standing, Team, TeamStats, TeamTrend,
 )
 from predictions.views import calculate_standings
@@ -2579,9 +2579,96 @@ class FixtureContextTests(APITestCase):
         # head_to_head, player_stats = 5, unrelated to this PR) + 4
         # adjacent-fixture queries (previous/next x home/away) + 1 standings
         # lookup (both adjacent opponents share the current match's own
-        # competition+season here, so they collapse into a single query) = 10.
-        with self.assertNumQueries(10):
+        # competition+season here, so they collapse into a single query) + 1
+        # injuries lookup (SCHEDULED-only, design D5) = 11.
+        with self.assertNumQueries(11):
             self.client.get(f'/api/matches/{self.target_match.id}/')
+
+
+class MatchDetailInjuriesTest(APITestCase):
+    """`MatchDetailSerializer.injuries` — SCHEDULED-only, see design D5."""
+
+    def setUp(self):
+        self.competition = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+        self.team_home = Team.objects.create(name='Home FC', short_name='HFC', tla='HFC')
+        self.team_away = Team.objects.create(name='Away FC', short_name='AFC', tla='AFC')
+
+    def test_injuries_null_for_finished_match(self):
+        match = Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self.team_home, away_team=self.team_away,
+            utc_date=timezone.make_aware(datetime(2026, 8, 1, 15, 0)),
+            status='FINISHED', home_score=1, away_score=0,
+        )
+        MatchInjury.objects.create(
+            match=match, team=self.team_home, player_name='Home Player',
+            injury_type='Missing Fixture', reason='Muscle Injury',
+        )
+
+        response = self.client.get(f'/api/matches/{match.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.json()['injuries'])
+
+    def test_injuries_empty_lists_when_scheduled_synced_with_no_rows(self):
+        synced_at = timezone.make_aware(datetime(2026, 9, 8, 12, 0))
+        match = Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self.team_home, away_team=self.team_away,
+            utc_date=timezone.make_aware(datetime(2026, 9, 10, 15, 0)),
+            status='SCHEDULED', injuries_synced_at=synced_at,
+        )
+
+        response = self.client.get(f'/api/matches/{match.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        injuries = response.json()['injuries']
+        self.assertIsNotNone(injuries)
+        self.assertEqual(injuries['home'], [])
+        self.assertEqual(injuries['away'], [])
+        self.assertIsNotNone(injuries['synced_at'])
+
+    def test_injuries_splits_home_away_and_excludes_null_team_row(self):
+        synced_at = timezone.make_aware(datetime(2026, 9, 8, 12, 0))
+        match = Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self.team_home, away_team=self.team_away,
+            utc_date=timezone.make_aware(datetime(2026, 9, 10, 15, 0)),
+            status='SCHEDULED', injuries_synced_at=synced_at,
+        )
+        home_player = Player.objects.create(name='Home Star', team=self.team_home)
+        MatchInjury.objects.create(
+            match=match, team=self.team_home, player=home_player,
+            player_name='Home Star', injury_type='Missing Fixture', reason='Muscle Injury',
+        )
+        MatchInjury.objects.create(
+            match=match, team=self.team_away, player=None,
+            player_name='Away Doubt', injury_type='Questionable', reason=None,
+        )
+        MatchInjury.objects.create(
+            match=match, team=None, player=None,
+            player_name='Untethered Player', injury_type='Questionable', reason=None,
+        )
+
+        response = self.client.get(f'/api/matches/{match.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        injuries = response.json()['injuries']
+        self.assertEqual(len(injuries['home']), 1)
+        self.assertEqual(injuries['home'][0]['player_id'], home_player.id)
+        self.assertEqual(injuries['home'][0]['player_name'], 'Home Star')
+        self.assertEqual(injuries['home'][0]['injury_type'], 'Missing Fixture')
+        self.assertEqual(injuries['home'][0]['reason'], 'Muscle Injury')
+
+        self.assertEqual(len(injuries['away']), 1)
+        self.assertIsNone(injuries['away'][0]['player_id'])
+        self.assertEqual(injuries['away'][0]['player_name'], 'Away Doubt')
+        self.assertEqual(injuries['away'][0]['reason'], None)
+
+        all_names = [row['player_name'] for row in injuries['home'] + injuries['away']]
+        self.assertNotIn('Untethered Player', all_names)
 
 
 class TeamSearchTests(APITestCase):
