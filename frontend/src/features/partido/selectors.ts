@@ -8,6 +8,7 @@ import type {
   InsightStrategy,
   MatchDetailFull,
   MatchIncident,
+  StatMarketKey,
   TendenciasGoalDistribution,
   TendenciasMatchTotals,
   TendenciasStatDistribution,
@@ -336,8 +337,7 @@ const INSIGHT_SCOPE_NOUNS: Record<InsightScopeName, string> = {
   away: 'partidos como visitante',
 }
 
-const INSIGHT_UNIT_LABELS: Record<InsightCategoryKey, string> = {
-  result: '',
+const INSIGHT_UNIT_LABELS: Record<Exclude<InsightCategoryKey, 'result'>, string> = {
   goals: 'goles',
   corners: 'córners',
   shots: 'tiros',
@@ -405,13 +405,15 @@ const CONFIDENCE_TONES: Record<InsightStrategy['confidence'], string> = {
 
 /** Tailwind text-color class for a strategy's confidence tint, mirroring `gradeTone`. */
 export function confidenceTone(confidence: InsightStrategy['confidence']): string {
-  return CONFIDENCE_TONES[confidence] ?? 'text-text-muted'
+  return CONFIDENCE_TONES[confidence]
 }
 
-/** Total lines per stat category, mirroring `StatMarketsBreakdown`'s
- * `STAT_MARKET_SECTIONS.totalLines` (`_scope_candidates`/
- * `_category_scope_block` only use match-total lines for insights). */
-const INSIGHT_STAT_TOTAL_LINES: Record<'corners' | 'shots' | 'shots_on_target' | 'cards', number[]> = {
+/** Total lines per stat category, hand-mirroring `STAT_MARKETS` in
+ * `backend/predictions/api/services.py` (design D8 — no codegen exists).
+ * Single source for this feature's total-line constants — `StatMarketsBreakdown`
+ * imports these instead of redeclaring them (`_category_scope` only uses
+ * match-total lines for insights). */
+export const STAT_MARKET_TOTAL_LINES: Record<StatMarketKey, number[]> = {
   corners: [8.5, 9.5, 10.5],
   shots: [20.5, 22.5, 24.5],
   shots_on_target: [6.5, 7.5, 8.5],
@@ -452,7 +454,7 @@ export function insightScopeRows(categoryKey: InsightCategoryKey, scope: Insight
   }
 
   const rows: InsightRow[] = []
-  for (const line of INSIGHT_STAT_TOTAL_LINES[categoryKey]) {
+  for (const line of STAT_MARKET_TOTAL_LINES[categoryKey]) {
     const label = String(line)
     rows.push({ label: `Over ${label}`, value: scope[statLineKey(line, 'over')] })
     rows.push({ label: `Under ${label}`, value: scope[statLineKey(line, 'under')] })

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Tabs, type TabDefinition } from '../../components/Tabs'
 import { RowsTable } from './GoalsBreakdown'
-import { distributionRows, type TendenciasFilter } from './selectors'
+import { distributionRows, STAT_MARKET_TOTAL_LINES, type TendenciasFilter } from './selectors'
 import type { StatMarketKey, TendenciasTeamBlock } from './types'
 
 const SECTION_TABS: TabDefinition[] = [
@@ -15,13 +15,15 @@ const FILTER_OPTIONS: { id: TendenciasFilter; label: string }[] = [
   { id: 'under', label: 'Under' },
 ]
 
-/** Fixed threshold lines per stat family, hand-mirroring `STAT_MARKETS` in
- * `backend/predictions/api/services.py` (design D8 — no codegen exists). */
+/** Fixed threshold lines per stat family. `totalLines` comes from
+ * `STAT_MARKET_TOTAL_LINES` (single source, shared with Insights);
+ * `teamLines` hand-mirrors `STAT_MARKETS` in `backend/predictions/api/services.py`
+ * (design D8 — no codegen exists). */
 const STAT_MARKET_SECTIONS: { key: StatMarketKey; label: string; totalLines: number[]; teamLines: number[] }[] = [
-  { key: 'corners', label: 'Córners', totalLines: [8.5, 9.5, 10.5], teamLines: [3.5, 4.5, 5.5] },
-  { key: 'shots', label: 'Tiros', totalLines: [20.5, 22.5, 24.5], teamLines: [9.5, 11.5, 13.5] },
-  { key: 'shots_on_target', label: 'Tiros al arco', totalLines: [6.5, 7.5, 8.5], teamLines: [2.5, 3.5, 4.5] },
-  { key: 'cards', label: 'Tarjetas', totalLines: [3.5, 4.5, 5.5], teamLines: [1.5, 2.5] },
+  { key: 'corners', label: 'Córners', totalLines: STAT_MARKET_TOTAL_LINES.corners, teamLines: [3.5, 4.5, 5.5] },
+  { key: 'shots', label: 'Tiros', totalLines: STAT_MARKET_TOTAL_LINES.shots, teamLines: [9.5, 11.5, 13.5] },
+  { key: 'shots_on_target', label: 'Tiros al arco', totalLines: STAT_MARKET_TOTAL_LINES.shots_on_target, teamLines: [2.5, 3.5, 4.5] },
+  { key: 'cards', label: 'Tarjetas', totalLines: STAT_MARKET_TOTAL_LINES.cards, teamLines: [1.5, 2.5] },
 ]
 
 /**
