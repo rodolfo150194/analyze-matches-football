@@ -2845,6 +2845,17 @@ class SyncInjuriesActionTest(TestCase):
         )
         self.mock_api.get_fixture_injuries.assert_not_called()
 
+    def test_none_response_stored_as_empty_list_not_null(self):
+        # get_fixture_injuries returns None (its real contract) when the API
+        # reports zero results -- must be normalized to [] so the match
+        # stays queryable as "confirmed zero injuries" instead of dropping
+        # out of normalize_match_injuries's injuries_data__isnull=False scope.
+        self.mock_api.get_fixture_injuries.return_value = None
+        call_command('sync_apifootball', 'injuries', '--competitions', 'PL', '--seasons', '2024')
+        self.pending.refresh_from_db()
+        self.assertEqual(self.pending.injuries_data, [])
+        self.assertIsNotNone(self.pending.injuries_synced_at)
+
 
 class SyncInjuriesBudgetExhaustionTest(TestCase):
     """`injuries` action: DailyQuotaExhausted raised by get_fixture_injuries
@@ -2996,6 +3007,31 @@ class NormalizeMatchInjuriesRefreshTest(TestCase):
         self.assertEqual(
             set(rows.values_list('player_name', flat=True)),
             {'Player Two', 'Player Three'},
+        )
+
+    def test_all_absentees_recovered_refresh_regression(self):
+        # Regression for the sync-side None->[] fix: once
+        # get_fixture_injuries's zero-result None is normalized to [] and
+        # stored, a match whose absentees all recovered should reach
+        # normalize_match_injuries as injuries_data=[] (not None, which
+        # used to drop it out of the injuries_data__isnull=False pending
+        # scope entirely and leave the stale rows forever).
+        call_command('normalize_match_injuries')
+        self.assertEqual(MatchInjury.objects.filter(match=self.match).count(), 2)
+
+        self.match.injuries_data = []
+        self.match.save()
+
+        call_command('normalize_match_injuries')
+
+        # NOTE: the existing empty-response guard (design D3) treats this
+        # exact state -- objs empty, rows already exist -- as a possible
+        # transient failure and preserves the stale rows rather than
+        # deleting them; it does not distinguish "confirmed zero" from
+        # "transient blank payload". So the stale rows remain here.
+        self.assertEqual(
+            set(MatchInjury.objects.filter(match=self.match).values_list('player_name', flat=True)),
+            {'Player One', 'Player Two'},
         )
 
 

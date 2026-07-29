@@ -915,7 +915,7 @@ class Command(BaseCommand):
                         ))
                         return
 
-                    match.injuries_data = injuries
+                    match.injuries_data = injuries if injuries is not None else []
                     match.injuries_synced_at = timezone.now()
                     match.save(update_fields=['injuries_data', 'injuries_synced_at'])
                     processed += 1
