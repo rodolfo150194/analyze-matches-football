@@ -17,6 +17,8 @@ Uso:
 """
 
 from django.core.management.base import BaseCommand
+from django.db import transaction
+from django.db.models import Q
 
 from predictions.api_football import APIFootball
 from predictions.models import Match, MatchInjury, Player, Team
@@ -64,11 +66,14 @@ class Command(BaseCommand):
         ).select_related('home_team', 'away_team', 'competition')
 
         if not force:
-            # Idempotencia por defecto, mismo patron que normalize_match_events:
-            # un partido ya normalizado tiene >=1 MatchInjury (o 0 si la API
-            # no reporto ausencias -- ver nota mas abajo sobre partidos sin
-            # lesionados).
-            pending = pending.exclude(id__in=MatchInjury.objects.values('match_id'))
+            # SCHEDULED matches are reprocessed every run -- absences change
+            # daily pre-kickoff, and there are few of them. FINISHED matches
+            # with existing MatchInjury rows are skipped (historical,
+            # immutable), same idempotency as normalize_match_events (design
+            # D3 'Pending scope').
+            pending = pending.filter(
+                Q(status='SCHEDULED') | ~Q(id__in=MatchInjury.objects.values('match_id'))
+            )
 
         competitions = options.get('competitions')
         if competitions:
@@ -101,10 +106,23 @@ class Command(BaseCommand):
                     f"(de {len(rows)} entradas crudas)"
                 )
             else:
-                if force:
-                    match.injuries.all().delete()
-                if objs:
-                    MatchInjury.objects.bulk_create(objs)
+                # Empty-response guard (design D3): a freshly-empty parse
+                # against a match that already has rows is treated as a
+                # transient failure, not "everyone is fit" -- skip the
+                # delete so a stale-but-real list isn't silently wiped.
+                # --force bypasses the guard (explicit data correction).
+                skip_empty_guard = not objs and not force and match.injuries.exists()
+
+                if not skip_empty_guard:
+                    # Refresh-aware: delete+recreate per match inside one
+                    # transaction (design D3) -- disappeared absentees
+                    # vanish for free, and the atomic block closes the
+                    # read-race a bare delete-then-create would have
+                    # against concurrent readers.
+                    with transaction.atomic():
+                        match.injuries.all().delete()
+                        if objs:
+                            MatchInjury.objects.bulk_create(objs)
 
             total_matches += 1
             total_injuries += len(objs)

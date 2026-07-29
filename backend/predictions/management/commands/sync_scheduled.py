@@ -1,9 +1,10 @@
 """
-Comando Django que orquesta, en cada corrida, las cuatro acciones "gated"
-de sync_apifootball (fixtures/detail/standings/odds) para el season/
+Comando Django que orquesta, en cada corrida, las acciones "gated" de
+sync_apifootball (fixtures/detail/standings/odds/injuries) para el season/
 competitions resueltos automaticamente, sin intervencion humana
-(sdd/live-match-sync). Pensado para correr en loop desde el servicio
-`scheduler` de docker-compose (ver design ADR-1..ADR-4).
+(sdd/live-match-sync; 'injuries' sumado por sdd/match-injuries-panel).
+Pensado para correr en loop desde el servicio `scheduler` de docker-compose
+(ver design ADR-1..ADR-4).
 
 Despues de 'odds' corre, en orden, normalize_match_odds -> normalize_match_
 events -> normalize_match_lineups -> normalize_match_players para las
@@ -36,11 +37,15 @@ from predictions.models import ApiFootballSyncState
 # este orden exacto (spec: "Fixed Action Allowlist and Order"). NUNCA
 # agregar team_stats/coachs/venue/headtohead/players/topstats/full aca --
 # no son quota-safe para correr sin supervision cada SYNC_INTERVAL_SECONDS.
-SCHEDULED_ACTIONS = ('fixtures', 'detail', 'standings', 'odds')
+# 'injuries' entra porque su queryset esta acotado por
+# INJURIES_LOOKAHEAD_DAYS + INJURIES_REFRESH_TTL_HOURS (~1 req por fixture
+# cercano a kickoff por TTL, sdd/match-injuries-panel design D4), no porque
+# la lista de acciones permitidas se haya abierto.
+SCHEDULED_ACTIONS = ('fixtures', 'detail', 'standings', 'odds', 'injuries')
 
 
 class Command(BaseCommand):
-    help = "Corre fixtures/detail/standings/odds en orden para el season/competitions resueltos (design ADR-1..ADR-3)"
+    help = "Corre fixtures/detail/standings/odds/injuries en orden para el season/competitions resueltos (design ADR-1..ADR-3)"
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -97,6 +102,10 @@ class Command(BaseCommand):
 
         comps = ','.join(competitions)
         self._run_normalizer('normalize_match_odds', competitions=comps, dry_run=dry_run)
+        # normalize_match_injuries no depende de MatchIncident (a diferencia
+        # de events/lineups/players), asi que va aca sin afectar el bloque
+        # de orden obligatorio de abajo (sdd/match-injuries-panel design D4).
+        self._run_normalizer('normalize_match_injuries', competitions=comps, dry_run=dry_run)
         # Orden obligatorio: lineups necesita los MatchIncident que crea
         # events, y players solo ACTUALIZA las filas que crea lineups.
         self._run_normalizer('normalize_match_events', competitions=comps, dry_run=dry_run)

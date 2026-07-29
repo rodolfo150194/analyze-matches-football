@@ -19,7 +19,7 @@ import unittest
 
 from predictions.api_football import APIFootball, DailyQuotaExhausted, RateBudget
 from predictions.models import (
-    ApiFootballSyncState, Bet, Coach, Competition, Match, MatchOddsApiFootball,
+    ApiFootballSyncState, Bet, Coach, Competition, Match, MatchInjury, MatchOddsApiFootball,
     MatchPlayerStats, Player, Prediction, Team,
 )
 from predictions.sofascore_api import SofascoreAPI
@@ -947,12 +947,17 @@ class SyncScheduledSettingsTest(TestCase):
 
 class SyncScheduledAllowlistTest(TestCase):
     """Spec: 'Fixed Action Allowlist and Order' -- exactly fixtures/detail/
-    standings/odds, in that order, and nothing else (task 3.1)."""
+    standings/odds/injuries, in that order, and nothing else (task 3.1,
+    extended by sdd/match-injuries-panel task 2.7: 'injuries' qualifies
+    because its queryset is bounded by INJURIES_LOOKAHEAD_DAYS +
+    INJURIES_REFRESH_TTL_HOURS, design D4)."""
 
     def test_scheduled_actions_allowlist_is_exact_and_ordered(self):
         from predictions.management.commands.sync_scheduled import SCHEDULED_ACTIONS
 
-        self.assertEqual(SCHEDULED_ACTIONS, ('fixtures', 'detail', 'standings', 'odds'))
+        self.assertEqual(
+            SCHEDULED_ACTIONS, ('fixtures', 'detail', 'standings', 'odds', 'injuries')
+        )
 
 
 class SyncScheduledScopeResolutionTest(TestCase):
@@ -1235,7 +1240,11 @@ class SyncScheduledNormalizerChainTest(TestCase):
     """Phase 3 tasks 3.1-3.4: normalize_match_events/lineups/players wired
     into sync_scheduled's post-action normalization step, in that exact
     order after normalize_match_odds, each error-isolated (spec: 'Chain
-    execution order and failure isolation')."""
+    execution order and failure isolation'). Extended by
+    sdd/match-injuries-panel task 2.9: normalize_match_injuries runs right
+    after normalize_match_odds and before normalize_match_events (design
+    D4 -- no dependency on MatchIncident, keeps the mandatory-ordering
+    events->lineups->players block contiguous)."""
 
     def setUp(self):
         self.competition = Competition.objects.create(
@@ -1270,7 +1279,7 @@ class SyncScheduledNormalizerChainTest(TestCase):
 
         names = [c.args[0] for c in self.mock_call_command.call_args_list]
         self.assertEqual(names, [
-            'normalize_match_odds', 'normalize_match_events',
+            'normalize_match_odds', 'normalize_match_injuries', 'normalize_match_events',
             'normalize_match_lineups', 'normalize_match_players',
         ])
 
@@ -1302,16 +1311,16 @@ class SyncScheduledNormalizerChainTest(TestCase):
 
         names = [c.args[0] for c in self.mock_call_command.call_args_list]
         self.assertEqual(names, [
-            'normalize_match_odds', 'normalize_match_events',
+            'normalize_match_odds', 'normalize_match_injuries', 'normalize_match_events',
             'normalize_match_lineups', 'normalize_match_players',
         ])
         self.mock_cmd._refresh_trends.assert_called_once()
 
     @override_settings(SYNC_SEASON='2024')
-    def test_dry_run_forwarded_to_all_four_normalizers_and_skips_trend_refresh(self):
+    def test_dry_run_forwarded_to_all_five_normalizers_and_skips_trend_refresh(self):
         call_command('sync_scheduled', '--dry-run')
 
-        self.assertEqual(len(self.mock_call_command.call_args_list), 4)
+        self.assertEqual(len(self.mock_call_command.call_args_list), 5)
         for call in self.mock_call_command.call_args_list:
             self.assertEqual(call.kwargs['dry_run'], True)
         self.mock_cmd._refresh_trends.assert_not_called()
@@ -2882,6 +2891,146 @@ class SyncInjuriesBudgetExhaustionTest(TestCase):
         self.match2.refresh_from_db()
         self.assertIsNotNone(self.match1.injuries_synced_at)
         self.assertIsNone(self.match2.injuries_synced_at)
+
+
+# ============================================================================
+# normalize_match_injuries refresh-aware rewrite (sdd/match-injuries-panel
+# design D3): per-match atomic delete+recreate keyed on
+# (match, player_name, team), reprocessing SCHEDULED matches every run
+# (not skip-if-present, unlike FINISHED matches which stay skip-if-present),
+# plus an empty-response guard against wiping a good list on a transient
+# blank payload.
+# ============================================================================
+
+
+def _injuries_entry(player_api_id, player_name, team_api_id, injury_type='Missing Fixture', reason='Muscle Injury'):
+    return {
+        'player': {'id': player_api_id, 'name': player_name, 'type': injury_type, 'reason': reason},
+        'team': {'id': team_api_id},
+    }
+
+
+class NormalizeMatchInjuriesScopeTest(TestCase):
+    """design D3 'Pending scope': a FINISHED match with existing MatchInjury
+    rows is skipped without --force (historical, immutable); a SCHEDULED
+    match with existing rows is reprocessed every run (few, actively
+    changing pre-kickoff)."""
+
+    def setUp(self):
+        self.competition = Competition.objects.create(
+            code='PL', api_football_id=39, name='Premier League', country='England'
+        )
+        self.home = Team.objects.create(api_id=33, name='Home', short_name='Home', tla='HOM')
+        self.away = Team.objects.create(api_id=34, name='Away', short_name='Away', tla='AWY')
+
+        self.finished = Match.objects.create(
+            api_id=701, competition=self.competition, season=2024,
+            home_team=self.home, away_team=self.away, status='FINISHED',
+            utc_date=timezone.now() - timedelta(days=1),
+            injuries_data=[_injuries_entry(9001, 'New Absentee', 33)],
+        )
+        MatchInjury.objects.create(
+            match=self.finished, team=self.home, player_name='Stale Existing', injury_type='Missing Fixture',
+        )
+
+        self.scheduled = Match.objects.create(
+            api_id=702, competition=self.competition, season=2024,
+            home_team=self.home, away_team=self.away, status='SCHEDULED',
+            utc_date=timezone.now() + timedelta(days=1),
+            injuries_data=[_injuries_entry(9002, 'New Absentee 2', 33)],
+        )
+        MatchInjury.objects.create(
+            match=self.scheduled, team=self.home, player_name='Stale Existing 2', injury_type='Missing Fixture',
+        )
+
+    def test_finished_match_with_rows_is_skipped_without_force(self):
+        call_command('normalize_match_injuries')
+
+        names = set(MatchInjury.objects.filter(match=self.finished).values_list('player_name', flat=True))
+        self.assertEqual(names, {'Stale Existing'})
+
+    def test_scheduled_match_with_rows_is_reprocessed(self):
+        call_command('normalize_match_injuries')
+
+        names = set(MatchInjury.objects.filter(match=self.scheduled).values_list('player_name', flat=True))
+        self.assertEqual(names, {'New Absentee 2'})
+
+
+class NormalizeMatchInjuriesRefreshTest(TestCase):
+    """design D3: normalize is refresh-aware -- a second run with a changed
+    payload adds new absentees and removes recovered ones, without
+    duplicates or unique_together violations, for a still-SCHEDULED
+    match."""
+
+    def setUp(self):
+        self.competition = Competition.objects.create(
+            code='PL', api_football_id=39, name='Premier League', country='England'
+        )
+        self.home = Team.objects.create(api_id=33, name='Home', short_name='Home', tla='HOM')
+        self.away = Team.objects.create(api_id=34, name='Away', short_name='Away', tla='AWY')
+        self.match = Match.objects.create(
+            api_id=703, competition=self.competition, season=2024,
+            home_team=self.home, away_team=self.away, status='SCHEDULED',
+            utc_date=timezone.now() + timedelta(days=1),
+            injuries_data=[
+                _injuries_entry(9101, 'Player One', 33),
+                _injuries_entry(9102, 'Player Two', 33),
+            ],
+        )
+
+    def test_second_run_adds_new_and_removes_recovered_without_duplicates(self):
+        call_command('normalize_match_injuries')
+        first_names = set(MatchInjury.objects.filter(match=self.match).values_list('player_name', flat=True))
+        self.assertEqual(first_names, {'Player One', 'Player Two'})
+
+        self.match.injuries_data = [
+            _injuries_entry(9102, 'Player Two', 33),    # still out
+            _injuries_entry(9103, 'Player Three', 33),  # newly out
+        ]
+        self.match.save()
+
+        call_command('normalize_match_injuries')
+
+        rows = MatchInjury.objects.filter(match=self.match)
+        self.assertEqual(rows.count(), 2)
+        self.assertEqual(
+            set(rows.values_list('player_name', flat=True)),
+            {'Player Two', 'Player Three'},
+        )
+
+
+class NormalizeMatchInjuriesEmptyGuardTest(TestCase):
+    """design D3 empty-response guard: a transient empty injuries_data
+    payload against a match that already has rows must NOT wipe them (a
+    stale absence list is safer than hiding a real one for a betting
+    signal) -- but --force still clears, for genuine data corrections."""
+
+    def setUp(self):
+        self.competition = Competition.objects.create(
+            code='PL', api_football_id=39, name='Premier League', country='England'
+        )
+        self.home = Team.objects.create(api_id=33, name='Home', short_name='Home', tla='HOM')
+        self.away = Team.objects.create(api_id=34, name='Away', short_name='Away', tla='AWY')
+        self.match = Match.objects.create(
+            api_id=704, competition=self.competition, season=2024,
+            home_team=self.home, away_team=self.away, status='SCHEDULED',
+            utc_date=timezone.now() + timedelta(days=1),
+            injuries_data=[],
+        )
+        MatchInjury.objects.create(
+            match=self.match, team=self.home, player_name='Existing Absentee', injury_type='Missing Fixture',
+        )
+
+    def test_empty_payload_preserves_existing_rows_without_force(self):
+        call_command('normalize_match_injuries')
+
+        names = set(MatchInjury.objects.filter(match=self.match).values_list('player_name', flat=True))
+        self.assertEqual(names, {'Existing Absentee'})
+
+    def test_force_still_clears_on_empty_payload(self):
+        call_command('normalize_match_injuries', '--force')
+
+        self.assertFalse(MatchInjury.objects.filter(match=self.match).exists())
 
 
 # ============================================================================
