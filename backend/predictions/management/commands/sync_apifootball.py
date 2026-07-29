@@ -79,6 +79,16 @@ from predictions.models import ApiFootballSyncState, Coach, Competition, HeadToH
 # sync lo alcanza a pedir dentro de esta ventana.
 ODDS_FINISHED_LOOKBACK_DAYS = 3
 
+# `injuries` (sdd/match-injuries-panel design D2): unlike `odds`, FINISHED
+# matches are already covered by `run_detail`'s per-match
+# get_fixture_injuries call, so this action is scoped to SCHEDULED fixtures
+# only. An unbounded SCHEDULED backlog is ~4000 fixtures months out where
+# the endpoint provably returns nothing yet, so the pending queryset is
+# bounded to a lookahead window and re-fetched on a TTL inside that window
+# (absences change daily pre-kickoff).
+INJURIES_LOOKAHEAD_DAYS = 3
+INJURIES_REFRESH_TTL_HOURS = 6
+
 # API-Football fixture status short codes (`fixture.status.short`) mapped
 # onto Match.STATUS_CHOICES (tasks 3.7/3.8, PR3b). No existing mapping was
 # found anywhere in the codebase before this batch (checked futbol_predictions/
@@ -113,7 +123,7 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument(
             'action',
-            choices=['leagues', 'fixtures', 'detail', 'standings', 'players', 'topstats', 'team_stats', 'odds', 'coachs', 'venue', 'headtohead', 'full'],
+            choices=['leagues', 'fixtures', 'detail', 'standings', 'players', 'topstats', 'team_stats', 'odds', 'coachs', 'venue', 'headtohead', 'injuries', 'full'],
             help='Accion a ejecutar',
         )
         parser.add_argument(
@@ -172,6 +182,7 @@ class Command(BaseCommand):
             'coachs': self.run_coachs,
             'venue': self.run_venue,
             'headtohead': self.run_headtohead,
+            'injuries': self.run_injuries,
             'full': self.run_full,
         }
         dispatch[action](competitions=competitions, seasons=seasons, resume=resume, dry_run=dry_run, matchday=matchday)
@@ -295,6 +306,7 @@ class Command(BaseCommand):
             ('coachs', self.run_coachs),
             ('venue', self.run_venue),
             ('headtohead', self.run_headtohead),
+            ('injuries', self.run_injuries),
         )
         for name, phase in phases:
             self.stdout.write(self.style.MIGRATE_HEADING(f"=== full: {name} ==="))
@@ -847,6 +859,74 @@ class Command(BaseCommand):
 
                 self.stdout.write(
                     f"  {code} {season}: synced odds for {processed}/{total} matches"
+                )
+
+    def run_injuries(self, competitions=None, seasons=None, resume=False, dry_run=False, matchday=None):
+        """`injuries` action (design D1/D2, sdd/match-injuries-panel): for
+        each (competition, season) pair, fetch `/injuries` for every
+        SCHEDULED Match inside INJURIES_LOOKAHEAD_DAYS whose
+        `injuries_synced_at` is null or older than
+        INJURIES_REFRESH_TTL_HOURS, storing the raw response on
+        `Match.injuries_data` and stamping `injuries_synced_at`.
+
+        Scoped to `status='SCHEDULED'` outright (design D1), unlike
+        `run_odds`'s status-agnostic + stale-FINISHED exclusion: FINISHED
+        matches are already covered by `run_detail`'s per-match
+        get_fixture_injuries call, so a status-agnostic pass here would
+        re-fetch what `detail` covers. `injuries_synced_at` means exactly
+        "last `run_injuries` refresh of this SCHEDULED fixture" --
+        `run_detail` never sets it.
+
+        DailyQuotaExhausted is caught per-match (one request per match, same
+        risk profile as `odds`) and stops the whole run cleanly, leaving
+        `injuries_synced_at` set only on matches actually persisted -- safe
+        to re-run, already-synced matches are skipped via the same TTL
+        filter.
+        """
+        for code, competition in self._iter_competitions(competitions):
+            for season in seasons:
+                now = timezone.now()
+                pending = Match.objects.filter(
+                    competition=competition, season=season, status='SCHEDULED',
+                    utc_date__gte=now, utc_date__lte=now + timedelta(days=INJURIES_LOOKAHEAD_DAYS),
+                ).filter(
+                    Q(injuries_synced_at__isnull=True)
+                    | Q(injuries_synced_at__lt=now - timedelta(hours=INJURIES_REFRESH_TTL_HOURS))
+                ).order_by('api_id')
+                if matchday is not None:
+                    pending = pending.filter(matchday=matchday)
+
+                total = pending.count()
+                if dry_run:
+                    self.stdout.write(
+                        f"[dry-run] Would fetch injuries for {total} matches in {code} {season}"
+                    )
+                    continue
+
+                processed = 0
+                for match in pending:
+                    try:
+                        injuries = self.api.get_fixture_injuries(match.api_id)
+                    except DailyQuotaExhausted:
+                        self.stdout.write(self.style.WARNING(
+                            f"Daily quota exhausted while fetching injuries for "
+                            f"{code} {season}; halting 'injuries' sync for this run "
+                            f"({processed}/{total} matches synced this pair)."
+                        ))
+                        return
+
+                    match.injuries_data = injuries
+                    match.injuries_synced_at = timezone.now()
+                    match.save(update_fields=['injuries_data', 'injuries_synced_at'])
+                    processed += 1
+
+                    self.stdout.write(
+                        f"  [{processed}/{total}] {code} {season} #{match.api_id}: "
+                        f"{len(injuries) if injuries else 0} injuries"
+                    )
+
+                self.stdout.write(
+                    f"  {code} {season}: synced injuries for {processed}/{total} matches"
                 )
 
     def run_standings(self, competitions=None, seasons=None, resume=False, dry_run=False, matchday=None):

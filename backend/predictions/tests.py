@@ -751,6 +751,13 @@ class SyncApifootballCommandArgsTest(TestCase):
             call_command('sync_apifootball', 'coachs')
         self.assertIn('--seasons', str(ctx.exception))
 
+    def test_injuries_action_requires_seasons(self):
+        # `injuries` (sdd/match-injuries-panel PR1) is implemented; same
+        # generic requirement enforced in handle() for every action.
+        with self.assertRaises(CommandError) as ctx:
+            call_command('sync_apifootball', 'injuries')
+        self.assertIn('--seasons', str(ctx.exception))
+
 
 class SyncLeaguesActionTest(TestCase):
     """`leagues` action (tasks 3.3/3.4): upserts Competition rows from
@@ -2727,6 +2734,154 @@ class ApiFootballParseVenueEntryTest(TestCase):
 
     def test_empty_dict_venue_returns_empty_dict(self):
         self.assertEqual(APIFootball.parse_venue_entry({}), {})
+
+
+# ============================================================================
+# `injuries` action (sdd/match-injuries-panel, design D1/D2): fetches
+# /injuries only for SCHEDULED matches inside a pre-kickoff window, refreshed
+# on a TTL -- FINISHED matches are already covered by `run_detail` (design
+# D1), so this action never touches them.
+# ============================================================================
+
+
+class MatchInjuriesSyncedAtFieldTest(TestCase):
+    """Match.injuries_synced_at: nullable sentinel for run_injuries refresh
+    (design D1/D2) -- mirrors odds_synced_at."""
+
+    def test_field_exists_with_expected_constraints(self):
+        field = Match._meta.get_field('injuries_synced_at')
+        self.assertEqual(field.get_internal_type(), 'DateTimeField')
+        self.assertTrue(field.null)
+        self.assertTrue(field.blank)
+
+
+class SyncInjuriesActionTest(TestCase):
+    """`injuries` action (design D1/D2): fetches /injuries only for
+    SCHEDULED matches inside INJURIES_LOOKAHEAD_DAYS whose
+    injuries_synced_at is null or older than INJURIES_REFRESH_TTL_HOURS.
+    FINISHED matches are covered by `run_detail` already (design D1) and
+    are never fetched here."""
+
+    def setUp(self):
+        self.api_patcher = mock.patch(
+            'predictions.management.commands.sync_apifootball.APIFootball'
+        )
+        mock_api_class = self.api_patcher.start()
+        self.addCleanup(self.api_patcher.stop)
+        self.mock_api = mock_api_class.return_value
+        self.mock_api.LEAGUE_MAP = {'PL': 39}
+        self.mock_api.get_fixture_injuries.return_value = []
+
+        self.competition = Competition.objects.create(
+            code='PL', api_football_id=39, name='Premier League', country='England'
+        )
+        self.home = Team.objects.create(api_id=33, name='Home', short_name='Home', tla='HOM')
+        self.away = Team.objects.create(api_id=34, name='Away', short_name='Away', tla='AWY')
+        now = timezone.now()
+
+        # SCHEDULED, within lookahead window, never synced -- fetched.
+        self.pending = Match.objects.create(
+            api_id=1, competition=self.competition, season=2024,
+            home_team=self.home, away_team=self.away, status='SCHEDULED',
+            utc_date=now + timedelta(days=1),
+        )
+        # FINISHED, within window -- run_detail already covers it, skipped.
+        Match.objects.create(
+            api_id=2, competition=self.competition, season=2024,
+            home_team=self.home, away_team=self.away, status='FINISHED',
+            utc_date=now + timedelta(days=1),
+        )
+        # SCHEDULED but beyond the lookahead window -- skipped.
+        Match.objects.create(
+            api_id=3, competition=self.competition, season=2024,
+            home_team=self.home, away_team=self.away, status='SCHEDULED',
+            utc_date=now + timedelta(days=10),
+        )
+        # SCHEDULED, in window, but synced within the TTL -- skipped.
+        Match.objects.create(
+            api_id=4, competition=self.competition, season=2024,
+            home_team=self.home, away_team=self.away, status='SCHEDULED',
+            utc_date=now + timedelta(days=1),
+            injuries_synced_at=now - timedelta(hours=1),
+        )
+        # SCHEDULED but already in the past -- skipped.
+        Match.objects.create(
+            api_id=5, competition=self.competition, season=2024,
+            home_team=self.home, away_team=self.away, status='SCHEDULED',
+            utc_date=now - timedelta(hours=1),
+        )
+        # SCHEDULED, in window, synced past the TTL -- refetched.
+        self.stale = Match.objects.create(
+            api_id=6, competition=self.competition, season=2024,
+            home_team=self.home, away_team=self.away, status='SCHEDULED',
+            utc_date=now + timedelta(days=1),
+            injuries_synced_at=now - timedelta(hours=7),
+        )
+
+    def test_only_pending_or_stale_in_window_fixtures_fetched(self):
+        call_command('sync_apifootball', 'injuries', '--competitions', 'PL', '--seasons', '2024')
+        fetched_ids = {call.args[0] for call in self.mock_api.get_fixture_injuries.call_args_list}
+        self.assertEqual(fetched_ids, {1, 6})
+
+    def test_writes_injuries_data_and_synced_at(self):
+        call_command('sync_apifootball', 'injuries', '--competitions', 'PL', '--seasons', '2024')
+        self.pending.refresh_from_db()
+        self.assertEqual(self.pending.injuries_data, [])
+        self.assertIsNotNone(self.pending.injuries_synced_at)
+
+    def test_dry_run_makes_no_requests(self):
+        call_command(
+            'sync_apifootball', 'injuries', '--competitions', 'PL', '--seasons', '2024',
+            '--dry-run',
+        )
+        self.mock_api.get_fixture_injuries.assert_not_called()
+
+
+class SyncInjuriesBudgetExhaustionTest(TestCase):
+    """`injuries` action: DailyQuotaExhausted raised by get_fixture_injuries
+    on the second match halts the run cleanly -- the first match keeps its
+    injuries_synced_at sentinel, the second is left untouched, same
+    per-match catch shape as `run_odds`."""
+
+    def setUp(self):
+        self.api_patcher = mock.patch(
+            'predictions.management.commands.sync_apifootball.APIFootball'
+        )
+        mock_api_class = self.api_patcher.start()
+        self.addCleanup(self.api_patcher.stop)
+        self.mock_api = mock_api_class.return_value
+        self.mock_api.LEAGUE_MAP = {'PL': 39}
+        self.mock_api.get_fixture_injuries.side_effect = [
+            [], DailyQuotaExhausted('quota exhausted'),
+        ]
+
+        self.competition = Competition.objects.create(
+            code='PL', api_football_id=39, name='Premier League', country='England'
+        )
+        home = Team.objects.create(api_id=33, name='Home', short_name='Home', tla='HOM')
+        away = Team.objects.create(api_id=34, name='Away', short_name='Away', tla='AWY')
+        now = timezone.now()
+        self.match1 = Match.objects.create(
+            api_id=555, competition=self.competition, season=2024,
+            home_team=home, away_team=away, status='SCHEDULED',
+            utc_date=now + timedelta(days=1),
+        )
+        self.match2 = Match.objects.create(
+            api_id=556, competition=self.competition, season=2024,
+            home_team=home, away_team=away, status='SCHEDULED',
+            utc_date=now + timedelta(days=1),
+        )
+
+    def test_does_not_propagate_exception(self):
+        call_command('sync_apifootball', 'injuries', '--competitions', 'PL', '--seasons', '2024')
+
+    def test_first_match_synced_second_not(self):
+        call_command('sync_apifootball', 'injuries', '--competitions', 'PL', '--seasons', '2024')
+
+        self.match1.refresh_from_db()
+        self.match2.refresh_from_db()
+        self.assertIsNotNone(self.match1.injuries_synced_at)
+        self.assertIsNone(self.match2.injuries_synced_at)
 
 
 # ============================================================================

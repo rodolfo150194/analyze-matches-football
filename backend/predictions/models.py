@@ -246,6 +246,11 @@ class Match(models.Model):
         blank=True,
         help_text='Timestamp cuando odds_data fue sincronizado exitosamente desde API-Football'
     )
+    injuries_synced_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text='Timestamp cuando injuries_data fue sincronizado exitosamente por run_injuries (solo partidos SCHEDULED, ver sync_apifootball.run_injuries)'
+    )
 
     class Meta:
         db_table = 'matches'
