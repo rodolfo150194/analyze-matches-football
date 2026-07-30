@@ -2856,6 +2856,40 @@ class ParseFixtureOddsCornersTest(TestCase):
         fields = APIFootball.parse_fixture_odds(odds_data)
         self.assertEqual(fields['corners_line'], 10.5)
 
+    def test_corners_bet_type_absent_leaves_corners_fields_none(self):
+        # Both books are present and priced (e.g. Match Winner), but neither
+        # offers a 'Corners Over Under' bet at all -- distinct from
+        # test_one_book_only_leaves_corners_fields_none, which omits an
+        # entire bookmaker rather than just the corners bet type from a
+        # present bookmaker.
+        odds_data = [{
+            'fixture': {'id': 1}, 'update': '2026-07-30T10:00:00+00:00',
+            'bookmakers': [
+                {'id': 8, 'name': 'Bet365', 'bets': [
+                    {'id': 1, 'name': 'Match Winner', 'values': [
+                        {'value': 'Home', 'odd': '1.80'},
+                        {'value': 'Draw', 'odd': '3.50'},
+                        {'value': 'Away', 'odd': '4.20'},
+                    ]},
+                ]},
+                {'id': 4, 'name': 'Pinnacle', 'bets': [
+                    {'id': 1, 'name': 'Match Winner', 'values': [
+                        {'value': 'Home', 'odd': '1.82'},
+                        {'value': 'Draw', 'odd': '3.55'},
+                        {'value': 'Away', 'odd': '4.10'},
+                    ]},
+                ]},
+            ],
+        }]
+        fields = APIFootball.parse_fixture_odds(odds_data)
+        self.assertIsNone(fields['corners_line'])
+        self.assertIsNone(fields['b365_corners_over'])
+        self.assertIsNone(fields['pinnacle_corners_over'])
+        # Sanity: bookmakers were present and processed (not skipped
+        # entirely) -- 1X2 parsed fine, only corners is absent.
+        self.assertEqual(fields['b365_home'], 1.80)
+        self.assertEqual(fields['pinnacle_home'], 1.82)
+
     def test_string_odds_cast_to_float(self):
         odds_data = self._odds_data(
             b365_values=[self._value('Over', '9.5', '1.95'), self._value('Under', '9.5', '1.85')],
@@ -4196,6 +4230,32 @@ class ValueBetsCornersMarketTest(TestCase):
         rows = value_bets_for_matches([match], min_edge=0.0)
         corners_rows = [r for r in rows if r['market'] == 'corners']
         self.assertEqual(len(corners_rows), 1)
+        self.assertEqual(corners_rows[0]['selection'], 'under')
+
+    def test_tie_at_equidistant_line_resolves_toward_9_5(self):
+        # 10.0 is exactly 0.5 from both model lines (9.5 and 10.5) -- the
+        # tie-break must resolve toward the lower line, 9.5 (design D2,
+        # mirrored in the resolver's own tie-break). The real parser can
+        # never produce a whole-number corners_line (D3 excludes them), so
+        # this constructs the row directly via the ORM, same as the other
+        # bounded-approximation tests above.
+        from predictions.ml.value_bets import value_bets_for_matches
+        match = self._match('TieHome', 'TieAway')
+        Prediction.objects.create(
+            match=match, prob_home=0.40, prob_draw=0.30, prob_away=0.30,
+            prob_over_95_corners=0.20,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=match, fetched_at=timezone.now(),
+            corners_line=10.0,
+            b365_corners_over=1.90, b365_corners_under=1.90,
+            pinnacle_corners_over=1.90, pinnacle_corners_under=1.90,
+        )
+        rows = value_bets_for_matches([match], min_edge=0.0)
+        corners_rows = [r for r in rows if r['market'] == 'corners']
+        self.assertEqual(len(corners_rows), 1)
+        self.assertEqual(corners_rows[0]['line'], 10.0)
+        self.assertEqual(corners_rows[0]['model_line'], 9.5)
         self.assertEqual(corners_rows[0]['selection'], 'under')
 
     def test_min_edge_floor_defaults_to_005_regardless_of_param(self):
