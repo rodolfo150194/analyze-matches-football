@@ -1,17 +1,20 @@
 """
 Comando Django para normalizar Match.odds_data (JSON crudo de API-Football
 /odds) hacia filas de MatchOddsApiFootball (Bet365 + Pinnacle, 1X2 + Over/
-Under 2.5).
+Under 2.5 + Corners Over/Under).
 
 No pega contra la API -- odds_data ya esta guardado en la base desde la
 accion 'odds' de sync_apifootball; esto solo lo parsea con
 APIFootball.parse_fixture_odds() y lo persiste en el modelo estructurado.
+Los 5 campos de corners (sdd/value-bets-corners-shots) pasan por el mismo
+`defaults={**fields}` sin cambios de codigo -- parse_fixture_odds() ya los
+incluye en el dict que devuelve.
 
 Un partido con odds_data pero sin cobertura de Bet365/Pinnacle para los
-mercados soportados (Match Winner, Goals Over/Under) no genera fila --
-parse_fixture_odds() devuelve todos los campos en None y eso no cuenta
-como "normalizado" (a diferencia de normalize_match_injuries, donde una
-lista vacia SI es un resultado valido).
+mercados soportados (Match Winner, Goals Over/Under, Corners Over Under) no
+genera fila -- parse_fixture_odds() devuelve todos los campos en None y eso
+no cuenta como "normalizado" (a diferencia de normalize_match_injuries,
+donde una lista vacia SI es un resultado valido).
 
 Uso:
     python manage.py normalize_match_odds --dry-run
@@ -28,7 +31,7 @@ from predictions.models import Match, MatchOddsApiFootball
 
 
 class Command(BaseCommand):
-    help = 'Normaliza Match.odds_data hacia MatchOddsApiFootball (Bet365/Pinnacle, 1X2 + O/U 2.5)'
+    help = 'Normaliza Match.odds_data hacia MatchOddsApiFootball (Bet365/Pinnacle, 1X2 + O/U 2.5 + Corners O/U)'
 
     def add_arguments(self, parser):
         parser.add_argument(

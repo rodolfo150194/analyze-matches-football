@@ -2746,6 +2746,127 @@ class ApiFootballParseVenueEntryTest(TestCase):
 
 
 # ============================================================================
+# sdd/value-bets-corners-shots PR1: `Corners Over Under` parsing in
+# APIFootball.parse_fixture_odds -- joint (both-book) line selection lives
+# here (design D2/D3); the distance-1.0 bound is enforced later by the
+# resolver (design D5), not the parser.
+# ============================================================================
+
+
+class ParseFixtureOddsCornersTest(TestCase):
+    """APIFootball.parse_fixture_odds -- 'Corners Over Under' ladder
+    intersection across Bet365/Pinnacle, half-line-only admission, and
+    exact-model-line preference (design D2/D3)."""
+
+    @staticmethod
+    def _corners_bet(values):
+        return {'id': 45, 'name': 'Corners Over Under', 'values': values}
+
+    @staticmethod
+    def _value(side, line, odd):
+        return {'value': f'{side} {line}', 'odd': odd}
+
+    def _odds_data(self, b365_values=None, pinnacle_values=None):
+        bookmakers = []
+        if b365_values is not None:
+            bookmakers.append({'id': 8, 'name': 'Bet365', 'bets': [self._corners_bet(b365_values)]})
+        if pinnacle_values is not None:
+            bookmakers.append({'id': 4, 'name': 'Pinnacle', 'bets': [self._corners_bet(pinnacle_values)]})
+        return [{'fixture': {'id': 1}, 'update': '2026-07-30T10:00:00+00:00', 'bookmakers': bookmakers}]
+
+    def test_ladder_intersection_picks_shared_line(self):
+        # Bet365 only offers 8.5 (full) besides 9.5; Pinnacle only offers
+        # 8.5 (full) besides a whole-number line -- the ONLY shared
+        # half-line is 8.5, proving intersection (not per-book choice) wins.
+        odds_data = self._odds_data(
+            b365_values=[
+                self._value('Over', '8.5', '1.90'), self._value('Under', '8.5', '1.90'),
+                self._value('Over', '9.5', '1.95'), self._value('Under', '9.5', '1.85'),
+            ],
+            pinnacle_values=[
+                self._value('Over', '8.5', '1.92'), self._value('Under', '8.5', '1.88'),
+                self._value('Over', '11', '2.00'), self._value('Under', '11', '1.80'),
+            ],
+        )
+        fields = APIFootball.parse_fixture_odds(odds_data)
+        self.assertEqual(fields['corners_line'], 8.5)
+        self.assertEqual(fields['b365_corners_over'], 1.90)
+        self.assertEqual(fields['b365_corners_under'], 1.90)
+        self.assertEqual(fields['pinnacle_corners_over'], 1.92)
+        self.assertEqual(fields['pinnacle_corners_under'], 1.88)
+
+    def test_whole_number_line_dropped_leaves_no_intersection(self):
+        # Both books share ONLY a whole-number line (10) -- D3 excludes
+        # whole lines from the ladder entirely, so no shared half-line
+        # survives and corners_line must stay None.
+        odds_data = self._odds_data(
+            b365_values=[self._value('Over', '10', '1.90'), self._value('Under', '10', '1.90')],
+            pinnacle_values=[self._value('Over', '10', '1.92'), self._value('Under', '10', '1.88')],
+        )
+        fields = APIFootball.parse_fixture_odds(odds_data)
+        self.assertIsNone(fields['corners_line'])
+        self.assertIsNone(fields['b365_corners_over'])
+        self.assertIsNone(fields['pinnacle_corners_over'])
+
+    def test_exact_model_line_preferred_over_approximate(self):
+        # Both books offer a full 8.5 AND a full 9.5 line -- 9.5 is an
+        # exact model line (distance 0) so it must be preferred over 8.5
+        # (distance 1.0), even though 8.5 is also a valid shared candidate.
+        odds_data = self._odds_data(
+            b365_values=[
+                self._value('Over', '8.5', '1.90'), self._value('Under', '8.5', '1.90'),
+                self._value('Over', '9.5', '1.95'), self._value('Under', '9.5', '1.85'),
+            ],
+            pinnacle_values=[
+                self._value('Over', '8.5', '1.92'), self._value('Under', '8.5', '1.88'),
+                self._value('Over', '9.5', '1.97'), self._value('Under', '9.5', '1.83'),
+            ],
+        )
+        fields = APIFootball.parse_fixture_odds(odds_data)
+        self.assertEqual(fields['corners_line'], 9.5)
+
+    def test_one_book_only_leaves_corners_fields_none(self):
+        # Pinnacle has no 'Corners Over Under' bet at all for this fixture
+        # -- a single book can never populate corners_line (D2: joint
+        # selection requires BOTH books).
+        odds_data = self._odds_data(
+            b365_values=[self._value('Over', '9.5', '1.95'), self._value('Under', '9.5', '1.85')],
+            pinnacle_values=None,
+        )
+        fields = APIFootball.parse_fixture_odds(odds_data)
+        self.assertIsNone(fields['corners_line'])
+        self.assertIsNone(fields['b365_corners_over'])
+        self.assertIsNone(fields['pinnacle_corners_over'])
+        self.assertIsNone(fields['pinnacle_corners_under'])
+
+    def test_line_missing_one_side_excluded_from_ladder(self):
+        # Bet365's 9.5 line has NO 'Under' value (incomplete) -- it must be
+        # excluded from Bet365's ladder, so the shared line falls back to
+        # the only fully-priced-by-both line, 10.5.
+        odds_data = self._odds_data(
+            b365_values=[
+                self._value('Over', '9.5', '1.95'),
+                self._value('Over', '10.5', '2.05'), self._value('Under', '10.5', '1.75'),
+            ],
+            pinnacle_values=[
+                self._value('Over', '9.5', '1.97'), self._value('Under', '9.5', '1.83'),
+                self._value('Over', '10.5', '2.08'), self._value('Under', '10.5', '1.73'),
+            ],
+        )
+        fields = APIFootball.parse_fixture_odds(odds_data)
+        self.assertEqual(fields['corners_line'], 10.5)
+
+    def test_string_odds_cast_to_float(self):
+        odds_data = self._odds_data(
+            b365_values=[self._value('Over', '9.5', '1.95'), self._value('Under', '9.5', '1.85')],
+            pinnacle_values=[self._value('Over', '9.5', '1.97'), self._value('Under', '9.5', '1.83')],
+        )
+        fields = APIFootball.parse_fixture_odds(odds_data)
+        self.assertIsInstance(fields['b365_corners_over'], float)
+        self.assertIsInstance(fields['pinnacle_corners_under'], float)
+
+
+# ============================================================================
 # `injuries` action (sdd/match-injuries-panel, design D1/D2): fetches
 # /injuries only for SCHEDULED matches inside a pre-kickoff window, refreshed
 # on a TTL -- FINISHED matches are already covered by `run_detail` (design

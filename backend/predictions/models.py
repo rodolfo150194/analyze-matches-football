@@ -2254,10 +2254,18 @@ class MatchOdds(models.Model):
 class MatchOddsApiFootball(models.Model):
     """
     Cuotas pre-partido normalizadas desde API-Football /odds (Match Winner
-    + Goals Over/Under 2.5, bookmakers Bet365 y Pinnacle -- mismo naming
-    b365_/pinnacle_ que MatchOdds para poder reusar odds_utils sin
-    adaptarlo). Construido por normalize_match_odds.py a partir del JSON
-    crudo en Match.odds_data (ver APIFootball.parse_fixture_odds).
+    + Goals Over/Under 2.5 + Corners Over/Under, bookmakers Bet365 y
+    Pinnacle -- mismo naming b365_/pinnacle_ que MatchOdds para poder
+    reusar odds_utils sin adaptarlo). Construido por normalize_match_odds.py
+    a partir del JSON crudo en Match.odds_data (ver
+    APIFootball.parse_fixture_odds).
+
+    Corners guarda UNA linea compartida por ambos books (`corners_line`,
+    sin prefijo) en vez de una escalera completa -- de-vigar dos books solo
+    tiene sentido en la MISMA linea, asi que una linea compartida es un
+    invariante que vale la pena codificar en el schema (sdd/value-bets-
+    corners-shots, design D1). odds_data crudo se conserva, asi que
+    normalize_match_odds --force puede re-derivar cualquier cosa despues.
 
     Separado de MatchOdds (fuente: Football-Data.co.uk CSVs) en vez de
     reusar sus columnas: mezclar dos fuentes en la misma fila conflaria
@@ -2288,6 +2296,15 @@ class MatchOddsApiFootball(models.Model):
     pinnacle_away = models.FloatField(null=True, blank=True)
     pinnacle_over25 = models.FloatField(null=True, blank=True, help_text='Pinnacle Over 2.5 odds')
     pinnacle_under25 = models.FloatField(null=True, blank=True)
+
+    corners_line = models.FloatField(
+        null=True, blank=True,
+        help_text='Shared corners line (9.5, 10.5, ...) both books priced -- see APIFootball.parse_fixture_odds',
+    )
+    b365_corners_over = models.FloatField(null=True, blank=True, help_text='Bet365 Over corners_line odds')
+    b365_corners_under = models.FloatField(null=True, blank=True, help_text='Bet365 Under corners_line odds')
+    pinnacle_corners_over = models.FloatField(null=True, blank=True, help_text='Pinnacle Over corners_line odds')
+    pinnacle_corners_under = models.FloatField(null=True, blank=True, help_text='Pinnacle Under corners_line odds')
 
     class Meta:
         db_table = 'match_odds_apifootball'

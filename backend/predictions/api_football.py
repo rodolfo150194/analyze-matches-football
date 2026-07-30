@@ -1020,12 +1020,18 @@ class APIFootball:
     }
     ODDS_MARKET_1X2 = 'Match Winner'
     ODDS_MARKET_OU25 = 'Goals Over/Under'
+    ODDS_MARKET_CORNERS = 'Corners Over Under'
+    # Model lines that corners fair-probability lookups key off (design D3/
+    # D5) -- used here only to rank candidate shared lines by distance, NOT
+    # to enforce the 1.0 bound (that lives in value_bets._market_corners).
+    ODDS_CORNERS_MODEL_LINES = (9.5, 10.5)
 
     @staticmethod
     def parse_fixture_odds(odds_data):
         """
         Normaliza Match.odds_data (respuesta cruda de /odds) a un dict
-        plano con las cuotas 1X2 y Over/Under 2.5 de Bet365 y Pinnacle.
+        plano con las cuotas 1X2, Over/Under 2.5 y Corners Over/Under de
+        Bet365 y Pinnacle.
 
         Estructura real verificada (fixture 1591936, no asumida de la
         doc -- ver docstring de ODDS_BOOKMAKER_PREFIX_MAP): odds_data es
@@ -1035,7 +1041,22 @@ class APIFootball:
         que castear). El bet 'Goals Over/Under' trae TODAS las lineas
         juntas en la misma lista de values (ej. 'Over 1.5', 'Over 2.5',
         'Over 3.5', ...) -- hay que filtrar por el string de la linea
-        exacta que interesa, no asumir una entrada por linea.
+        exacta que interesa, no asumir una entrada por linea. 'Corners
+        Over Under' tiene la misma forma pero, a diferencia de goals, la
+        linea NO es una constante del modelo -- hay que elegir UNA linea
+        compartida por ambos books (ver mas abajo).
+
+        Corners: a diferencia de 1X2/O-U2.5, un book solo no alcanza --
+        de-vigar dos books en lineas distintas no tiene sentido (design
+        D1/D2). Se arma una "escalera" por book (`{linea: (over, under)}`,
+        solo lineas con AMBOS lados presentes), se descartan lineas
+        enteras (design D3 -- 'Over 10' es push market, no comparable a
+        P(C>9.5) del modelo), y de la INTERSECCION de lineas completas de
+        ambos books se elige la mas cercana a una linea del modelo (9.5 o
+        10.5), empatando hacia la linea mas baja -- lo que en la practica
+        prioriza una linea exacta del modelo si esta presente. El bound de
+        distancia 1.0 NO se aplica aca (queda crudo para inspeccion); lo
+        aplica el resolver (value_bets._market_corners, design D5).
 
         Bookmaker/mercado no encontrados para este fixture quedan en None
         (cobertura de /odds varia por partido) -- no bloquea el resto de
@@ -1047,8 +1068,10 @@ class APIFootball:
         Returns:
             dict con keys fetched_at (string ISO del campo 'update', o
             None), b365_home/draw/away, b365_over25/under25,
-            pinnacle_home/draw/away, pinnacle_over25/under25 -- o None si
-            odds_data no trae ningun bookmaker.
+            pinnacle_home/draw/away, pinnacle_over25/under25,
+            corners_line, b365_corners_over/under,
+            pinnacle_corners_over/under -- o None si odds_data no trae
+            ningun bookmaker.
         """
         if not odds_data:
             return None
@@ -1070,7 +1093,13 @@ class APIFootball:
             'b365_over25': None, 'b365_under25': None,
             'pinnacle_home': None, 'pinnacle_draw': None, 'pinnacle_away': None,
             'pinnacle_over25': None, 'pinnacle_under25': None,
+            'corners_line': None,
+            'b365_corners_over': None, 'b365_corners_under': None,
+            'pinnacle_corners_over': None, 'pinnacle_corners_under': None,
         }
+
+        # Per-book corners ladder: {prefix: {line: {'over': odd, 'under': odd}}}
+        corners_ladder = {}
 
         for bookmaker in bookmakers:
             prefix = APIFootball.ODDS_BOOKMAKER_PREFIX_MAP.get(bookmaker.get('name'))
@@ -1100,6 +1129,40 @@ class APIFootball:
                             result[f'{prefix}_over25'] = odd
                         elif label == 'under 2.5':
                             result[f'{prefix}_under25'] = odd
+
+                elif bet_name == APIFootball.ODDS_MARKET_CORNERS:
+                    for v in values:
+                        parts = (v.get('value') or '').strip().split()
+                        if len(parts) != 2:
+                            continue
+                        side, line_str = parts[0].lower(), parts[1]
+                        if side not in ('over', 'under'):
+                            continue
+                        line = _to_float(line_str)
+                        if line is None or line % 1 != 0.5:
+                            continue  # D3: whole-number lines are a push market, excluded
+                        odd = _to_float(v.get('odd'))
+                        corners_ladder.setdefault(prefix, {}).setdefault(line, {})[side] = odd
+
+        b365_full_lines = {
+            line: (sides['over'], sides['under'])
+            for line, sides in corners_ladder.get('b365', {}).items()
+            if 'over' in sides and 'under' in sides
+        }
+        pinnacle_full_lines = {
+            line: (sides['over'], sides['under'])
+            for line, sides in corners_ladder.get('pinnacle', {}).items()
+            if 'over' in sides and 'under' in sides
+        }
+        shared_lines = set(b365_full_lines) & set(pinnacle_full_lines)
+        if shared_lines:
+            def _distance_to_model_line(line):
+                return min(abs(line - model) for model in APIFootball.ODDS_CORNERS_MODEL_LINES)
+
+            chosen_line = min(shared_lines, key=lambda line: (_distance_to_model_line(line), line))
+            result['corners_line'] = chosen_line
+            result['b365_corners_over'], result['b365_corners_under'] = b365_full_lines[chosen_line]
+            result['pinnacle_corners_over'], result['pinnacle_corners_under'] = pinnacle_full_lines[chosen_line]
 
         return result
 
