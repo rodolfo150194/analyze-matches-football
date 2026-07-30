@@ -5,7 +5,7 @@ import { getInitials } from '../../components/initials'
 import { TeamCrest } from '../../components/TeamCrest'
 import { useTeamProfileQuery } from './api'
 import { formSquares, xgTrendBars } from './selectors'
-import type { SquadPlayer } from './types'
+import type { SquadPlayer, TeamCoach } from './types'
 
 const POSITION_LABEL: Record<string, string> = {
   GK: 'Arquero',
@@ -54,6 +54,44 @@ function VenueField({ label, value }: { label: string; value: string | null }) {
     <div>
       <div className="mb-1 text-[11px] uppercase tracking-[0.05em] text-text-muted">{label}</div>
       <div className="text-sm font-semibold">{value ?? 'N/D'}</div>
+    </div>
+  )
+}
+
+function CoachBlock({ coach }: { coach: TeamCoach | null }) {
+  const [failed, setFailed] = useState(false)
+  const showPhoto = coach?.photo !== null && coach?.photo !== undefined && !failed
+
+  return (
+    <div className="mt-14">
+      <h2 className="mb-5 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
+        Entrenador
+      </h2>
+      {coach === null ? (
+        <p className="text-sm text-text-secondary">Sin datos de entrenador</p>
+      ) : (
+        <div className="flex items-center gap-4 rounded-card border border-border-subtle bg-panel p-5">
+          <span className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border-strong bg-panel-alt font-display text-sm font-bold text-accent">
+            {showPhoto ? (
+              <img
+                src={coach.photo ?? undefined}
+                alt={coach.name}
+                className="h-full w-full object-cover"
+                onError={() => setFailed(true)}
+              />
+            ) : (
+              getInitials(coach.name)
+            )}
+          </span>
+          <div>
+            <div className="text-sm font-semibold">{coach.name}</div>
+            <div className="text-[11px] text-text-muted">
+              {coach.nationality ?? 'N/D'}
+              {coach.tenure_start_date && ` · desde ${coach.tenure_start_date}`}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -217,6 +255,8 @@ export function EquipoPage() {
           )}
         </div>
       </div>
+
+      <CoachBlock coach={team.coach} />
 
       <div className="mt-14">
         <h2 className="mb-5 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">

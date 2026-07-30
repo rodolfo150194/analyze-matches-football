@@ -5,7 +5,7 @@ from import_export.admin import ImportExportModelAdmin
 from import_export.widgets import ForeignKeyWidget
 
 from .models import (
-    Competition, Team, Match, TeamStats, HeadToHead, Prediction,
+    Coach, Competition, Team, Match, TeamStats, HeadToHead, Prediction,
     Player, PlayerStats, MatchPlayerStats, ShotEvent, TeamMarketValue, PlayerInjury,
     MatchIncident, MatchInjury, Injury, LLMAnalysis, LLMValueBet
 )
@@ -431,6 +431,13 @@ class HeadToHeadAdmin(admin.ModelAdmin):
     def get_goals(self, obj):
         return f"{obj.team1_goals} - {obj.team2_goals}"
     get_goals.short_description = 'Total Goals'
+
+
+@admin.register(Coach)
+class CoachAdmin(admin.ModelAdmin):
+    list_display = ('name', 'team', 'nationality', 'tenure_start_date', 'synced_at')
+    search_fields = ('name',)
+    list_select_related = ('team',)
 
 
 @admin.register(Prediction)

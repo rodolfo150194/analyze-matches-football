@@ -6,7 +6,7 @@ adds a serializer for the standalone predictions list. Batch A7 adds a
 serializer for the value-bets list.
 """
 
-from django.db.models import Q
+from django.db.models import F, Q
 from rest_framework import serializers
 
 from predictions.api.services import _fixture_context
@@ -436,12 +436,13 @@ class TeamProfileSerializer(serializers.ModelSerializer):
     upcoming_fixtures = serializers.SerializerMethodField()
     squad = serializers.SerializerMethodField()
     venue = serializers.SerializerMethodField()
+    coach = serializers.SerializerMethodField()
 
     class Meta:
         model = Team
         fields = [
             'id', 'name', 'short_name', 'tla', 'crest_url',
-            'team_stats', 'form', 'xg_trend', 'upcoming_fixtures', 'squad', 'venue',
+            'team_stats', 'form', 'xg_trend', 'upcoming_fixtures', 'squad', 'venue', 'coach',
         ]
 
     def get_team_stats(self, obj):
@@ -472,6 +473,25 @@ class TeamProfileSerializer(serializers.ModelSerializer):
             'capacity': obj.venue_capacity,
             'surface': obj.venue_surface or None,
             'image': obj.venue_image or None,
+        }
+
+    def get_coach(self, obj):
+        """Current coach; `None` when the team has no `Coach` row.
+
+        A team can have more than one `Coach` row (`_upsert_coach` keys on
+        `api_id`), so the pick must be deterministic: newest
+        `tenure_start_date` wins, with rows missing a date sorted last.
+        """
+        coach = obj.coaches.order_by(
+            F('tenure_start_date').desc(nulls_last=True), '-synced_at', '-api_id',
+        ).first()
+        if coach is None:
+            return None
+        return {
+            'name': coach.name,
+            'photo': coach.photo or None,
+            'nationality': coach.nationality or None,
+            'tenure_start_date': coach.tenure_start_date,
         }
 
 

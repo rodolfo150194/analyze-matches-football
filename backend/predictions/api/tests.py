@@ -6,7 +6,7 @@ matches list+detail tests. Batch A4 adds team profile tests. Predictions
 endpoint is added in batch A5.
 """
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from unittest import mock
 
 from django.db import connection
@@ -20,7 +20,7 @@ from predictions.api.services import (
     _stat_markets, _standing_context, _team_recent_pool, refresh_team_trends,
 )
 from predictions.models import (
-    Competition, Match, MatchIncident, MatchInjury, MatchOdds, MatchOddsApiFootball,
+    Coach, Competition, Match, MatchIncident, MatchInjury, MatchOdds, MatchOddsApiFootball,
     MatchPlayerStats, Player, Prediction, Standing, Team, TeamStats, TeamTrend,
 )
 from predictions.views import calculate_standings
@@ -3031,6 +3031,61 @@ class TeamProfileTests(APITestCase):
         self.assertEqual(response.status_code, 200)
 
         self.assertEqual(len(bare_queries.captured_queries), len(venue_queries.captured_queries))
+
+
+class TeamProfileCoachTests(APITestCase):
+    """`TeamProfileSerializer.coach` — sourced from the `Coach` model."""
+
+    def setUp(self):
+        self.competition = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+        self.team = Team.objects.create(
+            name='Team A', short_name='TMA', tla='TMA', competition=self.competition,
+        )
+
+    def test_coach_present(self):
+        Coach.objects.create(
+            api_id=1, name='Pep Guardiola', nationality='Spain',
+            photo='https://example.com/pep.jpg', team=self.team,
+            tenure_start_date=date(2016, 7, 1),
+        )
+
+        response = self.client.get(f'/api/teams/{self.team.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['coach'], {
+            'name': 'Pep Guardiola',
+            'photo': 'https://example.com/pep.jpg',
+            'nationality': 'Spain',
+            'tenure_start_date': '2016-07-01',
+        })
+
+    def test_coach_null_when_no_coach_row(self):
+        response = self.client.get(f'/api/teams/{self.team.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.json()['coach'])
+
+    def test_coach_picks_newest_tenure_start_date_when_multiple_rows(self):
+        Coach.objects.create(
+            api_id=1, name='Old Coach', team=self.team, tenure_start_date=date(2010, 1, 1),
+        )
+        Coach.objects.create(
+            api_id=2, name='New Coach', team=self.team, tenure_start_date=date(2020, 1, 1),
+        )
+
+        response = self.client.get(f'/api/teams/{self.team.id}/')
+
+        self.assertEqual(response.json()['coach']['name'], 'New Coach')
+
+    def test_coach_picks_row_with_tenure_start_date_over_null_when_multiple_rows(self):
+        Coach.objects.create(api_id=1, name='No Tenure Coach', team=self.team, tenure_start_date=None)
+        Coach.objects.create(api_id=2, name='Dated Coach', team=self.team, tenure_start_date=date(2019, 1, 1))
+
+        response = self.client.get(f'/api/teams/{self.team.id}/')
+
+        self.assertEqual(response.json()['coach']['name'], 'Dated Coach')
 
 
 class PredictionsListTests(APITestCase):
