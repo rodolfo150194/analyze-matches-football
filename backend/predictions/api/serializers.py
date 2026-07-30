@@ -517,3 +517,8 @@ class ValueBetSerializer(serializers.Serializer):
     overround_pct = serializers.FloatField()
     odds_fetched_at = serializers.DateTimeField()
     risk_flags = serializers.ListField(child=serializers.CharField())
+    # Additive, nullable (design D7): null for 1x2/over_under_25 (no line);
+    # corners populates both -- model_line is the graded line (9.5/10.5),
+    # line is the bookmaker's actual offered line when it differs.
+    line = serializers.FloatField(allow_null=True)
+    model_line = serializers.FloatField(allow_null=True)

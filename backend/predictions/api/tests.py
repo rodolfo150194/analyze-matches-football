@@ -3442,3 +3442,74 @@ class ValueBetsListTests(APITestCase):
                 response = self.client.get('/api/value-bets/', params)
                 self.assertEqual(response.status_code, 400)
         self.assertNotIn('Access-Control-Allow-Origin', response)
+
+    def test_value_bets_existing_rows_expose_null_line_fields(self):
+        """1x2/O-U2.5 rows have no line -- design D7's additive delta must
+        surface as `null`, not be silently dropped by the serializer."""
+        match = self._match('LineNullHome', 'LineNullAway')
+        Prediction.objects.create(
+            match=match, prob_home=0.62, prob_draw=0.20, prob_away=0.18,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=match, fetched_at=timezone.now(),
+            pinnacle_home=2.00, pinnacle_draw=3.00, pinnacle_away=6.00,
+        )
+
+        response = self.client.get('/api/value-bets/')
+
+        self.assertEqual(response.status_code, 200)
+        row = response.json()['results'][0]
+        self.assertIn('line', row)
+        self.assertIn('model_line', row)
+        self.assertIsNone(row['line'])
+        self.assertIsNone(row['model_line'])
+
+    def test_value_bets_corners_row_exposes_line_and_model_line(self):
+        match = self._match('CornersLineHome', 'CornersLineAway')
+        Prediction.objects.create(
+            match=match, prob_home=0.40, prob_draw=0.30, prob_away=0.30,
+            # line 11.5 > model_line 10.5 -> side guard only allows 'under'
+            # (design D5) -- model must favour under to clear the edge.
+            prob_over_105_corners=0.20,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=match, fetched_at=timezone.now(),
+            corners_line=11.5,  # approximated to model_line 10.5 (design D5)
+            b365_corners_over=1.90, b365_corners_under=1.90,
+            pinnacle_corners_over=1.90, pinnacle_corners_under=1.90,
+        )
+
+        response = self.client.get('/api/value-bets/', {'market': 'corners'})
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data['count'], 1)
+        row = data['results'][0]
+        self.assertEqual(row['market'], 'corners')
+        self.assertEqual(row['selection'], 'under')
+        self.assertEqual(row['line'], 11.5)
+        self.assertEqual(row['model_line'], 10.5)
+
+    def test_value_bets_corners_market_filter_scenario(self):
+        """Spec scenario 'Filter by corners market': both 1x2 and corners
+        rows exist -- `?market=corners` returns only corners rows."""
+        match = self._match('CornersFilterHome', 'CornersFilterAway')
+        Prediction.objects.create(
+            match=match, prob_home=0.62, prob_draw=0.20, prob_away=0.18,
+            prob_over_95_corners=0.60,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=match, fetched_at=timezone.now(),
+            pinnacle_home=2.00, pinnacle_draw=3.00, pinnacle_away=6.00,
+            corners_line=9.5,
+            b365_corners_over=1.83, b365_corners_under=1.99,
+            pinnacle_corners_over=1.87, pinnacle_corners_under=1.95,
+        )
+
+        response = self.client.get('/api/value-bets/', {'market': 'corners'})
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertGreaterEqual(data['count'], 1)
+        for row in data['results']:
+            self.assertEqual(row['market'], 'corners')
