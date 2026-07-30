@@ -6,14 +6,67 @@ adds a serializer for the standalone predictions list. Batch A7 adds a
 serializer for the value-bets list.
 """
 
+import json
+
 from django.db.models import F, Q
 from rest_framework import serializers
 
 from predictions.api.services import _fixture_context
 from predictions.models import (
-    Competition, Match, MatchIncident, MatchInjury, MatchOdds, MatchOddsApiFootball,
+    Competition, HeadToHead, Match, MatchIncident, MatchInjury, MatchOdds, MatchOddsApiFootball,
     MatchPlayerStats, Player, Prediction, Team, TeamStats,
 )
+
+
+def orient_head_to_head(row, home_team_id, away_team_id):
+    """`HeadToHead` row re-keyed to the current match's home/away perspective.
+
+    `row.team1`/`row.team2` are stored by pk order (`run_headtohead`'s
+    convention), not by which side is home in THIS fixture -- `flip` is
+    `True` when the home team is stored as `team2`, in which case the
+    aggregates (but not the per-meeting rows, which are absolute) need
+    swapping. Returns `None` if `row` isn't actually this team pair.
+    """
+    if {row.team1_id, row.team2_id} != {home_team_id, away_team_id}:
+        return None
+
+    flip = row.team1_id != home_team_id
+
+    try:
+        entries = json.loads(row.recent_matches or '[]')
+    except (TypeError, ValueError):
+        entries = []
+
+    recent = []
+    for index, entry in enumerate(entries):
+        venue = entry.get('team1_venue')
+        if venue not in ('H', 'A'):
+            continue
+        if venue == 'H':
+            meeting_home_id, home_score = row.team1_id, entry.get('team1_score')
+            meeting_away_id, away_score = row.team2_id, entry.get('team2_score')
+        else:
+            meeting_home_id, home_score = row.team2_id, entry.get('team2_score')
+            meeting_away_id, away_score = row.team1_id, entry.get('team1_score')
+        recent.append({
+            'key': f'o-{index}',
+            'date': entry.get('date'),
+            'home_team_id': meeting_home_id,
+            'away_team_id': meeting_away_id,
+            'home_score': home_score,
+            'away_score': away_score,
+        })
+
+    return {
+        'source': 'official',
+        'home_wins': row.team2_wins if flip else row.team1_wins,
+        'draws': row.draws,
+        'away_wins': row.team1_wins if flip else row.team2_wins,
+        'total': row.total_matches,
+        'home_goals': row.team2_goals if flip else row.team1_goals,
+        'away_goals': row.team1_goals if flip else row.team2_goals,
+        'recent': recent,
+    }
 
 
 class CompetitionSerializer(serializers.ModelSerializer):
@@ -268,13 +321,25 @@ class MatchDetailSerializer(serializers.ModelSerializer):
         }
 
     def get_head_to_head(self, obj):
-        """Aggregated from the CURRENT match's home team perspective.
+        """Official `HeadToHead` row (`source: 'official'`) when one exists
+        for this team pair, else the existing computed-from-`Match` fallback
+        (`source: 'computed'`) -- the two sources are never merged.
 
-        Computed on the fly from finished `Match` rows rather than the
-        `HeadToHead` model — that model isn't kept in sync by any sync job,
-        so reading it directly risks stale/empty data. `Match` rows are the
-        source of truth.
+        `HeadToHead` is synced by `run_headtohead` (sync_apifootball.py),
+        which fetches each pair's COMPLETE direct-encounter history from
+        API-Football, independent of how many seasons this DB has locally
+        imported -- see `orient_head_to_head()` for why the row's
+        `team1`/`team2` need re-keying to this match's home/away.
         """
+        row = HeadToHead.objects.filter(
+            Q(team1_id=obj.home_team_id, team2_id=obj.away_team_id)
+            | Q(team1_id=obj.away_team_id, team2_id=obj.home_team_id),
+        ).first()
+        if row is not None:
+            oriented = orient_head_to_head(row, obj.home_team_id, obj.away_team_id)
+            if oriented is not None:
+                return oriented
+
         prior_meetings = Match.objects.filter(
             Q(home_team=obj.home_team, away_team=obj.away_team)
             | Q(home_team=obj.away_team, away_team=obj.home_team),
@@ -298,8 +363,8 @@ class MatchDetailSerializer(serializers.ModelSerializer):
                 away_wins += 1
 
             recent.append({
-                'id': meeting.id,
-                'utc_date': meeting.utc_date,
+                'key': f'm-{meeting.id}',
+                'date': meeting.utc_date,
                 'home_team_id': meeting.home_team_id,
                 'away_team_id': meeting.away_team_id,
                 'home_score': meeting.home_score,
@@ -307,10 +372,13 @@ class MatchDetailSerializer(serializers.ModelSerializer):
             })
 
         return {
+            'source': 'computed',
             'home_wins': home_wins,
             'draws': draws,
             'away_wins': away_wins,
             'total': home_wins + draws + away_wins,
+            'home_goals': None,
+            'away_goals': None,
             'recent': recent,
         }
 

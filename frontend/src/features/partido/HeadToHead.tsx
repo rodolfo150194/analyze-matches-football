@@ -36,13 +36,17 @@ export function HeadToHead({ headToHead, homeTeam, awayTeam }: HeadToHeadProps) 
         </div>
       </div>
 
+      <p className="mb-4 text-[11px] text-text-muted">
+        últimos {headToHead.recent.length} de {headToHead.total}
+      </p>
+
       <div className="flex flex-col">
         {headToHead.recent.map((meeting) => {
           const meetingHomeName = meeting.home_team_id === homeTeam.id ? homeTeam.name : awayTeam.name
           const meetingAwayName = meeting.away_team_id === homeTeam.id ? homeTeam.name : awayTeam.name
           return (
             <div
-              key={meeting.id}
+              key={meeting.key}
               className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 border-b border-border-subtle py-3 text-sm"
             >
               <span className="text-right text-text-secondary">{meetingHomeName}</span>

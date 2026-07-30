@@ -120,8 +120,8 @@ export interface HalfTimeSplit {
 }
 
 export interface HeadToHeadMeeting {
-  id: number
-  utc_date: string
+  key: string
+  date: string | null
   home_team_id: number
   away_team_id: number
   home_score: number | null
@@ -129,10 +129,13 @@ export interface HeadToHeadMeeting {
 }
 
 export interface HeadToHead {
+  source: 'official' | 'computed'
   home_wins: number
   draws: number
   away_wins: number
   total: number
+  home_goals: number | null
+  away_goals: number | null
   recent: HeadToHeadMeeting[]
 }
 

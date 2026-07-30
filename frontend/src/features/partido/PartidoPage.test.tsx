@@ -235,7 +235,10 @@ function makeMatch(overrides: Partial<MatchDetailFull> = {}): MatchDetailFull {
       odds_data: null,
     },
     half_time: null,
-    head_to_head: { home_wins: 0, draws: 0, away_wins: 0, total: 0, recent: [] },
+    head_to_head: {
+      source: 'computed', home_wins: 0, draws: 0, away_wins: 0, total: 0,
+      home_goals: null, away_goals: null, recent: [],
+    },
     player_stats: { home: [], away: [] },
     fixture_context: null,
     injuries: null,
@@ -681,14 +684,17 @@ describe('PartidoPage', () => {
     mockHappyPath(
       makeMatch({
         head_to_head: {
+          source: 'computed',
           home_wins: 1,
           draws: 0,
           away_wins: 0,
           total: 1,
+          home_goals: null,
+          away_goals: null,
           recent: [
             {
-              id: 5,
-              utc_date: '2025-01-01T00:00:00Z',
+              key: 'm-5',
+              date: '2025-01-01T00:00:00Z',
               home_team_id: 1,
               away_team_id: 2,
               home_score: 2,
@@ -708,7 +714,12 @@ describe('PartidoPage', () => {
 
   it('hides the "Historial de enfrentamientos" section when there are no prior meetings', async () => {
     mockHappyPath(
-      makeMatch({ head_to_head: { home_wins: 0, draws: 0, away_wins: 0, total: 0, recent: [] } }),
+      makeMatch({
+        head_to_head: {
+          source: 'computed', home_wins: 0, draws: 0, away_wins: 0, total: 0,
+          home_goals: null, away_goals: null, recent: [],
+        },
+      }),
     )
 
     renderPartidoPage()
@@ -737,14 +748,17 @@ describe('PartidoPage', () => {
         advanced_data: noDataAdvancedData(),
         half_time: null,
         head_to_head: {
+          source: 'computed',
           home_wins: 2,
           draws: 1,
           away_wins: 0,
           total: 3,
+          home_goals: null,
+          away_goals: null,
           recent: [
             {
-              id: 1,
-              utc_date: '2025-01-01T00:00:00Z',
+              key: 'm-1',
+              date: '2025-01-01T00:00:00Z',
               home_team_id: 1,
               away_team_id: 2,
               home_score: 1,
@@ -800,7 +814,10 @@ describe('PartidoPage', () => {
       makeMatch({
         status: 'SCHEDULED',
         injuries,
-        head_to_head: { home_wins: 0, draws: 0, away_wins: 0, total: 0, recent: [] },
+        head_to_head: {
+          source: 'computed', home_wins: 0, draws: 0, away_wins: 0, total: 0,
+          home_goals: null, away_goals: null, recent: [],
+        },
       }),
     )
     const user = userEvent.setup()
