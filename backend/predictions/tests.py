@@ -3999,3 +3999,274 @@ class ValueBetsForMatchesTest(TestCase):
         self.assertAlmostEqual(rows[0]['edge'], 0.12, places=4)
         self.assertAlmostEqual(rows[1]['edge'], 0.08, places=4)
         self.assertGreater(rows[0]['edge'], rows[1]['edge'])
+
+
+# ============================================================================
+# sdd/value-bets-corners-shots PR2: resolver 3-tuple refactor (design D8)
+# and the corners market itself (D4 both-book gate, D5 bounded
+# approximation + side guard, D6 per-market min-edge floor, D7 line/
+# model_line row fields).
+# ============================================================================
+
+
+class ValueBetsResolverRefactorGoldenTest(TestCase):
+    """Golden regression: existing 1x2/O-U2.5 row values must be
+    NUMERICALLY unchanged after the resolver 3-tuple refactor. The only
+    accepted delta is two additive null keys, 'line' and 'model_line'
+    (design D7 reconciliation -- corners needs them, existing markets
+    don't have a line)."""
+
+    def setUp(self):
+        self.competition = Competition.objects.create(
+            api_id=99, name='Golden League', code='GL', country='Testland'
+        )
+
+    def _team(self, name):
+        return Team.objects.create(name=name, short_name=name[:3].upper(), tla=name[:3].upper())
+
+    def test_1x2_and_ou25_rows_numerically_unchanged(self):
+        from predictions.ml.value_bets import value_bets_for_matches
+        match = Match.objects.create(
+            competition=self.competition, season=2025,
+            home_team=self._team('GoldenHome'), away_team=self._team('GoldenAway'),
+            utc_date=timezone.now() + timedelta(days=1), status='SCHEDULED',
+        )
+        Prediction.objects.create(
+            match=match, prob_home=0.62, prob_draw=0.20, prob_away=0.18, prob_over_25=0.58,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=match, fetched_at=timezone.now(),
+            pinnacle_home=2.00, pinnacle_draw=3.00, pinnacle_away=6.00,
+            pinnacle_over25=1.80, pinnacle_under25=2.10,
+        )
+        rows = value_bets_for_matches([match])
+        by_market = {r['market']: r for r in rows}
+
+        self.assertIn('1x2', by_market)
+        row = by_market['1x2']
+        self.assertEqual(row['selection'], 'home')
+        self.assertAlmostEqual(row['edge'], 0.12, places=4)
+        self.assertEqual(row['grade'], 'A+')
+        self.assertEqual(row['odds'], 2.00)
+        self.assertEqual(row['bookmaker'], 'pinnacle')
+        self.assertIsNone(row['line'])
+        self.assertIsNone(row['model_line'])
+
+        self.assertIn('over_under_25', by_market)
+        ou_row = by_market['over_under_25']
+        self.assertEqual(ou_row['selection'], 'over')
+        expected_fair_over = (1 / 1.8) / ((1 / 1.8) + (1 / 2.1))
+        self.assertAlmostEqual(ou_row['fair_prob'], expected_fair_over, places=6)
+        self.assertIsNone(ou_row['line'])
+        self.assertIsNone(ou_row['model_line'])
+
+
+class ValueBetsCornersMarketTest(TestCase):
+    """`_market_corners` + the corners branch of `value_bets_for_matches`."""
+
+    def setUp(self):
+        self.competition = Competition.objects.create(
+            api_id=100, name='Corners League', code='CL2', country='Testland'
+        )
+
+    def _team(self, name):
+        return Team.objects.create(name=name, short_name=name[:3].upper(), tla=name[:3].upper())
+
+    def _match(self, home_name, away_name, days_ahead=1):
+        return Match.objects.create(
+            competition=self.competition, season=2025,
+            home_team=self._team(home_name), away_team=self._team(away_name),
+            utc_date=timezone.now() + timedelta(days=days_ahead), status='SCHEDULED',
+        )
+
+    def test_only_one_book_priced_yields_no_corners_row(self):
+        # Resolver's own defensive gate (D4), independent of the parser --
+        # b365 fully priced but pinnacle_corners_* is None.
+        from predictions.ml.value_bets import value_bets_for_matches
+        match = self._match('OneBookHome', 'OneBookAway')
+        Prediction.objects.create(
+            match=match, prob_home=0.40, prob_draw=0.30, prob_away=0.30,
+            prob_over_95_corners=0.60,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=match, fetched_at=timezone.now(),
+            corners_line=9.5, b365_corners_over=1.90, b365_corners_under=1.90,
+        )
+        rows = value_bets_for_matches([match], min_edge=0.0)
+        self.assertEqual([r for r in rows if r['market'] == 'corners'], [])
+
+    def test_averaged_devig_matches_hand_computed_fair_prob(self):
+        from predictions.ml.value_bets import value_bets_for_matches
+        from predictions.ml import odds_utils
+        match = self._match('AvgHome', 'AvgAway')
+        Prediction.objects.create(
+            match=match, prob_home=0.40, prob_draw=0.30, prob_away=0.30,
+            prob_over_95_corners=0.60,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=match, fetched_at=timezone.now(),
+            corners_line=9.5,
+            b365_corners_over=1.83, b365_corners_under=1.99,
+            pinnacle_corners_over=1.87, pinnacle_corners_under=1.95,
+        )
+        b365_fair = odds_utils.devig_proportional([1.83, 1.99])
+        pinnacle_fair = odds_utils.devig_proportional([1.87, 1.95])
+        expected_fair_over = (b365_fair[0] + pinnacle_fair[0]) / 2.0
+
+        rows = value_bets_for_matches([match], min_edge=0.0)
+        corners_rows = [r for r in rows if r['market'] == 'corners']
+        self.assertEqual(len(corners_rows), 1)
+        self.assertAlmostEqual(corners_rows[0]['fair_prob'], expected_fair_over, places=6)
+        self.assertEqual(corners_rows[0]['line'], 9.5)
+        self.assertEqual(corners_rows[0]['model_line'], 9.5)
+
+    def test_line_more_than_1_0_from_model_line_excluded(self):
+        from predictions.ml.value_bets import value_bets_for_matches
+        match = self._match('FarHome', 'FarAway')
+        Prediction.objects.create(
+            match=match, prob_home=0.40, prob_draw=0.30, prob_away=0.30,
+            prob_over_95_corners=0.60,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=match, fetched_at=timezone.now(),
+            corners_line=7.5,  # 2.0 from nearest model line (9.5) -- out of bounds
+            b365_corners_over=1.90, b365_corners_under=1.90,
+            pinnacle_corners_over=1.90, pinnacle_corners_under=1.90,
+        )
+        rows = value_bets_for_matches([match], min_edge=0.0)
+        self.assertEqual([r for r in rows if r['market'] == 'corners'], [])
+
+    def test_side_guard_line_below_model_line_emits_over_only(self):
+        # 8.5 is 1.0 from model line 9.5 (in-bounds); model_line > book
+        # line -> only 'over' may be emitted, even though 'under' would
+        # otherwise clear the edge threshold.
+        from predictions.ml.value_bets import value_bets_for_matches
+        match = self._match('GuardOverHome', 'GuardOverAway')
+        Prediction.objects.create(
+            match=match, prob_home=0.40, prob_draw=0.30, prob_away=0.30,
+            # Model favours UNDER heavily -- if the guard didn't suppress
+            # 'under', this would produce a corners row.
+            prob_over_95_corners=0.20,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=match, fetched_at=timezone.now(),
+            corners_line=8.5,
+            b365_corners_over=1.90, b365_corners_under=1.90,
+            pinnacle_corners_over=1.90, pinnacle_corners_under=1.90,
+        )
+        rows = value_bets_for_matches([match], min_edge=0.0)
+        self.assertEqual([r for r in rows if r['market'] == 'corners'], [])
+
+    def test_side_guard_line_above_model_line_emits_under_only(self):
+        # 11.5 is 1.0 from model line 10.5 (in-bounds); model_line < book
+        # line -> only 'under' may be emitted, even though 'over' would
+        # otherwise clear the edge threshold.
+        from predictions.ml.value_bets import value_bets_for_matches
+        match = self._match('GuardUnderHome', 'GuardUnderAway')
+        Prediction.objects.create(
+            match=match, prob_home=0.40, prob_draw=0.30, prob_away=0.30,
+            # Model favours OVER heavily -- if the guard didn't suppress
+            # 'over', this would produce a corners row.
+            prob_over_105_corners=0.80,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=match, fetched_at=timezone.now(),
+            corners_line=11.5,
+            b365_corners_over=1.90, b365_corners_under=1.90,
+            pinnacle_corners_over=1.90, pinnacle_corners_under=1.90,
+        )
+        rows = value_bets_for_matches([match], min_edge=0.0)
+        self.assertEqual([r for r in rows if r['market'] == 'corners'], [])
+
+    def test_exact_model_line_allows_under_selection(self):
+        # 9.5 IS a model line -- both sides are allowed, unlike the
+        # approximated cases above. Model favours UNDER here.
+        from predictions.ml.value_bets import value_bets_for_matches
+        match = self._match('ExactHome', 'ExactAway')
+        Prediction.objects.create(
+            match=match, prob_home=0.40, prob_draw=0.30, prob_away=0.30,
+            prob_over_95_corners=0.20,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=match, fetched_at=timezone.now(),
+            corners_line=9.5,
+            b365_corners_over=1.90, b365_corners_under=1.90,
+            pinnacle_corners_over=1.90, pinnacle_corners_under=1.90,
+        )
+        rows = value_bets_for_matches([match], min_edge=0.0)
+        corners_rows = [r for r in rows if r['market'] == 'corners']
+        self.assertEqual(len(corners_rows), 1)
+        self.assertEqual(corners_rows[0]['selection'], 'under')
+
+    def test_min_edge_floor_defaults_to_005_regardless_of_param(self):
+        # Symmetric odds -> fair_over exactly 0.5. edge 0.04 clears the
+        # global default (0.03) but not the corners floor (0.05).
+        from predictions.ml.value_bets import value_bets_for_matches
+        match = self._match('FloorHome', 'FloorAway')
+        Prediction.objects.create(
+            match=match, prob_home=0.40, prob_draw=0.30, prob_away=0.30,
+            prob_over_95_corners=0.54,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=match, fetched_at=timezone.now(),
+            corners_line=9.5,
+            b365_corners_over=1.90, b365_corners_under=1.90,
+            pinnacle_corners_over=1.90, pinnacle_corners_under=1.90,
+        )
+        rows = value_bets_for_matches([match])  # default min_edge=0.03
+        self.assertEqual([r for r in rows if r['market'] == 'corners'], [])
+
+    def test_edge_above_005_floor_passes_with_default_min_edge(self):
+        from predictions.ml.value_bets import value_bets_for_matches
+        match = self._match('FloorPassHome', 'FloorPassAway')
+        Prediction.objects.create(
+            match=match, prob_home=0.40, prob_draw=0.30, prob_away=0.30,
+            prob_over_95_corners=0.56,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=match, fetched_at=timezone.now(),
+            corners_line=9.5,
+            b365_corners_over=1.90, b365_corners_under=1.90,
+            pinnacle_corners_over=1.90, pinnacle_corners_under=1.90,
+        )
+        rows = value_bets_for_matches([match])  # default min_edge=0.03
+        self.assertEqual(len([r for r in rows if r['market'] == 'corners']), 1)
+
+    def test_min_edge_param_above_floor_still_wins(self):
+        # Floor semantics are max(param, floor), never a ceiling override:
+        # an explicit min_edge=0.10 must still exclude a 0.06 corners edge.
+        from predictions.ml.value_bets import value_bets_for_matches
+        match = self._match('FloorParamHome', 'FloorParamAway')
+        Prediction.objects.create(
+            match=match, prob_home=0.40, prob_draw=0.30, prob_away=0.30,
+            prob_over_95_corners=0.56,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=match, fetched_at=timezone.now(),
+            corners_line=9.5,
+            b365_corners_over=1.90, b365_corners_under=1.90,
+            pinnacle_corners_over=1.90, pinnacle_corners_under=1.90,
+        )
+        rows = value_bets_for_matches([match], min_edge=0.10)
+        self.assertEqual([r for r in rows if r['market'] == 'corners'], [])
+
+    def test_missing_model_prob_for_chosen_line_skips_corners_market(self):
+        # corners_line resolves to model_line 9.5, but
+        # prob_over_95_corners was never set on the Prediction -- corners
+        # must be skipped (other markets unaffected).
+        from predictions.ml.value_bets import value_bets_for_matches
+        match = self._match('MissingProbHome', 'MissingProbAway')
+        Prediction.objects.create(
+            match=match, prob_home=0.62, prob_draw=0.20, prob_away=0.18,
+        )
+        MatchOddsApiFootball.objects.create(
+            match=match, fetched_at=timezone.now(),
+            pinnacle_home=2.00, pinnacle_draw=3.00, pinnacle_away=6.00,
+            corners_line=9.5,
+            b365_corners_over=1.90, b365_corners_under=1.90,
+            pinnacle_corners_over=1.90, pinnacle_corners_under=1.90,
+        )
+        rows = value_bets_for_matches([match])
+        markets_present = {r['market'] for r in rows}
+        self.assertIn('1x2', markets_present)
+        self.assertNotIn('corners', markets_present)
