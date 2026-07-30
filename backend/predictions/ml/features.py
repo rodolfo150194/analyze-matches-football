@@ -8,7 +8,7 @@ from typing import Dict, List, Optional, Tuple
 from django.db.models import Q
 import numpy as np
 
-from predictions.models import Competition, Team, Match, TeamStats, HeadToHead
+from predictions.models import Competition, Team, Match, TeamStats
 
 
 class FeatureEngineer:

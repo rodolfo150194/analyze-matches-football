@@ -1,5 +1,5 @@
 """
-Comando Django para calcular TODAS las estadísticas (TeamStats + HeadToHead)
+Comando Django para calcular estadísticas de equipos (TeamStats)
 Uso: python manage.py calculate_stats --seasons 2023,2024 --competitions PL,PD
 """
 
@@ -8,7 +8,7 @@ from django.core.management import call_command
 
 
 class Command(BaseCommand):
-    help = 'Calcula todas las estadísticas: TeamStats y Head to Head'
+    help = 'Calcula estadísticas de equipos (TeamStats)'
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -31,11 +31,6 @@ class Command(BaseCommand):
             action='store_true',
             help='Saltar cálculo de estadísticas de equipos'
         )
-        parser.add_argument(
-            '--skip-h2h',
-            action='store_true',
-            help='Saltar cálculo de head to head'
-        )
 
     def handle(self, *args, **options):
         self.stdout.write("")
@@ -51,9 +46,9 @@ class Command(BaseCommand):
         if options['force']:
             common_args.append('--force')
 
-        # 1. Calcular estadísticas de equipos
+        # Calcular estadísticas de equipos
         if not options['skip_team_stats']:
-            self.stdout.write(self.style.WARNING('PASO 1/2: Calculando estadísticas de equipos...'))
+            self.stdout.write(self.style.WARNING('Calculando estadísticas de equipos...'))
             self.stdout.write("")
 
             team_stats_args = common_args.copy()
@@ -61,14 +56,6 @@ class Command(BaseCommand):
                 team_stats_args.extend(['--seasons', options['seasons']])
 
             call_command('calculate_team_stats', *team_stats_args)
-            self.stdout.write("")
-
-        # 2. Calcular Head to Head
-        if not options['skip_h2h']:
-            self.stdout.write(self.style.WARNING('PASO 2/2: Calculando head to head...'))
-            self.stdout.write("")
-
-            call_command('calculate_head_to_head', *common_args)
             self.stdout.write("")
 
         self.stdout.write("="*70)

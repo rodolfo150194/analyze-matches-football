@@ -36,10 +36,10 @@ Team: address/city/capacity/surface/image, habilita una feature de
 ventaja de local mas fina que el string `Match.venue`), `headtohead`
 (historial COMPLETO de enfrentamientos directos via /fixtures/headtohead,
 pedido a la API en vez de calculado localmente desde Match -- ver
-docstring de run_headtohead sobre por que: calculate_head_to_head.py solo
-ve lo que esta DB ya importo, esta accion trae el historial oficial
-completo aunque abarque temporadas/competiciones nunca sincronizadas
-aca) y `full`
+docstring de run_headtohead sobre por que: el ya eliminado
+calculate_head_to_head.py solo veia lo que esta DB ya habia importado,
+esta accion trae el historial oficial completo aunque abarque
+temporadas/competiciones nunca sincronizadas aca) y `full`
 (PR4d, composicion secuencial de las once fases anteriores en ese mismo
 orden -- las primeras ocho en el orden original, `coachs`/`venue`/
 `headtohead` agregadas al final 2026-07-23, ver run_full) ya estan
@@ -1253,15 +1253,15 @@ class Command(BaseCommand):
         row in that competition+season (same team-selection query as
         `run_coachs`/`run_venue`) and fetches the COMPLETE direct-encounter
         history for that pair straight from API-Football
-        (`/fixtures/headtohead`, via `get_head_to_head`), instead of relying
-        on `calculate_head_to_head.py`'s local calculation over `Match` rows
-        already imported here.
+        (`/fixtures/headtohead`, via `get_head_to_head`), instead of the now
+        -deleted `calculate_head_to_head.py`'s local calculation over
+        `Match` rows already imported here.
 
-        Motivation (user request 2026-07-23): the local command's totals are
-        only as complete as whatever this DB happened to import for that one
-        competition -- two teams that have met across decades/multiple
-        competitions would show an incomplete `total_matches` if the DB's
-        own history is short. `get_head_to_head`/`parse_head_to_head` do NOT
+        Motivation (user request 2026-07-23): that local command's totals
+        were only as complete as whatever this DB happened to import for
+        that one competition -- two teams that have met across decades/
+        multiple competitions would show an incomplete `total_matches` if
+        the DB's own history is short. `get_head_to_head`/`parse_head_to_head` do NOT
         scope the API call by `league`/`season` on purpose: the
         competition+season pair here only decides WHICH team pairs to
         fetch, not what the response covers -- the whole point is the
@@ -1273,10 +1273,11 @@ class Command(BaseCommand):
         own convention (team1 = lower pk), so `parse_head_to_head`'s output
         can be written to the model directly, no swap needed.
 
-        Writes the SAME `HeadToHead` model/row `calculate_head_to_head.py`
-        writes (`unique_together (team1, team2)`) -- running this action
-        overwrites whatever the local command had computed for that pair
-        with the API-sourced totals.
+        Writes the `HeadToHead` model/row (`unique_together (team1, team2)`)
+        -- the now-deleted `calculate_head_to_head.py` used to write the
+        same row; running this action overwrites whatever that command had
+        computed for a pair with the API-sourced totals. `run_headtohead`
+        is now the sole writer of `HeadToHead`.
 
         `--resume` here means "skip pairs that already have a `HeadToHead`
         row" (checked via `HeadToHead.objects.filter(...).exists()`), NOT
@@ -1286,8 +1287,9 @@ class Command(BaseCommand):
         `HeadToHead` row itself is the idempotency marker).
 
         Pairs with zero FINISHED encounters according to the API (a genuine
-        "never played each other") are skipped, same as
-        `calculate_head_to_head.calculate_h2h`'s `total_matches == 0` guard.
+        "never played each other") are skipped, same guard the now-deleted
+        `calculate_head_to_head.calculate_h2h` used to apply on
+        `total_matches == 0`.
 
         Part of `run_full` (appended at the end, 2026-07-23 -- see
         `run_full`'s docstring).
