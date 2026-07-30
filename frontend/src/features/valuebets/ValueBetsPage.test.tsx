@@ -63,6 +63,8 @@ function makeValueBet(overrides: Partial<ValueBet> = {}): ValueBet {
     overround_pct: 4.8,
     odds_fetched_at: '2026-08-01T10:00:00Z',
     risk_flags: ['unvalidated_model'],
+    line: null,
+    model_line: null,
     ...overrides,
   }
 }

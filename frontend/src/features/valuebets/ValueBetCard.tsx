@@ -5,6 +5,7 @@ import type { ValueBet } from './types'
 const MARKET_LABELS: Record<ValueBet['market'], string> = {
   '1x2': '1X2',
   over_under_25: 'Más/Menos 2.5',
+  corners: 'Córners',
 }
 
 /** Presentational row for one value-bet — all risk flags render as chips, none hide the row (spec: flagged, not excluded). */

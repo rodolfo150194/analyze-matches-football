@@ -27,6 +27,8 @@ function makeValueBet(overrides: Partial<ValueBet> = {}): ValueBet {
     overround_pct: 4.8,
     odds_fetched_at: '2026-08-01T10:00:00Z',
     risk_flags: ['unvalidated_model'],
+    line: null,
+    model_line: null,
     ...overrides,
   }
 }
@@ -76,5 +78,42 @@ describe('ValueBetCard', () => {
     )
 
     expect(screen.getByText(/margen/i)).toBeInTheDocument()
+  })
+
+  it('renders the corners market chip', () => {
+    render(
+      <ValueBetCard
+        valueBet={makeValueBet({
+          market: 'corners',
+          selection: 'over',
+          selection_label: 'Over 9.5',
+          line: 9.5,
+          model_line: 9.5,
+        })}
+        bankroll={null}
+      />,
+    )
+
+    expect(screen.getByText('Córners')).toBeInTheDocument()
+    expect(screen.getByText('Over 9.5')).toBeInTheDocument()
+  })
+
+  it('renders a risk flag chip for an approximated corners line', () => {
+    render(
+      <ValueBetCard
+        valueBet={makeValueBet({
+          market: 'corners',
+          selection: 'over',
+          selection_label: 'Over 8.5',
+          line: 8.5,
+          model_line: 9.5,
+          risk_flags: ['line_approximated', 'unvalidated_model'],
+        })}
+        bankroll={null}
+      />,
+    )
+
+    expect(screen.getByText('Córners')).toBeInTheDocument()
+    expect(screen.getAllByText(/l.nea/i).length).toBeGreaterThan(0)
   })
 })

@@ -36,6 +36,7 @@ const RISK_FLAG_LABELS: Record<ValueBetRiskFlag, string> = {
   high_overround: 'Margen de la casa alto',
   long_shot: 'Cuota muy alta',
   unvalidated_model: 'Modelo sin validar históricamente',
+  line_approximated: 'Línea aproximada',
 }
 
 export function riskFlagLabel(flag: ValueBetRiskFlag): string {

@@ -62,4 +62,8 @@ describe('riskFlagLabel', () => {
   it('labels unvalidated_model', () => {
     expect(riskFlagLabel('unvalidated_model')).toMatch(/valida/i)
   })
+
+  it('labels line_approximated', () => {
+    expect(riskFlagLabel('line_approximated')).toBeTruthy()
+  })
 })
