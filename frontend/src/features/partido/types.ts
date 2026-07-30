@@ -256,6 +256,7 @@ export interface TendenciasStanding {
   played: number | null
   home: TendenciasStandingSplit | null
   away: TendenciasStandingSplit | null
+  form: string | null
   source: 'official' | 'computed'
 }
 

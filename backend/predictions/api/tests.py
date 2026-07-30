@@ -903,6 +903,7 @@ class StandingContextTests(APITestCase):
             home_goals_for=20, home_goals_against=8,
             away_played=9, away_win=3, away_draw=2, away_lose=4,
             away_goals_for=15, away_goals_against=14,
+            form='WWDLW',
         )
 
         context = _standing_context(self.comp, 2024, [self.team.id])
@@ -918,8 +919,19 @@ class StandingContextTests(APITestCase):
                 'played': 9, 'win': 3, 'draw': 2, 'lose': 4,
                 'goals_for': 15, 'goals_against': 14,
             },
+            'form': 'WWDLW',
             'source': 'official',
         })
+
+    def test_form_is_none_when_official_standing_row_has_no_form(self):
+        Standing.objects.create(
+            team=self.team, competition=self.comp, season=2024,
+            rank=3, points=31, goals_diff=12, description='Champions League', played=18,
+        )
+
+        context = _standing_context(self.comp, 2024, [self.team.id])
+
+        self.assertIsNone(context[self.team.id]['form'])
 
     def test_falls_back_to_calculate_standings_rank_when_no_standing_row(self):
         Match.objects.create(
@@ -936,6 +948,7 @@ class StandingContextTests(APITestCase):
         self.assertEqual(context[self.team.id], {
             'rank': expected_rank, 'points': None, 'goals_diff': None,
             'description': None, 'played': None, 'home': None, 'away': None,
+            'form': None,
             'source': 'computed',
         })
 
@@ -1235,6 +1248,7 @@ class MatchTendenciasTests(APITestCase):
             home_goals_for=20, home_goals_against=8,
             away_played=9, away_win=3, away_draw=2, away_lose=4,
             away_goals_for=15, away_goals_against=14,
+            form='WWDLW',
         )
 
         response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
@@ -1252,6 +1266,7 @@ class MatchTendenciasTests(APITestCase):
                 'played': 9, 'win': 3, 'draw': 2, 'lose': 4,
                 'goals_for': 15, 'goals_against': 14,
             },
+            'form': 'WWDLW',
             'source': 'official',
         })
 
@@ -1268,6 +1283,7 @@ class MatchTendenciasTests(APITestCase):
         self.assertIsNone(home['standing']['description'])
         self.assertIsNone(home['standing']['home'])
         self.assertIsNone(home['standing']['away'])
+        self.assertIsNone(home['standing']['form'])
 
     def test_standing_is_none_when_no_standing_row_and_no_finished_matches(self):
         response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')

@@ -38,6 +38,18 @@ export function StandingBlock({ standing }: { standing: TendenciasStanding | nul
       </span>
       <p className="text-sm font-semibold text-text-secondary">{formatStandingHeadline(standing)}</p>
       {standing?.description && <p className="text-[11px] text-text-muted">{standing.description}</p>}
+      {standing?.form && (
+        <div data-testid="standing-form" className="flex gap-1">
+          {standing.form.split('').map((letter, index) => (
+            <span
+              key={index}
+              className="flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-semibold text-text-secondary"
+            >
+              {letter}
+            </span>
+          ))}
+        </div>
+      )}
       {standing?.home && standing?.away && (
         <div className="grid grid-cols-2 gap-3">
           <SplitColumn label="Local" split={standing.home} />

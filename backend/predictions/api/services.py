@@ -67,8 +67,9 @@ def team_form(team, limit=5):
     """Recent form string, e.g. "WWDLW" (oldest -> most recent).
 
     Derived from the team's last `limit` FINISHED matches, from `team`'s
-    own perspective (not `Standing.form`, which nothing in this codebase
-    currently populates).
+    own perspective, across ALL competitions -- distinct from the
+    league-scoped `Standing.form` (populated by `run_standings`) surfaced
+    in `_standing_context()`'s official branch.
     """
     matches = list(
         Match.objects.filter(
@@ -536,6 +537,7 @@ def _standing_context(competition, season, team_ids):
                     'goals_for': standing.away_goals_for,
                     'goals_against': standing.away_goals_against,
                 },
+                'form': standing.form or None,
                 'source': 'official',
             }
             continue
@@ -546,6 +548,7 @@ def _standing_context(competition, season, team_ids):
         context[team_id] = None if rank is None else {
             'rank': rank, 'points': None, 'goals_diff': None,
             'description': None, 'played': None, 'home': None, 'away': None,
+            'form': None,
             'source': 'computed',
         }
 
