@@ -18,6 +18,7 @@ import { HeadToHead } from './HeadToHead'
 import { MatchInjuries } from './MatchInjuries'
 import { PlayerStatsTable } from './PlayerStatsTable'
 import { PlayerTrendsTab } from './PlayerTrendsTab'
+import { Lineups } from './Lineups'
 import { TendenciasTab } from './TendenciasTab'
 import { InsightsTab } from './InsightsTab'
 import {
@@ -94,7 +95,15 @@ function StatRowView({ row }: { row: StatRow }) {
   )
 }
 
-type PartidoTabId = 'resumen' | 'tendencias' | 'playerTrends' | 'jugadores' | 'h2h' | 'insights' | 'predicciones'
+type PartidoTabId =
+  | 'resumen'
+  | 'tendencias'
+  | 'playerTrends'
+  | 'alineaciones'
+  | 'jugadores'
+  | 'h2h'
+  | 'insights'
+  | 'predicciones'
 
 export function PartidoPage() {
   const { matchId: matchIdParam } = useParams<{ matchId: string }>()
@@ -155,6 +164,7 @@ export function PartidoPage() {
     ...(hasStats ? [{ id: 'resumen', label: 'Resumen' }] : []),
     { id: 'tendencias', label: 'Tendencias' },
     { id: 'playerTrends', label: 'Tendencias jugadores' },
+    ...(match.advanced_data.lineups ? [{ id: 'alineaciones', label: 'Alineaciones' }] : []),
     ...(hasStats ? [{ id: 'jugadores', label: 'Jugadores' }] : []),
     { id: 'h2h', label: 'H2H' },
     { id: 'insights', label: 'Insights' },
@@ -314,6 +324,14 @@ export function PartidoPage() {
 
         {resolvedTab === 'playerTrends' && (
           <PlayerTrendsTab matchId={match.id} homeTeam={match.home_team} awayTeam={match.away_team} />
+        )}
+
+        {resolvedTab === 'alineaciones' && match.advanced_data.lineups && (
+          <Lineups
+            lineups={match.advanced_data.lineups}
+            homeTeamName={match.home_team.name}
+            awayTeamName={match.away_team.name}
+          />
         )}
 
         {resolvedTab === 'jugadores' && hasStats && (

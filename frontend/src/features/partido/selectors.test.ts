@@ -63,6 +63,7 @@ function makeMatch(overrides: Partial<MatchDetailFull> = {}): MatchDetailFull {
     advanced_data: {
       momentum_graph: null,
       best_players: null,
+      lineups: null,
       shotmap_data: null,
       events_data: null,
       lineups_data: null,

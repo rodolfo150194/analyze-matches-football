@@ -34,17 +34,11 @@ class EnsemblePredictor:
         self.poisson_weight = 1.0 - ml_weight
         self.use_dixon_coles = use_dixon_coles
 
-        # Cargar predictor ML con modelos entrenados
-        import os
+        # Cargar predictor ML con modelos entrenados, resuelto vía model_store
+        # (fail-closed: propaga ModelStoreError si no hay pointer promovido).
+        from predictions.ml import model_store
         self.ml_predictor = EnhancedPredictor()
-        models_path = os.path.join('predictions', 'ml', 'enhanced_models.pkl')
-        if os.path.exists(models_path):
-            self.ml_predictor.load_models(models_path)
-        else:
-            raise FileNotFoundError(
-                f"Modelos ML no encontrados en {models_path}. "
-                "Ejecuta: python manage.py train_models"
-            )
+        self.ml_predictor.load_models(str(model_store.live_model_path()))
 
         # Pesos específicos por mercado (pueden ajustarse mediante calibración)
         self.market_weights = {

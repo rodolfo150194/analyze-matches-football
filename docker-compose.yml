@@ -7,6 +7,7 @@ services:
     volumes:
       - static_volume:/app/staticfiles
       - media_volume:/app/media
+      - models_volume:/app/ml_models
     ports:
       - "8000:8000"
     environment:
@@ -25,6 +26,8 @@ services:
   scheduler:
     build: ./backend
     command: sh -c 'while true; do python manage.py sync_scheduled || true; sleep ${SYNC_INTERVAL_SECONDS:-900}; done'
+    volumes:
+      - models_volume:/app/ml_models
     environment:
       - DEBUG=False
       - SECRET_KEY=${SECRET_KEY:-your-secret-key-here}
@@ -50,3 +53,4 @@ volumes:
   postgres_data:
   static_volume:
   media_volume:
+  models_volume:

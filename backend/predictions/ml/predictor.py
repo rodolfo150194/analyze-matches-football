@@ -554,6 +554,24 @@ class EnhancedPredictor:
 
         print(f"Train: {len(X_train)}, Test: {len(X_test)}")
 
+        # Training window metadata for the model_store sidecar (compare_models
+        # uses this to guard against comparing metrics from different splits).
+        # Uses 'match_date' since that's the column prepare_data actually sorts
+        # by -- 'utc_date' is never present in the generated training rows.
+        date_col = df['match_date'] if 'match_date' in df.columns else None
+        train_dates_md = date_col.iloc[:split_idx] if date_col is not None else None
+        test_dates_md = date_col.iloc[split_idx:] if date_col is not None else None
+        self.training_window = {
+            'competitions': competitions,
+            'seasons': seasons,
+            'train_start': str(train_dates_md.min()) if train_dates_md is not None and len(train_dates_md) else None,
+            'train_end': str(train_dates_md.max()) if train_dates_md is not None and len(train_dates_md) else None,
+            'test_start': str(test_dates_md.min()) if test_dates_md is not None and len(test_dates_md) else None,
+            'test_end': str(test_dates_md.max()) if test_dates_md is not None and len(test_dates_md) else None,
+            'n_train': len(X_train),
+            'n_test': len(X_test),
+        }
+
         # Entrenar modelos
         results = {}
 

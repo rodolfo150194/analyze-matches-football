@@ -5,10 +5,13 @@ Uso:
   python manage.py predict --days 7 --method ensemble
 """
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from predictions.models import Match, Prediction, Competition
 from django.utils import timezone
 from datetime import timedelta
+
+from predictions.ml import model_store
+from predictions.ml.model_store import ModelStoreError
 
 
 class Command(BaseCommand):
@@ -67,23 +70,14 @@ class Command(BaseCommand):
 
         self.stdout.write("")
 
-        # Cargar predictor según el método seleccionado
+        # Cargar predictor según el método seleccionado -- resuelto exclusivamente
+        # vía model_store, fuera del try/except genérico de abajo, para que un
+        # modelo no promovido falle con exit != 0 en vez de un `return` silencioso.
         try:
-            import os
-
             if method == 'ml':
                 from predictions.ml.predictor import EnhancedPredictor
                 predictor = EnhancedPredictor()
-                models_path = os.path.join('predictions', 'ml', 'enhanced_models.pkl')
-
-                if not os.path.exists(models_path):
-                    self.stdout.write(self.style.WARNING(
-                        'ADVERTENCIA: Modelos ML no encontrados. Ejecuta primero:'
-                    ))
-                    self.stdout.write('  python manage.py train_models')
-                    return
-
-                predictor.load_models(models_path)
+                predictor.load_models(str(model_store.live_model_path()))
                 self.stdout.write(self.style.SUCCESS('Modelos ML cargados exitosamente'))
 
             elif method == 'ensemble':
@@ -95,8 +89,12 @@ class Command(BaseCommand):
                 )
                 self.stdout.write(self.style.SUCCESS('Ensemble predictor inicializado (ML + Dixon-Coles)'))
 
-            self.stdout.write("")
+        except ModelStoreError as e:
+            raise CommandError(str(e))
 
+        self.stdout.write("")
+
+        try:
             # Generar predicciones
             predictions_created = 0
 

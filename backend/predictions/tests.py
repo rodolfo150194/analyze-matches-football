@@ -1151,6 +1151,149 @@ class SyncScheduledCoreLogicTest(TestCase):
         self.mock_cmd._refresh_trends.assert_not_called()
 
 
+class SyncScheduledPreMatchLineupsWiringTest(TestCase):
+    """sync_scheduled calls sync_pre_match_lineups (via call_command) right
+    after normalize_match_odds, forwarding the same competitions/season/
+    dry_run already resolved in handle() -- same log-and-continue pattern
+    as normalize_match_odds on an unexpected exception."""
+
+    def setUp(self):
+        self.competition = Competition.objects.create(
+            code='PL', api_football_id=39, name='Premier League', country='England'
+        )
+        ApiFootballSyncState.objects.create(
+            competition=self.competition, season=2024, phase='fixtures',
+        )
+
+        self.sync_cmd_patcher = mock.patch(
+            'predictions.management.commands.sync_scheduled.SyncApifootballCommand'
+        )
+        self.sync_cmd_patcher.start()
+        self.addCleanup(self.sync_cmd_patcher.stop)
+
+        self.api_patcher = mock.patch(
+            'predictions.management.commands.sync_scheduled.APIFootball'
+        )
+        self.api_patcher.start()
+        self.addCleanup(self.api_patcher.stop)
+
+        self.call_command_patcher = mock.patch(
+            'predictions.management.commands.sync_scheduled.call_command'
+        )
+        self.mock_call_command = self.call_command_patcher.start()
+        self.addCleanup(self.call_command_patcher.stop)
+
+    @override_settings(SYNC_SEASON='2024')
+    def test_calls_sync_pre_match_lineups_with_resolved_args(self):
+        call_command('sync_scheduled')
+
+        self.mock_call_command.assert_any_call(
+            'sync_pre_match_lineups', competitions='PL', season=2024, dry_run=False,
+        )
+
+    @override_settings(SYNC_SEASON='2024')
+    def test_dry_run_is_forwarded_to_sync_pre_match_lineups(self):
+        call_command('sync_scheduled', '--dry-run')
+
+        self.mock_call_command.assert_any_call(
+            'sync_pre_match_lineups', competitions='PL', season=2024, dry_run=True,
+        )
+
+    @override_settings(SYNC_SEASON='2024')
+    def test_exception_from_sync_pre_match_lineups_does_not_crash_the_tick(self):
+        def side_effect(name, *args, **kwargs):
+            if name == 'sync_pre_match_lineups':
+                raise RuntimeError('boom')
+
+        self.mock_call_command.side_effect = side_effect
+
+        call_command('sync_scheduled')  # must not raise
+
+
+class SyncPreMatchLineupsCommandTest(TestCase):
+    """sync_pre_match_lineups: fetches API-Football confirmed lineups for
+    SCHEDULED matches inside the pre-kickoff window (LOOKBACK_MINUTES/
+    LOOKAHEAD_MINUTES), leaving unconfirmed/out-of-window/already-fetched
+    matches untouched."""
+
+    def setUp(self):
+        self.competition = Competition.objects.create(
+            code='PL', api_football_id=39, name='Premier League', country='England'
+        )
+        self.team_a = Team.objects.create(name='Team A', api_id=1001)
+        self.team_b = Team.objects.create(name='Team B', api_id=2002)
+
+        self.api_patcher = mock.patch(
+            'predictions.management.commands.sync_pre_match_lineups.APIFootball'
+        )
+        mock_api_class = self.api_patcher.start()
+        self.addCleanup(self.api_patcher.stop)
+        self.mock_api = mock_api_class.return_value
+
+    def _make_match(self, api_id, minutes_from_now, status='SCHEDULED', lineups_data=None):
+        return Match.objects.create(
+            competition=self.competition, season=2024, api_id=api_id,
+            home_team=self.team_a, away_team=self.team_b,
+            utc_date=timezone.now() + timedelta(minutes=minutes_from_now),
+            status=status, lineups_data=lineups_data,
+        )
+
+    def test_match_inside_window_without_lineups_gets_fetched_and_saved(self):
+        match = self._make_match(api_id=1, minutes_from_now=50)
+        raw_lineups = [{'team': {'id': 1001}, 'startXI': [], 'substitutes': []}]
+        self.mock_api.get_fixture_lineups.return_value = raw_lineups
+
+        call_command('sync_pre_match_lineups')
+
+        match.refresh_from_db()
+        self.assertEqual(match.lineups_data, raw_lineups)
+        self.mock_api.get_fixture_lineups.assert_called_once_with(1)
+
+    def test_match_outside_window_is_left_alone(self):
+        match = self._make_match(api_id=2, minutes_from_now=200)
+
+        call_command('sync_pre_match_lineups')
+
+        match.refresh_from_db()
+        self.assertIsNone(match.lineups_data)
+        self.mock_api.get_fixture_lineups.assert_not_called()
+
+    def test_match_already_having_lineups_data_is_skipped(self):
+        self._make_match(api_id=3, minutes_from_now=50, lineups_data=[{'already': 'set'}])
+
+        call_command('sync_pre_match_lineups')
+
+        self.mock_api.get_fixture_lineups.assert_not_called()
+
+    def test_empty_api_response_leaves_lineups_data_none_for_retry(self):
+        match = self._make_match(api_id=4, minutes_from_now=50)
+        self.mock_api.get_fixture_lineups.return_value = None
+
+        call_command('sync_pre_match_lineups')
+
+        match.refresh_from_db()
+        self.assertIsNone(match.lineups_data)
+
+    def test_daily_quota_exhausted_stops_loop_without_crashing_or_losing_progress(self):
+        match_1 = self._make_match(api_id=5, minutes_from_now=40)
+        match_2 = self._make_match(api_id=6, minutes_from_now=50)
+        raw_lineups = [{'team': {'id': 1001}, 'startXI': [], 'substitutes': []}]
+
+        def side_effect(fixture_id):
+            if fixture_id == match_1.api_id:
+                return raw_lineups
+            raise DailyQuotaExhausted()
+
+        self.mock_api.get_fixture_lineups.side_effect = side_effect
+
+        call_command('sync_pre_match_lineups')  # must not raise
+
+        match_1.refresh_from_db()
+        match_2.refresh_from_db()
+        self.assertEqual(match_1.lineups_data, raw_lineups)
+        self.assertIsNone(match_2.lineups_data)
+
+
 # ============================================================================
 # sdd/player-stat-sync-coverage: NORMALIZE_PLAYERS_LOOKBACK_DAYS setting
 # (Phase 1), --since-days on normalize_match_players (Phase 2), and the

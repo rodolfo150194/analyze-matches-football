@@ -2251,6 +2251,53 @@ class MatchDetailTests(APITestCase):
             {'graphPoints': [{'minute': 1, 'value': 0.1}]},
         )
 
+    def test_match_detail_advanced_data_lineups_none_when_no_lineups_data(self):
+        match = Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self.team_a, away_team=self.team_b,
+            utc_date=timezone.make_aware(datetime(2026, 8, 6, 15, 0)),
+            status='SCHEDULED',
+        )
+
+        response = self.client.get(f'/api/matches/{match.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.json()['advanced_data']['lineups'])
+
+    def test_match_detail_advanced_data_lineups_split_by_home_away(self):
+        self.team_a.api_id = 1001
+        self.team_a.save()
+        self.team_b.api_id = 2002
+        self.team_b.save()
+        match = Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self.team_a, away_team=self.team_b,
+            utc_date=timezone.make_aware(datetime(2026, 8, 7, 15, 0)),
+            status='SCHEDULED',
+            lineups_data=[
+                {
+                    'team': {'id': 1001},
+                    'startXI': [{'player': {'id': 11, 'name': 'Home Starter', 'number': 9, 'pos': 'F'}}],
+                    'substitutes': [{'player': {'id': 12, 'name': 'Home Sub', 'number': 20, 'pos': 'M'}}],
+                },
+                {
+                    'team': {'id': 2002},
+                    'startXI': [{'player': {'id': 21, 'name': 'Away Starter', 'number': 7, 'pos': 'F'}}],
+                    'substitutes': [],
+                },
+            ],
+        )
+
+        response = self.client.get(f'/api/matches/{match.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        lineups = response.json()['advanced_data']['lineups']
+        self.assertEqual(len(lineups['home']), 2)
+        self.assertEqual(len(lineups['away']), 1)
+        self.assertEqual(lineups['home'][0]['player_name'], 'Home Starter')
+        self.assertNotIn('team_api_id', lineups['home'][0])
+        self.assertEqual(lineups['away'][0]['player_name'], 'Away Starter')
+
     def test_match_detail_incident_includes_sub_and_assist_player_names(self):
         match = Match.objects.create(
             competition=self.competition, season=2024,

@@ -6,8 +6,9 @@ Uso: python manage.py train_models
 from django.core.management.base import BaseCommand
 from predictions.models import Match, Competition
 from datetime import datetime
-import os
 import sys
+
+from predictions.ml import model_store
 
 
 class Command(BaseCommand):
@@ -76,15 +77,17 @@ class Command(BaseCommand):
             # Entrenar modelos
             results = predictor.train(competitions, seasons)
 
-            # Guardar modelos
-            models_path = os.path.join('predictions', 'ml', 'enhanced_models.pkl')
-            predictor.save_models(models_path)
+            # Guardar como nueva versión (nunca se promueve automáticamente)
+            version = model_store.save_version(predictor, competitions=competitions, seasons=seasons)
 
             self.stdout.write("")
             self.stdout.write("="*70)
             self.stdout.write(self.style.SUCCESS('ENTRENAMIENTO COMPLETADO'))
             self.stdout.write("="*70)
-            self.stdout.write(f"Modelos guardados en: {models_path}")
+            self.stdout.write(f"Version guardada: {version}")
+            self.stdout.write(self.style.WARNING(
+                f"Not promoted. Next: manage.py compare_models --candidate {version}"
+            ))
             self.stdout.write("")
 
         except ImportError as e:

@@ -17,6 +17,11 @@ demas ni a _refresh_trends). normalize_match_players recibe ademas
 ventana en la corrida recurrente (el backfill manual no pasa este flag,
 ver BACKFILL_RUNBOOK.md).
 
+Despues de eso corre sync_pre_match_lineups para el mismo season, asi los
+partidos SCHEDULED proximos a arrancar reciben la alineacion confirmada de
+API-Football (ver ese comando para la ventana de tiempo usada) antes del
+kickoff, sin depender de una corrida manual.
+
 Uso:
     python manage.py sync_scheduled
     python manage.py sync_scheduled --season 2024
@@ -114,6 +119,20 @@ class Command(BaseCommand):
             'normalize_match_players', competitions=comps, dry_run=dry_run,
             since_days=settings.NORMALIZE_PLAYERS_LOOKBACK_DAYS,
         )
+
+        try:
+            call_command(
+                'sync_pre_match_lineups',
+                competitions=','.join(competitions),
+                season=season,
+                dry_run=dry_run,
+            )
+        except Exception:
+            self.stderr.write(self.style.ERROR(
+                "sync_scheduled: 'sync_pre_match_lineups' raised an unexpected "
+                "exception, continuing"
+            ))
+            self.stderr.write(traceback.format_exc())
 
         if not dry_run:
             cmd._refresh_trends(competitions, seasons)
