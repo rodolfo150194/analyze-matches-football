@@ -8,6 +8,7 @@ adds a serializer for the standalone predictions list.
 from django.db.models import Q
 from rest_framework import serializers
 
+from predictions.api_football import APIFootball
 from predictions.models import (
     Competition, Match, MatchIncident, MatchOdds, MatchOddsApiFootball,
     MatchPlayerStats, Player, Prediction, Team, TeamStats,
@@ -246,7 +247,21 @@ class MatchDetailSerializer(serializers.ModelSerializer):
             'players_data': obj.players_data,
             'injuries_data': obj.injuries_data,
             'odds_data': obj.odds_data,
+            'lineups': self._get_lineups_by_side(obj),
         }
+
+    def _get_lineups_by_side(self, obj):
+        """Splits Match.lineups_data (flat, both teams) into home/away for
+        the frontend -- team_api_id is dropped since it's redundant once
+        split and shouldn't leak past the serializer boundary."""
+        if not obj.lineups_data:
+            return None
+        rows = APIFootball.parse_lineups(obj.lineups_data)
+        home, away = [], []
+        for row in rows:
+            side = home if row['team_api_id'] == obj.home_team.api_id else away
+            side.append({k: v for k, v in row.items() if k != 'team_api_id'})
+        return {'home': home, 'away': away}
 
     def get_half_time(self, obj):
         if obj.home_score_ht is None or obj.away_score_ht is None:

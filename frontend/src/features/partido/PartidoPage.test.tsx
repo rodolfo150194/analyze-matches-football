@@ -32,6 +32,7 @@ function noDataAdvancedData(): AdvancedData {
   return {
     momentum_graph: null,
     best_players: null,
+    lineups: null,
     shotmap_data: null,
     events_data: null,
     lineups_data: null,
@@ -217,6 +218,7 @@ function makeMatch(overrides: Partial<MatchDetailFull> = {}): MatchDetailFull {
         bestHomeTeamPlayer: { player: { name: 'Vinícius Jr.', position: 'FW' }, value: 8.7 },
         bestAwayTeamPlayer: { player: { name: 'Lewandowski', position: 'FW' }, value: 7.9 },
       },
+      lineups: null,
       shotmap_data: null,
       events_data: null,
       lineups_data: null,
@@ -738,6 +740,36 @@ describe('PartidoPage', () => {
 
     await user.click(await screen.findByRole('tab', { name: /jugadores/i }))
     expect(screen.queryByText('Estadísticas de jugadores')).not.toBeInTheDocument()
+  })
+
+  it('shows an Alineaciones tab with confirmed lineups for a scheduled match', async () => {
+    mockHappyPath(
+      makeMatch({
+        status: 'SCHEDULED',
+        advanced_data: {
+          ...noDataAdvancedData(),
+          lineups: {
+            home: [{ player_api_id: 1, player_name: 'Courtois', shirt_number: 1, position: 'G', started: true }],
+            away: [],
+          },
+        },
+      }),
+    )
+    const user = userEvent.setup()
+
+    renderPartidoPage()
+
+    await user.click(await screen.findByRole('tab', { name: /alineaciones/i }))
+    expect(await screen.findByText('Courtois')).toBeInTheDocument()
+  })
+
+  it('does not show an Alineaciones tab when advanced_data.lineups is null', async () => {
+    mockHappyPath(makeMatch({ advanced_data: noDataAdvancedData() }))
+
+    renderPartidoPage()
+
+    await screen.findByRole('tab', { name: /resumen/i, selected: true })
+    expect(screen.queryByRole('tab', { name: /alineaciones/i })).not.toBeInTheDocument()
   })
 
   it('resets the prediction calculator inputs when navigating to a different match', async () => {

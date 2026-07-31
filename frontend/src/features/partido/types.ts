@@ -86,9 +86,23 @@ export interface MomentumGraph {
   graphPoints: MomentumPoint[]
 }
 
+export interface LineupPlayer {
+  player_api_id: number | null
+  player_name: string | null
+  shirt_number: number | null
+  position: string | null
+  started: boolean
+}
+
+export interface LineupsBySide {
+  home: LineupPlayer[]
+  away: LineupPlayer[]
+}
+
 export interface AdvancedData {
   momentum_graph: MomentumGraph | null
   best_players: BestPlayers | null
+  lineups: LineupsBySide | null
   [key: string]: unknown
 }
 

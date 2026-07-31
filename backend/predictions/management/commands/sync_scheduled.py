@@ -11,6 +11,11 @@ en el mismo tick -- si no, el endpoint de detalle nunca ve cuotas para
 partidos SCHEDULED (get_odds/get_bookmaker_odds leen de ahi, no del JSON
 crudo).
 
+Despues de eso corre sync_pre_match_lineups para el mismo season, asi los
+partidos SCHEDULED proximos a arrancar reciben la alineacion confirmada de
+API-Football (ver ese comando para la ventana de tiempo usada) antes del
+kickoff, sin depender de una corrida manual.
+
 Uso:
     python manage.py sync_scheduled
     python manage.py sync_scheduled --season 2024
@@ -99,6 +104,20 @@ class Command(BaseCommand):
         except Exception:
             self.stderr.write(self.style.ERROR(
                 "sync_scheduled: 'normalize_match_odds' raised an unexpected "
+                "exception, continuing"
+            ))
+            self.stderr.write(traceback.format_exc())
+
+        try:
+            call_command(
+                'sync_pre_match_lineups',
+                competitions=','.join(competitions),
+                season=season,
+                dry_run=dry_run,
+            )
+        except Exception:
+            self.stderr.write(self.style.ERROR(
+                "sync_scheduled: 'sync_pre_match_lineups' raised an unexpected "
                 "exception, continuing"
             ))
             self.stderr.write(traceback.format_exc())
