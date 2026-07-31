@@ -56,7 +56,7 @@ export function MatchInjuries({ injuries, homeTeam, awayTeam }: MatchInjuriesPro
   const bothEmpty = injuries.home.length === 0 && injuries.away.length === 0
 
   return (
-    <div className="mb-10 rounded-card border border-border-subtle bg-panel p-8">
+    <div className="rounded-card border border-border-subtle bg-panel p-8">
       <h2 className="mb-6 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
         Bajas y dudas
       </h2>

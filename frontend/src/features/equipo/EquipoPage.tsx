@@ -222,7 +222,7 @@ export function EquipoPage() {
         <h2 className="mb-5 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
           Estadio
         </h2>
-        <div className="grid gap-5 rounded-card border border-border-subtle bg-panel p-5 sm:grid-cols-[1fr_1.2fr]">
+        <div className="grid gap-5 rounded-card border border-border-subtle bg-panel p-5 lg:grid-cols-[1fr_1.2fr]">
           <VenueImage src={team.venue?.image ?? null} alt={team.venue?.name ?? team.name} />
           <div className="grid grid-cols-2 gap-4">
             <VenueField label="Nombre" value={team.venue?.name ?? null} />

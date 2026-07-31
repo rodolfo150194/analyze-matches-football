@@ -216,82 +216,86 @@ export function PartidoPage() {
       <div role="tabpanel" id={tabPanelId('partido', resolvedTab)} aria-labelledby={tabButtonId('partido', resolvedTab)}>
         {resolvedTab === 'resumen' && hasStats && (
           <>
-            <div className="mb-10 rounded-card border border-border-subtle bg-panel p-8">
-              <h2 className="mb-6 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
-                Estadísticas
-              </h2>
-              {matchStatRows(match).map((row) => (
-                <StatRowView key={row.label} row={row} />
-              ))}
+            <div className="mb-10 grid gap-6 lg:grid-cols-2 lg:items-start">
+              <div className="rounded-card border border-border-subtle bg-panel p-8">
+                <h2 className="mb-6 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
+                  Estadísticas
+                </h2>
+                {matchStatRows(match).map((row) => (
+                  <StatRowView key={row.label} row={row} />
+                ))}
+              </div>
+
+              <div>
+                <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
+                    Cronología
+                  </h2>
+                  <div className="flex gap-2">
+                    {(
+                      [
+                        ['all', 'Todo'],
+                        ['first', '1er tiempo'],
+                        ['second', '2do tiempo'],
+                      ] as const
+                    ).map(([value, label]) => (
+                      <button
+                        key={value}
+                        type="button"
+                        onClick={() => setHalfFilter(value)}
+                        aria-pressed={halfFilter === value}
+                        className={`rounded-pill border px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.04em] ${
+                          halfFilter === value
+                            ? 'border-accent bg-accent text-bg'
+                            : 'border-border-subtle text-text-secondary'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {timeline.length === 0 ? (
+                  <p className="text-sm text-text-secondary">No hay eventos registrados.</p>
+                ) : displayedTimeline.length === 0 ? (
+                  <p className="text-sm text-text-secondary">No hay eventos en este tiempo.</p>
+                ) : (
+                  <div className="flex flex-col">
+                    {displayedTimeline.map((entry) => (
+                      <div
+                        key={entry.key}
+                        className="grid grid-cols-[44px_1fr] gap-4 border-b border-border-subtle py-3.5"
+                      >
+                        <span className="font-display text-[13px] font-bold text-text-muted">
+                          {entry.minuteLabel}
+                        </span>
+                        <span className="text-sm">
+                          <span className={`font-bold ${entry.iconClassName}`}>{entry.icon}</span>{' '}
+                          {entry.text}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
 
-            <div className="mb-10">
-              <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
-                  Cronología
-                </h2>
-                <div className="flex gap-2">
-                  {(
-                    [
-                      ['all', 'Todo'],
-                      ['first', '1er tiempo'],
-                      ['second', '2do tiempo'],
-                    ] as const
-                  ).map(([value, label]) => (
-                    <button
-                      key={value}
-                      type="button"
-                      onClick={() => setHalfFilter(value)}
-                      aria-pressed={halfFilter === value}
-                      className={`rounded-pill border px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.04em] ${
-                        halfFilter === value
-                          ? 'border-accent bg-accent text-bg'
-                          : 'border-border-subtle text-text-secondary'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              {timeline.length === 0 ? (
-                <p className="text-sm text-text-secondary">No hay eventos registrados.</p>
-              ) : displayedTimeline.length === 0 ? (
-                <p className="text-sm text-text-secondary">No hay eventos en este tiempo.</p>
-              ) : (
-                <div className="flex flex-col">
-                  {displayedTimeline.map((entry) => (
-                    <div
-                      key={entry.key}
-                      className="grid grid-cols-[44px_1fr] gap-4 border-b border-border-subtle py-3.5"
-                    >
-                      <span className="font-display text-[13px] font-bold text-text-muted">
-                        {entry.minuteLabel}
-                      </span>
-                      <span className="text-sm">
-                        <span className={`font-bold ${entry.iconClassName}`}>{entry.icon}</span>{' '}
-                        {entry.text}
-                      </span>
-                    </div>
-                  ))}
-                </div>
+            <div className="grid gap-6 lg:grid-cols-2 lg:items-start">
+              {match.advanced_data.best_players && (
+                <BestPlayers
+                  bestPlayers={match.advanced_data.best_players}
+                  homeTeamName={match.home_team.name}
+                  awayTeamName={match.away_team.name}
+                />
+              )}
+              {match.advanced_data.momentum_graph && (
+                <MomentumChart
+                  momentum={match.advanced_data.momentum_graph}
+                  homeTeamShort={match.home_team.tla}
+                  awayTeamShort={match.away_team.tla}
+                />
               )}
             </div>
-
-            {match.advanced_data.best_players && (
-              <BestPlayers
-                bestPlayers={match.advanced_data.best_players}
-                homeTeamName={match.home_team.name}
-                awayTeamName={match.away_team.name}
-              />
-            )}
-            {match.advanced_data.momentum_graph && (
-              <MomentumChart
-                momentum={match.advanced_data.momentum_graph}
-                homeTeamShort={match.home_team.tla}
-                awayTeamShort={match.away_team.tla}
-              />
-            )}
           </>
         )}
 
@@ -313,12 +317,14 @@ export function PartidoPage() {
 
         {resolvedTab === 'h2h' && (
           <>
-            <FixtureContext
-              fixtureContext={match.fixture_context}
-              homeTeam={match.home_team}
-              awayTeam={match.away_team}
-            />
-            <MatchInjuries injuries={match.injuries} homeTeam={match.home_team} awayTeam={match.away_team} />
+            <div className="mb-10 grid gap-6 lg:grid-cols-2 lg:items-start">
+              <FixtureContext
+                fixtureContext={match.fixture_context}
+                homeTeam={match.home_team}
+                awayTeam={match.away_team}
+              />
+              <MatchInjuries injuries={match.injuries} homeTeam={match.home_team} awayTeam={match.away_team} />
+            </div>
             <HeadToHead headToHead={match.head_to_head} homeTeam={match.home_team} awayTeam={match.away_team} />
           </>
         )}

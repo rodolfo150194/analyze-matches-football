@@ -202,76 +202,78 @@ export function TablaPage() {
         </select>
       )}
 
-      <section className="mb-14">
-        <h2 className="mb-5 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
-          Partidos
-        </h2>
+      <div className="grid gap-14 lg:grid-cols-[1.4fr_1fr] lg:items-start">
+        <section className="mb-14 lg:order-2">
+          <h2 className="mb-5 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
+            Partidos
+          </h2>
 
-        {matchdays.length > 0 && (
-          <select
-            aria-label="Jornada"
-            value={matchday ?? ''}
-            onChange={(e) => setMatchday(e.target.value === '' ? null : Number(e.target.value))}
-            className="mb-5 rounded-pill border border-border-strong bg-panel px-4 py-2.5 text-sm text-text-primary outline-none"
-          >
-            <option value="">Todas</option>
-            {matchdays.map((md) => (
-              <option key={md} value={md}>
-                J{md}
-              </option>
-            ))}
-          </select>
-        )}
+          {matchdays.length > 0 && (
+            <select
+              aria-label="Jornada"
+              value={matchday ?? ''}
+              onChange={(e) => setMatchday(e.target.value === '' ? null : Number(e.target.value))}
+              className="mb-5 rounded-pill border border-border-strong bg-panel px-4 py-2.5 text-sm text-text-primary outline-none"
+            >
+              <option value="">Todas</option>
+              {matchdays.map((md) => (
+                <option key={md} value={md}>
+                  J{md}
+                </option>
+              ))}
+            </select>
+          )}
 
-        {matchesQuery.isLoading && <p className="text-sm text-text-secondary">Cargando partidos…</p>}
-        {matchesQuery.isError && <p className="text-sm text-loss">No se pudieron cargar los partidos.</p>}
-        {matchesQuery.isSuccess && matches.length === 0 && (
-          <p className="text-sm text-text-secondary">No hay partidos para esta selección.</p>
-        )}
-        {matchesQuery.isSuccess && matches.length > 0 && (
-          <div className="flex flex-col gap-px overflow-hidden rounded-card border border-border-subtle bg-border-subtle">
-            {matches.map((match) => (
-              <FixtureRow key={match.id} match={match} />
-            ))}
-          </div>
-        )}
-      </section>
-
-      <section>
-        <h2 className="mb-5 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
-          Tabla
-        </h2>
-
-        {rows.length === 0 ? (
-          <p className="text-sm text-text-secondary">Todavía no hay tabla de posiciones.</p>
-        ) : (
-          <>
-            <div className="overflow-hidden rounded-card border border-border-subtle">
-              <div
-                className={`grid ${GRID_COLS} gap-2 bg-panel px-5 py-3.5 text-[11px] font-bold uppercase tracking-[0.04em] text-text-muted`}
-              >
-                <span>#</span>
-                <span>Equipo</span>
-                <span className="text-center">PJ</span>
-                <span className="text-center">G</span>
-                <span className="text-center">E</span>
-                <span className="text-center">P</span>
-                <span className="text-center">DG</span>
-                <span className="text-center">Pts</span>
-                <span>Forma</span>
-              </div>
-              {rows.map((row) => (
-                <StandingsRow key={row.team_id} row={row} />
+          {matchesQuery.isLoading && <p className="text-sm text-text-secondary">Cargando partidos…</p>}
+          {matchesQuery.isError && <p className="text-sm text-loss">No se pudieron cargar los partidos.</p>}
+          {matchesQuery.isSuccess && matches.length === 0 && (
+            <p className="text-sm text-text-secondary">No hay partidos para esta selección.</p>
+          )}
+          {matchesQuery.isSuccess && matches.length > 0 && (
+            <div className="flex flex-col gap-px overflow-hidden rounded-card border border-border-subtle bg-border-subtle">
+              {matches.map((match) => (
+                <FixtureRow key={match.id} match={match} />
               ))}
             </div>
+          )}
+        </section>
 
-            <div className="mt-5 flex items-center gap-2 text-[11px] text-text-muted">
-              <span className="h-2.5 w-2.5 rounded-sm bg-accent" />
-              Zona de Champions League
-            </div>
-          </>
-        )}
-      </section>
+        <section className="lg:order-1">
+          <h2 className="mb-5 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
+            Tabla
+          </h2>
+
+          {rows.length === 0 ? (
+            <p className="text-sm text-text-secondary">Todavía no hay tabla de posiciones.</p>
+          ) : (
+            <>
+              <div className="overflow-hidden rounded-card border border-border-subtle">
+                <div
+                  className={`grid ${GRID_COLS} gap-2 bg-panel px-5 py-3.5 text-[11px] font-bold uppercase tracking-[0.04em] text-text-muted`}
+                >
+                  <span>#</span>
+                  <span>Equipo</span>
+                  <span className="text-center">PJ</span>
+                  <span className="text-center">G</span>
+                  <span className="text-center">E</span>
+                  <span className="text-center">P</span>
+                  <span className="text-center">DG</span>
+                  <span className="text-center">Pts</span>
+                  <span>Forma</span>
+                </div>
+                {rows.map((row) => (
+                  <StandingsRow key={row.team_id} row={row} />
+                ))}
+              </div>
+
+              <div className="mt-5 flex items-center gap-2 text-[11px] text-text-muted">
+                <span className="h-2.5 w-2.5 rounded-sm bg-accent" />
+                Zona de Champions League
+              </div>
+            </>
+          )}
+        </section>
+      </div>
     </div>
   )
 }

@@ -73,7 +73,7 @@ export function FixtureContext({ fixtureContext, homeTeam, awayTeam }: FixtureCo
   if (fixtureContext === null) return null
 
   return (
-    <div className="mb-10 rounded-card border border-border-subtle bg-panel p-8">
+    <div className="rounded-card border border-border-subtle bg-panel p-8">
       <h2 className="mb-6 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
         Contexto de calendario
       </h2>
