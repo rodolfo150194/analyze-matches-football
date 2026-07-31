@@ -35,6 +35,13 @@ export interface TeamVenue {
   image: string | null
 }
 
+export interface TeamCoach {
+  name: string
+  photo: string | null
+  nationality: string | null
+  tenure_start_date: string | null
+}
+
 export interface TeamProfile {
   id: number
   name: string
@@ -47,6 +54,7 @@ export interface TeamProfile {
   upcoming_fixtures: MatchListItem[]
   squad: SquadPlayer[]
   venue: TeamVenue | null
+  coach: TeamCoach | null
 }
 
 /**

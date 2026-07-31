@@ -25,6 +25,24 @@ from predictions.models import (
 from predictions.sofascore_api import SofascoreAPI
 
 
+class CalculateStatsCommandTest(TestCase):
+    """`calculate_stats` no longer computes head-to-head -- `run_headtohead`
+    (sync_apifootball.py) is the sole `HeadToHead` writer now that the
+    duplicate/inferior `calculate_head_to_head` command is deleted.
+    """
+
+    @mock.patch('predictions.management.commands.calculate_stats.call_command')
+    def test_only_calls_calculate_team_stats(self, mock_call_command):
+        call_command('calculate_stats')
+
+        called_commands = [call.args[0] for call in mock_call_command.call_args_list]
+        self.assertEqual(called_commands, ['calculate_team_stats'])
+
+    def test_skip_h2h_argument_no_longer_exists(self):
+        with self.assertRaises(CommandError):
+            call_command('calculate_stats', '--skip-h2h')
+
+
 class MatchSofascoreEventIdFieldTest(TestCase):
     """Match.sofascore_event_id: nullable, unique, indexed cross-source id."""
 

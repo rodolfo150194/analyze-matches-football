@@ -70,6 +70,7 @@ function makeTeam(overrides: Partial<TeamProfile> = {}): TeamProfile {
     ],
     squad: [],
     venue: null,
+    coach: null,
     ...overrides,
   }
 }
@@ -284,5 +285,34 @@ describe('EquipoPage', () => {
     expect(screen.queryByText(/temporada/i)).not.toBeInTheDocument()
     expect(errorSpy).not.toHaveBeenCalled()
     errorSpy.mockRestore()
+  })
+
+  it('renders the coach block when coach data is present', async () => {
+    mockedApiClient.mockResolvedValue(
+      makeTeam({
+        coach: {
+          name: 'Pep Guardiola',
+          photo: 'https://example.com/pep.jpg',
+          nationality: 'Spain',
+          tenure_start_date: '2016-07-01',
+        },
+      }),
+    )
+
+    renderEquipoPage()
+
+    expect(await screen.findByText('Entrenador')).toBeInTheDocument()
+    expect(screen.getByText('Pep Guardiola')).toBeInTheDocument()
+    expect(screen.getByText(/Spain/)).toBeInTheDocument()
+  })
+
+  it('shows a graceful empty state when coach is null', async () => {
+    mockedApiClient.mockResolvedValue(makeTeam({ coach: null }))
+
+    renderEquipoPage()
+
+    await screen.findByRole('heading', { name: 'Liverpool' })
+    expect(screen.getByText('Entrenador')).toBeInTheDocument()
+    expect(screen.getByText('Sin datos de entrenador')).toBeInTheDocument()
   })
 })

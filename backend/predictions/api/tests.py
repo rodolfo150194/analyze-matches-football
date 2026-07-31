@@ -6,7 +6,8 @@ matches list+detail tests. Batch A4 adds team profile tests. Predictions
 endpoint is added in batch A5.
 """
 
-from datetime import datetime, timedelta
+import json
+from datetime import date, datetime, timedelta
 from unittest import mock
 
 from django.db import connection
@@ -15,12 +16,13 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
+from predictions.api.serializers import orient_head_to_head
 from predictions.api.services import (
     STAT_MARKETS, TREND_MARKET_KEYS, _covered_match_total_stat, _h2h_pool, _line_distribution,
     _stat_markets, _standing_context, _team_recent_pool, refresh_team_trends,
 )
 from predictions.models import (
-    Competition, Match, MatchIncident, MatchInjury, MatchOdds, MatchOddsApiFootball,
+    Coach, Competition, HeadToHead, Match, MatchIncident, MatchInjury, MatchOdds, MatchOddsApiFootball,
     MatchPlayerStats, Player, PlayerStats, Prediction, Standing, Team, TeamStats, TeamTrend,
 )
 from predictions.views import calculate_standings
@@ -903,6 +905,7 @@ class StandingContextTests(APITestCase):
             home_goals_for=20, home_goals_against=8,
             away_played=9, away_win=3, away_draw=2, away_lose=4,
             away_goals_for=15, away_goals_against=14,
+            form='WWDLW',
         )
 
         context = _standing_context(self.comp, 2024, [self.team.id])
@@ -918,8 +921,19 @@ class StandingContextTests(APITestCase):
                 'played': 9, 'win': 3, 'draw': 2, 'lose': 4,
                 'goals_for': 15, 'goals_against': 14,
             },
+            'form': 'WWDLW',
             'source': 'official',
         })
+
+    def test_form_is_none_when_official_standing_row_has_no_form(self):
+        Standing.objects.create(
+            team=self.team, competition=self.comp, season=2024,
+            rank=3, points=31, goals_diff=12, description='Champions League', played=18,
+        )
+
+        context = _standing_context(self.comp, 2024, [self.team.id])
+
+        self.assertIsNone(context[self.team.id]['form'])
 
     def test_falls_back_to_calculate_standings_rank_when_no_standing_row(self):
         Match.objects.create(
@@ -936,6 +950,7 @@ class StandingContextTests(APITestCase):
         self.assertEqual(context[self.team.id], {
             'rank': expected_rank, 'points': None, 'goals_diff': None,
             'description': None, 'played': None, 'home': None, 'away': None,
+            'form': None,
             'source': 'computed',
         })
 
@@ -1235,6 +1250,7 @@ class MatchTendenciasTests(APITestCase):
             home_goals_for=20, home_goals_against=8,
             away_played=9, away_win=3, away_draw=2, away_lose=4,
             away_goals_for=15, away_goals_against=14,
+            form='WWDLW',
         )
 
         response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
@@ -1252,6 +1268,7 @@ class MatchTendenciasTests(APITestCase):
                 'played': 9, 'win': 3, 'draw': 2, 'lose': 4,
                 'goals_for': 15, 'goals_against': 14,
             },
+            'form': 'WWDLW',
             'source': 'official',
         })
 
@@ -1268,6 +1285,7 @@ class MatchTendenciasTests(APITestCase):
         self.assertIsNone(home['standing']['description'])
         self.assertIsNone(home['standing']['home'])
         self.assertIsNone(home['standing']['away'])
+        self.assertIsNone(home['standing']['form'])
 
     def test_standing_is_none_when_no_standing_row_and_no_finished_matches(self):
         response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
@@ -1879,6 +1897,108 @@ class TeamTrendCacheTests(APITestCase):
         )
 
 
+class OrientHeadToHeadTests(APITestCase):
+    """Unit tests for `orient_head_to_head()`, isolated from the HTTP layer.
+
+    `HeadToHead.team1`/`team2` are stored by pk order (`run_headtohead`'s
+    convention: team1.pk < team2.pk), not by the CURRENT match's home/away
+    -- these cover both orientations directly against the model row.
+    """
+
+    def setUp(self):
+        self.team1 = Team.objects.create(name='Team One', short_name='TM1', tla='TM1')
+        self.team2 = Team.objects.create(name='Team Two', short_name='TM2', tla='TM2')
+
+    def test_returns_none_when_pair_does_not_match(self):
+        other_team = Team.objects.create(name='Team Three', short_name='TM3', tla='TM3')
+        row = HeadToHead.objects.create(team1=self.team1, team2=self.team2)
+
+        self.assertIsNone(orient_head_to_head(row, self.team1.id, other_team.id))
+
+    def test_unflipped_orientation_reports_correct_wins_and_goals(self):
+        row = HeadToHead.objects.create(
+            team1=self.team1, team2=self.team2,
+            total_matches=5, team1_wins=3, team2_wins=1, draws=1,
+            team1_goals=8, team2_goals=4,
+        )
+
+        result = orient_head_to_head(row, self.team1.id, self.team2.id)
+
+        self.assertEqual(result['home_wins'], 3)
+        self.assertEqual(result['away_wins'], 1)
+        self.assertEqual(result['draws'], 1)
+        self.assertEqual(result['total'], 5)
+        self.assertEqual(result['home_goals'], 8)
+        self.assertEqual(result['away_goals'], 4)
+        self.assertEqual(result['source'], 'official')
+
+    def test_flipped_orientation_reports_correct_home_away(self):
+        # Current fixture's home team is stored as team2 on the row.
+        row = HeadToHead.objects.create(
+            team1=self.team1, team2=self.team2,
+            total_matches=5, team1_wins=3, team2_wins=1, draws=1,
+            team1_goals=8, team2_goals=4,
+        )
+
+        result = orient_head_to_head(row, self.team2.id, self.team1.id)
+
+        self.assertEqual(result['home_wins'], 1)  # team2_wins
+        self.assertEqual(result['away_wins'], 3)  # team1_wins
+        self.assertEqual(result['draws'], 1)
+        self.assertEqual(result['home_goals'], 4)
+        self.assertEqual(result['away_goals'], 8)
+
+    def test_recent_matches_both_legacy_and_current_shapes_parse_without_crash(self):
+        recent = json.dumps([
+            {  # legacy shape: deleted calculate_head_to_head.py
+                'date': '2024-01-01', 'team1_venue': 'H',
+                'team1_score': 2, 'team2_score': 1, 'result': 'W1',
+                'competition': 'PL', 'season': 2023,
+            },
+            {  # current shape: api_football.py parse_head_to_head
+                'date': '2024-06-01T18:30:00+00:00', 'team1_venue': 'A',
+                'team1_score': 0, 'team2_score': 3, 'result': 'W2',
+                'league_name': 'Premier League', 'league_api_id': 39, 'season': 2024,
+            },
+        ])
+        row = HeadToHead.objects.create(team1=self.team1, team2=self.team2, recent_matches=recent)
+
+        result = orient_head_to_head(row, self.team1.id, self.team2.id)
+
+        self.assertEqual(len(result['recent']), 2)
+        first, second = result['recent']
+        self.assertEqual(first['date'], '2024-01-01')
+        self.assertEqual(first['home_team_id'], self.team1.id)
+        self.assertEqual(first['away_team_id'], self.team2.id)
+        self.assertEqual(first['home_score'], 2)
+        self.assertEqual(first['away_score'], 1)
+        self.assertEqual(second['date'], '2024-06-01T18:30:00+00:00')
+        self.assertEqual(second['home_team_id'], self.team2.id)
+        self.assertEqual(second['away_team_id'], self.team1.id)
+        self.assertEqual(second['home_score'], 3)
+        self.assertEqual(second['away_score'], 0)
+
+    def test_null_or_malformed_recent_matches_returns_empty_list(self):
+        row = HeadToHead.objects.create(team1=self.team1, team2=self.team2, recent_matches=None)
+        self.assertEqual(orient_head_to_head(row, self.team1.id, self.team2.id)['recent'], [])
+
+        row.recent_matches = 'not json{{'
+        row.save()
+        self.assertEqual(orient_head_to_head(row, self.team1.id, self.team2.id)['recent'], [])
+
+    def test_unknown_team1_venue_entry_is_skipped(self):
+        recent = json.dumps([
+            {'date': '2024-01-01', 'team1_venue': 'X', 'team1_score': 1, 'team2_score': 1},
+            {'date': '2024-02-01', 'team1_venue': 'H', 'team1_score': 2, 'team2_score': 0},
+        ])
+        row = HeadToHead.objects.create(team1=self.team1, team2=self.team2, recent_matches=recent)
+
+        result = orient_head_to_head(row, self.team1.id, self.team2.id)
+
+        self.assertEqual(len(result['recent']), 1)
+        self.assertEqual(result['recent'][0]['date'], '2024-02-01')
+
+
 class MatchDetailTests(APITestCase):
     def setUp(self):
         self.competition = Competition.objects.create(
@@ -2236,14 +2356,18 @@ class MatchDetailTests(APITestCase):
 
         self.assertEqual(response.status_code, 200)
         h2h = response.json()['head_to_head']
+        self.assertEqual(h2h['source'], 'computed')
         self.assertEqual(h2h['total'], 3)
         self.assertEqual(h2h['home_wins'], 1)
         self.assertEqual(h2h['away_wins'], 1)
         self.assertEqual(h2h['draws'], 1)
+        self.assertIsNone(h2h['home_goals'])
+        self.assertIsNone(h2h['away_goals'])
         self.assertEqual(len(h2h['recent']), 3)
         # Most recent first.
         self.assertEqual(h2h['recent'][0]['home_score'], 2)
         self.assertEqual(h2h['recent'][0]['away_score'], 0)
+        self.assertIn('key', h2h['recent'][0])
 
     def test_match_detail_head_to_head_empty_when_no_prior_meetings(self):
         match = Match.objects.create(
@@ -2257,8 +2381,48 @@ class MatchDetailTests(APITestCase):
 
         self.assertEqual(response.status_code, 200)
         h2h = response.json()['head_to_head']
+        self.assertEqual(h2h['source'], 'computed')
         self.assertEqual(h2h['total'], 0)
         self.assertEqual(h2h['recent'], [])
+
+    def test_match_detail_head_to_head_uses_official_row_when_present(self):
+        match = Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self.team_a, away_team=self.team_b,
+            utc_date=timezone.make_aware(datetime(2026, 8, 10, 15, 0)),
+            status='SCHEDULED',
+        )
+        HeadToHead.objects.create(
+            team1=self.team_a, team2=self.team_b,
+            total_matches=4, team1_wins=2, team2_wins=1, draws=1,
+            team1_goals=6, team2_goals=3,
+            recent_matches=json.dumps([
+                {'date': '2024-01-01T00:00:00+00:00', 'team1_venue': 'H', 'team1_score': 2, 'team2_score': 1},
+            ]),
+        )
+        # A local FINISHED Match between the same pair must NOT be blended
+        # in -- official and computed sources are never merged.
+        Match.objects.create(
+            competition=self.competition, season=2023,
+            home_team=self.team_b, away_team=self.team_a,
+            utc_date=timezone.make_aware(datetime(2025, 1, 1, 15, 0)),
+            status='FINISHED', home_score=9, away_score=9,
+        )
+
+        response = self.client.get(f'/api/matches/{match.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        h2h = response.json()['head_to_head']
+        self.assertEqual(h2h['source'], 'official')
+        self.assertEqual(h2h['total'], 4)
+        self.assertEqual(h2h['home_wins'], 2)
+        self.assertEqual(h2h['away_wins'], 1)
+        self.assertEqual(h2h['draws'], 1)
+        self.assertEqual(h2h['home_goals'], 6)
+        self.assertEqual(h2h['away_goals'], 3)
+        self.assertEqual(len(h2h['recent']), 1)
+        self.assertEqual(h2h['recent'][0]['home_team_id'], self.team_a.id)
+        self.assertEqual(h2h['recent'][0]['home_score'], 2)
 
     def test_match_detail_player_stats_grouped_by_side(self):
         match = Match.objects.create(
@@ -2626,12 +2790,13 @@ class FixtureContextTests(APITestCase):
         )
 
         # Baseline match-detail query cost (match+joins, incidents, predictions,
-        # head_to_head, player_stats = 5, unrelated to this PR) + 4
-        # adjacent-fixture queries (previous/next x home/away) + 1 standings
-        # lookup (both adjacent opponents share the current match's own
-        # competition+season here, so they collapse into a single query) + 1
-        # injuries lookup (SCHEDULED-only, design D5) = 11.
-        with self.assertNumQueries(11):
+        # head_to_head official-row lookup (no row here -> falls back to the
+        # computed query), player_stats = 6) + 4 adjacent-fixture queries
+        # (previous/next x home/away) + 1 standings lookup (both adjacent
+        # opponents share the current match's own competition+season here,
+        # so they collapse into a single query) + 1 injuries lookup
+        # (SCHEDULED-only, design D5) = 12.
+        with self.assertNumQueries(12):
             self.client.get(f'/api/matches/{self.target_match.id}/')
 
 
@@ -3015,6 +3180,61 @@ class TeamProfileTests(APITestCase):
         self.assertEqual(response.status_code, 200)
 
         self.assertEqual(len(bare_queries.captured_queries), len(venue_queries.captured_queries))
+
+
+class TeamProfileCoachTests(APITestCase):
+    """`TeamProfileSerializer.coach` — sourced from the `Coach` model."""
+
+    def setUp(self):
+        self.competition = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+        self.team = Team.objects.create(
+            name='Team A', short_name='TMA', tla='TMA', competition=self.competition,
+        )
+
+    def test_coach_present(self):
+        Coach.objects.create(
+            api_id=1, name='Pep Guardiola', nationality='Spain',
+            photo='https://example.com/pep.jpg', team=self.team,
+            tenure_start_date=date(2016, 7, 1),
+        )
+
+        response = self.client.get(f'/api/teams/{self.team.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['coach'], {
+            'name': 'Pep Guardiola',
+            'photo': 'https://example.com/pep.jpg',
+            'nationality': 'Spain',
+            'tenure_start_date': '2016-07-01',
+        })
+
+    def test_coach_null_when_no_coach_row(self):
+        response = self.client.get(f'/api/teams/{self.team.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.json()['coach'])
+
+    def test_coach_picks_newest_tenure_start_date_when_multiple_rows(self):
+        Coach.objects.create(
+            api_id=1, name='Old Coach', team=self.team, tenure_start_date=date(2010, 1, 1),
+        )
+        Coach.objects.create(
+            api_id=2, name='New Coach', team=self.team, tenure_start_date=date(2020, 1, 1),
+        )
+
+        response = self.client.get(f'/api/teams/{self.team.id}/')
+
+        self.assertEqual(response.json()['coach']['name'], 'New Coach')
+
+    def test_coach_picks_row_with_tenure_start_date_over_null_when_multiple_rows(self):
+        Coach.objects.create(api_id=1, name='No Tenure Coach', team=self.team, tenure_start_date=None)
+        Coach.objects.create(api_id=2, name='Dated Coach', team=self.team, tenure_start_date=date(2019, 1, 1))
+
+        response = self.client.get(f'/api/teams/{self.team.id}/')
+
+        self.assertEqual(response.json()['coach']['name'], 'Dated Coach')
 
 
 class PredictionsListTests(APITestCase):

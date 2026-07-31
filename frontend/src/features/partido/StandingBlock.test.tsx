@@ -11,6 +11,7 @@ const officialStanding: TendenciasStanding = {
   played: 18,
   home: { played: 9, win: 7, draw: 1, lose: 1, goals_for: 20, goals_against: 8 },
   away: { played: 9, win: 4, draw: 2, lose: 3, goals_for: 15, goals_against: 12 },
+  form: 'WWDLW',
   source: 'official',
 }
 
@@ -22,6 +23,7 @@ const computedStanding: TendenciasStanding = {
   played: null,
   home: null,
   away: null,
+  form: null,
   source: 'computed',
 }
 
@@ -56,6 +58,20 @@ describe('StandingBlock', () => {
     expect(screen.getByText('7°')).toBeInTheDocument()
     expect(screen.queryByText('Local')).not.toBeInTheDocument()
     expect(screen.queryByText('Visitante')).not.toBeInTheDocument()
+  })
+
+  it('renders form chips when the official standing has a form string', () => {
+    render(<StandingBlock standing={officialStanding} />)
+
+    expect(screen.getAllByText('W', { selector: 'span' })).toHaveLength(3)
+    expect(screen.getAllByText('D', { selector: 'span' })).toHaveLength(1)
+    expect(screen.getAllByText('L', { selector: 'span' })).toHaveLength(1)
+  })
+
+  it('renders no form chips when form is null', () => {
+    render(<StandingBlock standing={computedStanding} />)
+
+    expect(screen.queryByTestId('standing-form')).not.toBeInTheDocument()
   })
 
   it('renders the fallback message when there is no standing data', () => {

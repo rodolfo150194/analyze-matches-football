@@ -7,10 +7,11 @@ Endpoints principales:
 - /fixtures/headtohead - Historial COMPLETO de enfrentamientos directos
   entre dos equipos (todas las competiciones/temporadas que la API tenga
   registradas). get_head_to_head/parse_head_to_head se sincronizan via la
-  accion `headtohead` de sync_apifootball.py, que escribe el mismo modelo
-  `HeadToHead` que `calculate_head_to_head.py` (comando local, calcula
-  esto desde `Match` ya importados) -- la diferencia es que esta fuente no
-  depende de tener años de historial ya sincronizados localmente.
+  accion `headtohead` de sync_apifootball.py, que escribe el modelo
+  `HeadToHead` -- unica fuente de este modelo desde que se elimino el
+  comando local `calculate_head_to_head.py` (calculaba esto mismo desde
+  `Match` ya importados, pero dependia de tener años de historial ya
+  sincronizados localmente).
 - /fixtures/statistics - Estadísticas del partido (incluye xG)
 - /fixtures/events - Eventos del partido (goles, tarjetas, cambios, VAR)
 - /fixtures/lineups - Alineaciones (sin stats de rendimiento por jugador)
@@ -351,12 +352,12 @@ class APIFootball:
         """
         Historial COMPLETO de enfrentamientos directos entre dos equipos,
         directo desde API-Football (`/fixtures/headtohead`) -- a diferencia
-        de `calculate_head_to_head.py` (que calcula esto localmente
-        recorriendo `Match` rows ya importados), este endpoint no depende
-        de que la DB tenga años de historial importado para un par de
-        equipos: la API devuelve el historial oficial completo (todas las
-        competiciones/temporadas que tenga registradas), aunque este
-        proyecto solo haya importado un puñado de temporadas recientes.
+        del ya eliminado `calculate_head_to_head.py` (calculaba esto
+        localmente recorriendo `Match` rows ya importados), este endpoint
+        no depende de que la DB tenga años de historial importado para un
+        par de equipos: la API devuelve el historial oficial completo
+        (todas las competiciones/temporadas que tenga registradas), aunque
+        este proyecto solo haya importado un puñado de temporadas recientes.
 
         No se pasa `league`/`season` como filtro -- justamente se quiere el
         historial completo, no acotado a lo que localmente se sincronizo.
@@ -381,10 +382,11 @@ class APIFootball:
     def parse_head_to_head(fixtures, team1_api_id, team2_api_id, recent_limit=10):
         """
         Agrega la respuesta cruda de `get_head_to_head` en los mismos
-        totales que `calculate_head_to_head.py` calculaba localmente desde
-        `Match` (total_matches/team1_wins/team2_wins/draws/team1_goals/
-        team2_goals/recent_matches), pero sumando sobre TODO el historial
-        que la API conoce, no solo los partidos ya importados en esta DB.
+        totales que el ya eliminado `calculate_head_to_head.py` calculaba
+        localmente desde `Match` (total_matches/team1_wins/team2_wins/
+        draws/team1_goals/team2_goals/recent_matches), pero sumando sobre
+        TODO el historial que la API conoce, no solo los partidos ya
+        importados en esta DB.
 
         Solo cuentan los fixtures FINISHED (`fixture.status.short` en
         `_H2H_FINISHED_CODES`) -- un SCHEDULED/POSTPONED entre los dos
@@ -402,7 +404,8 @@ class APIFootball:
             team1_api_id: api_id que se considera "team1" en el resultado
             team2_api_id: api_id que se considera "team2" en el resultado
             recent_limit: cuantos partidos recientes incluir en
-                recent_matches (default 10, igual que calculate_head_to_head.py)
+                recent_matches (default 10, igual que el ya eliminado
+                calculate_head_to_head.py)
 
         Returns:
             dict con total_matches, team1_wins, team2_wins, draws,

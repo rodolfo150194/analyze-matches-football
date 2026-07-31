@@ -71,7 +71,10 @@ function makeMatch(overrides: Partial<MatchDetailFull> = {}): MatchDetailFull {
       odds_data: null,
     },
     half_time: null,
-    head_to_head: { home_wins: 0, draws: 0, away_wins: 0, total: 0, recent: [] },
+    head_to_head: {
+      source: 'computed', home_wins: 0, draws: 0, away_wins: 0, total: 0,
+      home_goals: null, away_goals: null, recent: [],
+    },
     player_stats: { home: [], away: [] },
     fixture_context: null,
     injuries: null,
