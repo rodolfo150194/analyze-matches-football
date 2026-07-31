@@ -288,7 +288,7 @@ describe('EquipoPage', () => {
   })
 
   it('renders the coach block when coach data is present', async () => {
-    mockedApiClient.mockResolvedValue(
+    mockHappyPath(
       makeTeam({
         coach: {
           name: 'Pep Guardiola',
@@ -307,7 +307,7 @@ describe('EquipoPage', () => {
   })
 
   it('shows a graceful empty state when coach is null', async () => {
-    mockedApiClient.mockResolvedValue(makeTeam({ coach: null }))
+    mockHappyPath(makeTeam({ coach: null }))
 
     renderEquipoPage()
 
