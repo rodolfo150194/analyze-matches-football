@@ -150,9 +150,17 @@ class Command(BaseCommand):
             return player_cache[api_id]
 
         objs = []
+        seen_player_ids = set()
         for row in lineup_rows:
             player = get_player(row['player_api_id'])
             if player is None:
+                continue
+
+            if player.id in seen_player_ids:
+                # API-Football a veces repite el mismo player_api_id en
+                # startXI y substitutes para el mismo partido (visto en
+                # Super Lig turca) -- nos quedamos con la primera aparicion
+                # para no violar el unique (match, player).
                 continue
 
             team = get_team(row['team_api_id'])
@@ -169,6 +177,7 @@ class Command(BaseCommand):
                 started, substitute = False, True
                 minutes_played = total_minutes - sub_on_time[player.id]
 
+            seen_player_ids.add(player.id)
             objs.append(MatchPlayerStats(
                 match=match,
                 player=player,
