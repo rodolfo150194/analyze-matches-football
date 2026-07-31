@@ -12,7 +12,7 @@ from rest_framework import serializers
 from predictions.api.services import _fixture_context
 from predictions.models import (
     Competition, Match, MatchIncident, MatchInjury, MatchOdds, MatchOddsApiFootball,
-    MatchPlayerStats, Player, Prediction, Team, TeamStats,
+    MatchPlayerStats, Player, PlayerStats, Prediction, Team, TeamStats,
 )
 
 
@@ -417,6 +417,33 @@ class PlayerMiniSerializer(serializers.ModelSerializer):
     class Meta:
         model = Player
         fields = ['id', 'name', 'short_name', 'position', 'photo']
+
+
+class PlayerSeasonStatsSerializer(serializers.ModelSerializer):
+    """One season-aggregate `PlayerStats` row, for `TeamViewSet.player_stats`.
+
+    Explicit `Meta.fields` allowlist (design D1), not `Meta.exclude` — the
+    sync writer (`sync_apifootball.py`) only ever populates these 26 stat
+    fields; an allowlist can't silently expose a future model field the way
+    `exclude` would. `saves`/`goals_conceded`/`pens_saved` pass through as
+    `None` for outfield players rather than being coerced to `0`.
+    """
+
+    player = PlayerMiniSerializer(read_only=True)
+
+    class Meta:
+        model = PlayerStats
+        fields = [
+            'id', 'season', 'player',
+            'matches_played', 'minutes_played', 'starts',
+            'goals', 'assists', 'penalties_scored', 'penalties_attempted',
+            'shots_total', 'shots_on_target', 'shot_accuracy_pct',
+            'passes_attempted', 'key_passes', 'pass_completion_pct',
+            'tackles', 'interceptions', 'blocks',
+            'dribbles_attempted', 'dribbles_completed', 'dribble_success_pct',
+            'fouls_committed', 'fouls_drawn', 'yellow_cards', 'red_cards',
+            'saves', 'goals_conceded', 'pens_saved',
+        ]
 
 
 class TeamProfileSerializer(serializers.ModelSerializer):

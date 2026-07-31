@@ -9,7 +9,7 @@ so the computed queries stay thin and independently testable.
 from django.db.models import Q
 from django.utils import timezone
 
-from predictions.models import Match, MatchPlayerStats, Standing, TeamStats, TeamTrend
+from predictions.models import Match, MatchPlayerStats, PlayerStats, Standing, TeamStats, TeamTrend
 from predictions.views import calculate_standings
 
 
@@ -96,6 +96,22 @@ def current_team_stats(team):
     return TeamStats.objects.filter(
         team=team, competition=competition, season=season,
     ).order_by('-calculated_at').first()
+
+
+def team_player_season_stats(team, season):
+    """`PlayerStats` rows for `team`'s `season`, ordered by minutes played descending.
+
+    Scoped to `team` + `team.competition_id` + `season` (design D5) -- a
+    player's row from a different team, competition, or season never
+    appears, even for a player transferred mid-season. Returns `.none()`
+    when `team` has no competition to scope by.
+    """
+    if team.competition_id is None:
+        return PlayerStats.objects.none()
+
+    return PlayerStats.objects.filter(
+        team=team, competition_id=team.competition_id, season=season,
+    ).select_related('player').order_by('-minutes_played', 'player__name')
 
 
 # --- Tendencias ("trends" filter, Home/Calendario) ----------------------
