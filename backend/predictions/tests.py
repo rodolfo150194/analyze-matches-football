@@ -1441,7 +1441,7 @@ class SyncScheduledNormalizerChainTest(TestCase):
         names = [c.args[0] for c in self.mock_call_command.call_args_list]
         self.assertEqual(names, [
             'normalize_match_odds', 'normalize_match_injuries', 'normalize_match_events',
-            'normalize_match_lineups', 'normalize_match_players',
+            'normalize_match_lineups', 'normalize_match_players', 'sync_pre_match_lineups',
         ])
 
     @override_settings(SYNC_SEASON='2024', NORMALIZE_PLAYERS_LOOKBACK_DAYS=3)
@@ -1473,15 +1473,15 @@ class SyncScheduledNormalizerChainTest(TestCase):
         names = [c.args[0] for c in self.mock_call_command.call_args_list]
         self.assertEqual(names, [
             'normalize_match_odds', 'normalize_match_injuries', 'normalize_match_events',
-            'normalize_match_lineups', 'normalize_match_players',
+            'normalize_match_lineups', 'normalize_match_players', 'sync_pre_match_lineups',
         ])
         self.mock_cmd._refresh_trends.assert_called_once()
 
     @override_settings(SYNC_SEASON='2024')
-    def test_dry_run_forwarded_to_all_five_normalizers_and_skips_trend_refresh(self):
+    def test_dry_run_forwarded_to_all_six_normalizers_and_skips_trend_refresh(self):
         call_command('sync_scheduled', '--dry-run')
 
-        self.assertEqual(len(self.mock_call_command.call_args_list), 5)
+        self.assertEqual(len(self.mock_call_command.call_args_list), 6)
         for call in self.mock_call_command.call_args_list:
             self.assertEqual(call.kwargs['dry_run'], True)
         self.mock_cmd._refresh_trends.assert_not_called()
