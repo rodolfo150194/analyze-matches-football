@@ -48,3 +48,41 @@ export interface TeamProfile {
   squad: SquadPlayer[]
   venue: TeamVenue | null
 }
+
+/**
+ * One season-aggregate row from `GET /api/teams/:id/player-stats/`.
+ * `PlayerSeasonStatsSerializer` exposes exactly the 26 fields the sync
+ * writer populates — `saves`/`goals_conceded`/`pens_saved` are `null` for
+ * outfield players, never `0`.
+ */
+export interface SeasonPlayerStats {
+  id: number
+  season: number
+  player: SquadPlayer
+  matches_played: number
+  minutes_played: number
+  starts: number
+  goals: number
+  assists: number
+  penalties_scored: number
+  penalties_attempted: number
+  shots_total: number
+  shots_on_target: number
+  shot_accuracy_pct: number
+  passes_attempted: number
+  key_passes: number
+  pass_completion_pct: number
+  tackles: number
+  interceptions: number
+  blocks: number
+  dribbles_attempted: number
+  dribbles_completed: number
+  dribble_success_pct: number
+  fouls_committed: number
+  fouls_drawn: number
+  yellow_cards: number
+  red_cards: number
+  saves: number | null
+  goals_conceded: number | null
+  pens_saved: number | null
+}
