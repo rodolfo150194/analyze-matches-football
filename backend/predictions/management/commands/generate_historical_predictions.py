@@ -3,14 +3,15 @@ Generate Historical Predictions Command
 Creates predictions for past matches using the trained model
 This enables backtesting with real match data
 """
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.db.models import Q
 from django.utils import timezone
 from datetime import datetime, timedelta, time
 from predictions.models import Match, Prediction, Competition
 from predictions.ml.predictor import EnhancedPredictor
 from predictions.ml.enhanced_features import EnhancedFeatureEngineer
-import os
+from predictions.ml import model_store
+from predictions.ml.model_store import ModelStoreError
 from decimal import Decimal
 
 
@@ -84,19 +85,11 @@ class Command(BaseCommand):
         self.stdout.write("\nLoading trained model...")
         predictor = EnhancedPredictor()
 
-        model_path = 'predictions/ml/enhanced_models.pkl'
-        if not os.path.exists(model_path):
-            self.stdout.write(self.style.ERROR(f"\n[ERROR] Model file not found: {model_path}"))
-            self.stdout.write(self.style.WARNING("\nYou need to train the model first:"))
-            self.stdout.write("  python manage.py train_models --competitions PL,PD,BL1,SA,FL1 --seasons 2020,2021,2022,2023,2024")
-            return
-
         try:
-            predictor.load_models(model_path)
+            predictor.load_models(str(model_store.live_model_path()))
             self.stdout.write(self.style.SUCCESS("[OK] Model loaded successfully"))
-        except Exception as e:
-            self.stdout.write(self.style.ERROR(f"\n[ERROR] Error loading model: {str(e)}"))
-            return
+        except ModelStoreError as e:
+            raise CommandError(str(e))
 
         # Build query filters
         filters = Q(status='FINISHED') & Q(utc_date__gte=start_date) & Q(utc_date__lte=end_date)

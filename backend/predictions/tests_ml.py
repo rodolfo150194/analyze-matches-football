@@ -12,10 +12,14 @@ fixtures use `DummyClassifier`.
 """
 
 import os
+import shutil
 import tempfile
 from datetime import datetime, timedelta
+from pathlib import Path
 
-from django.test import SimpleTestCase, TestCase
+from django.core.management import call_command
+from django.core.management.base import CommandError
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 
 from predictions.ml.enhanced_features import EnhancedFeatureEngineer
@@ -346,3 +350,274 @@ class SaveLoadRoundtripTests(SimpleTestCase):
             list(reloaded.models['result'].predict([[0], [1]])),
             list(dummy.predict([[0], [1]])),
         )
+
+
+class _FakePredictor:
+    """Minimal stand-in for EnhancedPredictor for model_store tests: only
+    needs `save_models(path)` + the attributes model_store reads."""
+
+    def __init__(self, training_results=None, training_window=None):
+        self.training_results = training_results or {}
+        self.training_window = training_window
+
+    def save_models(self, path):
+        Path(path).write_bytes(b'fake-pickle-bytes')
+
+
+class ModelStoreTests(SimpleTestCase):
+    """Task 2.2: model_store save/list/promote/purge/pointer-resolution
+    against a throwaway ML_MODELS_DIR. No DB needed."""
+
+    databases = []
+
+    def setUp(self):
+        self.tmpdir = Path(tempfile.mkdtemp())
+        self._override = override_settings(ML_MODELS_DIR=self.tmpdir)
+        self._override.enable()
+        self.addCleanup(self._override.disable)
+        self.addCleanup(shutil.rmtree, self.tmpdir, ignore_errors=True)
+
+    def test_save_version_then_list_versions_newest_first(self):
+        from predictions.ml import model_store
+
+        v1 = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2023])
+        v2 = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2024])
+
+        versions = [m['version'] for m in model_store.list_versions()]
+        self.assertEqual(versions, sorted([v1, v2], reverse=True))
+
+    def test_live_model_path_raises_model_not_promoted_with_no_pointer(self):
+        from predictions.ml import model_store
+
+        with self.assertRaises(model_store.ModelNotPromoted):
+            model_store.live_model_path()
+
+    def test_promote_then_live_model_path_resolves(self):
+        from predictions.ml import model_store
+
+        version = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2023])
+        model_store.promote(version)
+
+        self.assertEqual(model_store.promoted_version(), version)
+        self.assertEqual(model_store.live_model_path().name, f'model_{version}.pkl')
+
+    def test_purge_keeps_newest_3_and_promoted_even_if_older(self):
+        from predictions.ml import model_store
+
+        v1 = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2020])
+        model_store.promote(v1)
+        v2 = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2021])
+        v3 = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2022])
+        v4 = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2023])
+        v5 = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2024])
+
+        remaining = {m['version'] for m in model_store.list_versions()}
+        # Newest 3 (v3, v4, v5) plus the promoted v1, even though v1 and v2
+        # are both older than the newest-3 cutoff -- only v2 gets purged.
+        self.assertEqual(remaining, {v1, v3, v4, v5})
+        self.assertNotIn(v2, remaining)
+        # Promoted version's artifact must still exist on disk.
+        self.assertTrue(model_store.live_model_path().exists())
+
+    def test_atomic_pointer_rewrite_leaves_no_tmp_file_and_resolves_correctly(self):
+        from predictions.ml import model_store
+
+        v1 = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2023])
+        v2 = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2024])
+
+        model_store.promote(v1)
+        model_store.promote(v2)
+
+        self.assertEqual(model_store.promoted_version(), v2)
+        tmp_files = list(self.tmpdir.glob('*.tmp'))
+        self.assertEqual(tmp_files, [])
+
+    def test_version_regex_rejects_traversal(self):
+        from predictions.ml.model_store import VERSION_RE
+
+        self.assertIsNone(VERSION_RE.match('../../etc/passwd'))
+        self.assertIsNone(VERSION_RE.match('/abs/path'))
+        self.assertIsNone(VERSION_RE.match('20260731T101500Z/../x'))
+        self.assertIsNone(VERSION_RE.match('20260731T101500Z' + os.sep + 'x'))
+        self.assertIsNotNone(VERSION_RE.match('20260731T101500Z'))
+
+    def test_pointer_with_bogus_version_raises_unknown_version(self):
+        from predictions.ml import model_store
+
+        pointer = self.tmpdir / 'current.json'
+        pointer.write_text('{"version": "../../etc/passwd"}')
+
+        with self.assertRaises(model_store.UnknownVersion):
+            model_store.live_model_path()
+
+
+class CallSiteTests(TestCase):
+    """Phase 3 (tasks 3.1/3.3): the 4 live-model-loading commands resolve
+    exclusively through model_store and fail closed (non-zero exit / raised
+    error) when no promoted pointer exists -- never a silent no-op."""
+
+    def setUp(self):
+        self.tmpdir = Path(tempfile.mkdtemp())
+        self._override = override_settings(ML_MODELS_DIR=self.tmpdir)
+        self._override.enable()
+        self.addCleanup(self._override.disable)
+        self.addCleanup(shutil.rmtree, self.tmpdir, ignore_errors=True)
+
+    def _make_competition_with_matches(self, code, n=120, status='FINISHED', days_future=None):
+        competition = Competition.objects.create(code=code, name=f'League {code}', country='Testland')
+        team_a = Team.objects.create(api_id=hash(code) % 100000 + 1, name=f'{code} A', short_name='A', tla=f'{code}A'[:3])
+        team_b = Team.objects.create(api_id=hash(code) % 100000 + 2, name=f'{code} B', short_name='B', tla=f'{code}B'[:3])
+        base = timezone.make_aware(datetime(2024, 1, 1))
+        if days_future is not None:
+            base = timezone.now() + timedelta(days=days_future)
+        Match.objects.bulk_create([
+            Match(
+                competition=competition, season=2024, home_team=team_a, away_team=team_b,
+                utc_date=base + timedelta(days=i), status=status,
+                home_score=1 if status == 'FINISHED' else None,
+                away_score=0 if status == 'FINISHED' else None,
+            )
+            for i in range(n)
+        ])
+        return competition
+
+    def test_train_models_saves_version_without_promoting(self):
+        from unittest import mock
+
+        self._make_competition_with_matches('TM1', n=120)
+
+        # train_models.py imports EnhancedPredictor lazily inside handle(), so
+        # the patch target is the source module, not the command module.
+        with mock.patch('predictions.ml.predictor.EnhancedPredictor') as MockPredictor:
+            instance = MockPredictor.return_value
+            instance.train.return_value = {}
+            instance.training_results = {}
+            instance.training_window = None
+            instance.save_models.side_effect = lambda path: Path(path).write_bytes(b'fake')
+
+            from io import StringIO
+            out = StringIO()
+            call_command('train_models', competitions='TM1', seasons='2024', stdout=out)
+
+        output = out.getvalue()
+        self.assertIn('Not promoted', output)
+
+        from predictions.ml import model_store
+        self.assertIsNone(model_store.promoted_version())
+        self.assertEqual(len(model_store.list_versions()), 1)
+
+    def test_predict_ml_method_fails_closed_with_no_promoted_model(self):
+        self._make_competition_with_matches('TM2', n=1, status='SCHEDULED', days_future=1)
+
+        with self.assertRaises(CommandError):
+            call_command('predict', days=7, competitions='TM2', method='ml')
+
+    def test_predict_ensemble_method_fails_closed_with_no_promoted_model(self):
+        self._make_competition_with_matches('TM3', n=1, status='SCHEDULED', days_future=1)
+
+        with self.assertRaises(CommandError):
+            call_command('predict', days=7, competitions='TM3', method='ensemble')
+
+    def test_ensemble_predictor_init_fails_closed_with_no_promoted_model(self):
+        from predictions.ml.ensemble import EnsemblePredictor
+        from predictions.ml.model_store import ModelNotPromoted
+
+        with self.assertRaises(ModelNotPromoted):
+            EnsemblePredictor()
+
+    def test_generate_historical_predictions_fails_closed_with_no_promoted_model(self):
+        with self.assertRaises(CommandError):
+            call_command('generate_historical_predictions')
+
+
+class PromoteModelTests(TestCase):
+    """Task 4.1: promote_model --list / --version / --adopt-legacy."""
+
+    def setUp(self):
+        self.tmpdir = Path(tempfile.mkdtemp())
+        self._override = override_settings(ML_MODELS_DIR=self.tmpdir)
+        self._override.enable()
+        self.addCleanup(self._override.disable)
+        self.addCleanup(shutil.rmtree, self.tmpdir, ignore_errors=True)
+
+    def test_list_shows_versions_and_is_live_flag(self):
+        from io import StringIO
+
+        from predictions.ml import model_store
+
+        promoted = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2023])
+        model_store.promote(promoted)
+        other = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2024])
+
+        out = StringIO()
+        call_command('promote_model', list=True, stdout=out)
+        output = out.getvalue()
+
+        self.assertIn(promoted, output)
+        self.assertIn(other, output)
+        promoted_line = next(line for line in output.splitlines() if promoted in line)
+        other_line = next(line for line in output.splitlines() if other in line)
+        self.assertIn('live', promoted_line)
+        self.assertNotIn('live', other_line)
+
+    def test_promote_version_flag_promotes_target_version(self):
+        from predictions.ml import model_store
+
+        v1 = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2023])
+        v2 = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2024])
+
+        call_command('promote_model', promote_version=v1)
+        self.assertEqual(model_store.promoted_version(), v1)
+
+        call_command('promote_model', promote_version=v2)
+        self.assertEqual(model_store.promoted_version(), v2)
+
+    def test_adopt_legacy_registers_as_new_version_with_null_window_and_promotes(self):
+        legacy_path = self.tmpdir.parent / 'legacy_source.pkl'
+        legacy_path.write_bytes(b'legacy-pickle-bytes')
+        self.addCleanup(legacy_path.unlink, missing_ok=True)
+
+        from io import StringIO
+
+        out = StringIO()
+        call_command('promote_model', adopt_legacy=str(legacy_path), stdout=out)
+
+        from predictions.ml import model_store
+
+        live = model_store.promoted_version()
+        self.assertIsNotNone(live)
+        meta = model_store.read_meta(live)
+        self.assertEqual(meta['source'], 'adopt-legacy')
+        self.assertIsNone(meta['window'])
+        self.assertIn('Adopted', out.getvalue())
+
+    def test_adopt_legacy_preserves_model_predictions_after_adoption(self):
+        """Spec scenario: 'predict output is unchanged' after adoption --
+        proven at the artifact level: the adopted model reloads through the
+        new resolver with byte-identical predictions to the original."""
+        from sklearn.dummy import DummyClassifier
+
+        dummy = DummyClassifier(strategy='most_frequent')
+        dummy.fit([[0], [1]], [0, 1])
+
+        original = EnhancedPredictor()
+        original.models = {'result': dummy}
+        original.stats = {'avg_total_goals': 2.5}
+        original.training_results = {}
+
+        legacy_path = self.tmpdir.parent / 'legacy_source2.pkl'
+        original.save_models(str(legacy_path))
+        self.addCleanup(legacy_path.unlink, missing_ok=True)
+
+        call_command('promote_model', adopt_legacy=str(legacy_path))
+
+        from predictions.ml import model_store
+
+        reloaded = EnhancedPredictor()
+        reloaded.load_models(str(model_store.live_model_path()))
+
+        self.assertEqual(
+            list(reloaded.models['result'].predict([[0], [1]])),
+            list(dummy.predict([[0], [1]])),
+        )
+        self.assertEqual(reloaded.stats, original.stats)

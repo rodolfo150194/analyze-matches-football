@@ -29,6 +29,14 @@ db.sqlite3.backup*
 predictions/ml/*.pkl
 *.pkl
 
+# model_store versioned artifacts (backend/ml_models/, settings.ML_MODELS_DIR):
+# operator-managed on the deploy volume, not checked into git. Keep the
+# placeholder so the image dir (and the named volume's initial ownership)
+# exists -- see DEPLOYMENT.md.
+ml_models/*.pkl
+ml_models/*.json
+!ml_models/.gitkeep
+
 # Temporary scripts and utilities
 analyze_data.py
 check_*.py

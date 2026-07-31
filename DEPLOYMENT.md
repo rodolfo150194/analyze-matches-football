@@ -106,12 +106,63 @@ python manage.py consolidate_teams_fuzzy --threshold 95
 # Calculate statistics
 python manage.py calculate_stats --competitions PL,PD,BL1,SA,FL1 --force
 
-# Train ML models
+# Train ML models (writes a new version, does NOT promote it -- see next section)
 python manage.py train_models --competitions PL,PD,BL1,SA,FL1 --seasons 2023,2024
+
+# Promote a version before predict/generate_historical_predictions will work --
+# these commands fail closed with no promoted model (see "ML Model Storage
+# Migration" below for the one-time legacy-adoption bridge)
+python manage.py promote_model --list
+python manage.py promote_model --promote-version <version>
 
 # Generate predictions
 python manage.py predict --days 7 --competitions PL,PD,BL1,SA,FL1
 ```
+
+## ML Model Storage Migration (models_volume)
+
+`predictions/ml/model_store.py` versions every trained artifact under
+`ML_MODELS_DIR` (`backend/ml_models/` in the container) with a `current.json`
+pointer tracking the "live" version. `predict`, `train_models`, the ensemble
+predictor, and `generate_historical_predictions` all resolve the model
+exclusively through this pointer and **fail closed** (non-zero exit, no
+silent fallback) when nothing is promoted.
+
+Adding `models_volume` to `docker-compose.yml` forces a container recreate
+that **destroys any `.pkl` currently living inside the old container
+filesystem**. Do this in order on first rollout of this change:
+
+1. **Before deploying**, back up the current in-container model:
+   ```bash
+   docker compose exec web cat /app/predictions/ml/enhanced_models.pkl > ~/model_backup.pkl
+   ```
+   Verify the file is non-empty. If this fails, the model is already gone and
+   step 5 below is mandatory.
+2. Deploy this change (compose + code).
+3. Copy the backup into the new volume and adopt it as the initial promoted
+   version -- a single, explicit, audited command, not automatic:
+   ```bash
+   docker cp ~/model_backup.pkl web:/app/ml_models/legacy.pkl
+   docker compose exec web python manage.py promote_model --adopt-legacy /app/ml_models/legacy.pkl
+   ```
+4. Verify:
+   ```bash
+   docker compose exec web python manage.py promote_model --list   # one live version
+   docker compose exec web python manage.py predict --days 1        # succeeds
+   ```
+   Restart both `web` and `scheduler` and confirm the promoted version
+   survives and both containers agree on it (`promote_model --list` in each).
+5. **Only if step 1 or 3 failed** (no backup available): train and force-promote
+   a fresh baseline instead of adopting a legacy artifact:
+   ```bash
+   docker compose exec web python manage.py train_models --competitions PL,PD,BL1,SA,FL1 --seasons 2023,2024
+   docker compose exec web python manage.py promote_model --promote-version <new-version>
+   ```
+
+**Rollback**: revert this change (code reads the legacy path again) **and**
+`docker cp ~/model_backup.pkl web:/app/predictions/ml/enhanced_models.pkl`.
+Keep `~/model_backup.pkl` for at least one release cycle -- step 1 is not
+optional.
 
 ## Database Options
 

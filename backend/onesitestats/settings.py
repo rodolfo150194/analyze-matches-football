@@ -205,6 +205,12 @@ LOGOUT_REDIRECT_URL = '/login/'
 # error and skips the tick instead of crashing).
 SYNC_SEASON = os.getenv('SYNC_SEASON')
 
+# Versioned ML model storage root (predictions/ml/model_store.py). Defaults to
+# a directory inside the repo for local dev; in Docker this is overridden to a
+# path backed by the `models_volume` named volume so artifacts and the
+# promoted pointer survive container rebuilds (sdd/ml-pipeline-safety-net).
+ML_MODELS_DIR = Path(os.environ.get('ML_MODELS_DIR', BASE_DIR / 'ml_models'))
+
 # Console logging so match-detail and Sofascore fetches (predictions.api.views,
 # predictions.sofascore_api) are visible in real time, e.g. via `docker logs`.
 LOGGING = {
