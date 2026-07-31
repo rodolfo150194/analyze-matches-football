@@ -86,9 +86,48 @@ export interface MomentumGraph {
   graphPoints: MomentumPoint[]
 }
 
+export type ShotOutcome = 'goal' | 'save' | 'miss' | 'block' | 'post'
+
+export interface ShotCoordinates {
+  x: number
+  y: number
+  z?: number
+}
+
+export interface ShotPlayer {
+  name: string
+  shortName?: string
+  position?: string
+  jerseyNumber?: string
+}
+
+/** Raw SofaScore `/event/{id}/shotmap` entry, passed through untouched by
+ *  `MatchDetailSerializer.get_advanced_data`. `shotType`/`situation`/`bodyPart`
+ *  are lowercase raw strings with no verified closed enum, so they stay open
+ *  unions — unknown values must still render (proposal edge case). Coordinates
+ *  are shooter-relative (target goal always at x=0) per verified DB sample —
+ *  `projectShot` in shotmap.ts converts to absolute pitch position. */
+export interface Shot {
+  id: number
+  player: ShotPlayer
+  isHome: boolean
+  shotType: ShotOutcome | (string & {})
+  situation?: string
+  bodyPart?: string
+  playerCoordinates: ShotCoordinates
+  goalMouthCoordinates?: ShotCoordinates
+  time: number
+  addedTime?: number
+}
+
+export interface ShotmapData {
+  shotmap: Shot[]
+}
+
 export interface AdvancedData {
   momentum_graph: MomentumGraph | null
   best_players: BestPlayers | null
+  shotmap_data: ShotmapData | null
   [key: string]: unknown
 }
 
