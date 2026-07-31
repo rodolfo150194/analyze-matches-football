@@ -561,15 +561,19 @@ class PromoteModelTests(TestCase):
         self.assertNotIn('live', other_line)
 
     def test_promote_version_flag_promotes_target_version(self):
+        """Neither v1 nor v2 has a recorded comparison, so each promotion
+        goes through the Phase 7 gate via --force --reason -- this test
+        only asserts --promote-version targets the right version, the gate
+        itself is covered in depth by PromoteGateTests."""
         from predictions.ml import model_store
 
         v1 = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2023])
         v2 = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2024])
 
-        call_command('promote_model', promote_version=v1)
+        call_command('promote_model', promote_version=v1, force=True, reason='bootstrap, no comparison yet')
         self.assertEqual(model_store.promoted_version(), v1)
 
-        call_command('promote_model', promote_version=v2)
+        call_command('promote_model', promote_version=v2, force=True, reason='bootstrap, no comparison yet')
         self.assertEqual(model_store.promoted_version(), v2)
 
     def test_adopt_legacy_registers_as_new_version_with_null_window_and_promotes(self):
@@ -621,3 +625,397 @@ class PromoteModelTests(TestCase):
             list(dummy.predict([[0], [1]])),
         )
         self.assertEqual(reloaded.stats, original.stats)
+
+
+class CompareModelsTests(TestCase):
+    """Phase 6 (tasks 6.1/6.2): pure `decide()` verdict table plus the
+    `compare_models` command's window guard, sidecar write, and exit codes.
+
+    Window mismatch (test 6.1's "differing window" cases) verdicts
+    INCOMPARABLE rather than falling back to backtest ROI: `backtest.py`'s
+    ROI simulation reads already-persisted `Prediction` rows tied to
+    whichever model is currently live -- there is no data path to a
+    *candidate* model's ROI without generating predictions for it first
+    (a new capability, out of scope for this PR; see design's own
+    "out of scope here" note on `--backtest-summary`). INCOMPARABLE is the
+    "no verdict" outcome for this case.
+    """
+
+    def setUp(self):
+        self.tmpdir = Path(tempfile.mkdtemp())
+        self._override = override_settings(ML_MODELS_DIR=self.tmpdir)
+        self._override.enable()
+        self.addCleanup(self._override.disable)
+        self.addCleanup(shutil.rmtree, self.tmpdir, ignore_errors=True)
+
+    def _live_meta(self, **overrides):
+        meta = {
+            'window': {'competitions': ['PL'], 'seasons': [2023],
+                       'test_start': '2023-06-01', 'test_end': '2023-08-01'},
+            'metrics': {'result': {'accuracy': 0.52, 'log_loss': 0.90, 'brier': 0.60, 'rps': 0.20}},
+        }
+        meta.update(overrides)
+        return meta
+
+    def _save(self, metrics, window, competitions=('PL',), seasons=(2023,)):
+        from predictions.ml import model_store
+
+        return model_store.save_version(
+            _FakePredictor(training_results=metrics, training_window=window),
+            competitions=list(competitions), seasons=list(seasons),
+        )
+
+    # --- Task 6.1: pure decide() ---
+
+    def test_decide_pass_when_candidate_metrics_improve(self):
+        from predictions.management.commands.compare_models import decide
+
+        candidate = self._live_meta(metrics={'result': {'accuracy': 0.55, 'log_loss': 0.85, 'brier': 0.55, 'rps': 0.18}})
+        result = decide(candidate, self._live_meta())
+        self.assertEqual(result['verdict'], 'PASS')
+
+    def test_decide_pass_at_exact_2_percent_boundary(self):
+        from predictions.management.commands.compare_models import decide
+
+        # live log_loss=0.90; 0.90 * 1.02 = 0.918 is exactly 2% worse -- must
+        # still PASS (the gate trips on strictly-greater-than 2%).
+        candidate = self._live_meta(metrics={'result': {'accuracy': 0.52, 'log_loss': 0.918, 'brier': 0.60, 'rps': 0.20}})
+        result = decide(candidate, self._live_meta())
+        self.assertEqual(result['verdict'], 'PASS')
+
+    def test_decide_fail_when_log_loss_worsens_beyond_2_percent(self):
+        from predictions.management.commands.compare_models import decide
+
+        candidate = self._live_meta(metrics={'result': {'accuracy': 0.52, 'log_loss': 0.919, 'brier': 0.60, 'rps': 0.20}})
+        result = decide(candidate, self._live_meta())
+        self.assertEqual(result['verdict'], 'FAIL')
+
+    def test_decide_fail_when_brier_worsens_beyond_2_percent(self):
+        from predictions.management.commands.compare_models import decide
+
+        candidate = self._live_meta(metrics={'result': {'accuracy': 0.52, 'log_loss': 0.90, 'brier': 0.613, 'rps': 0.20}})
+        result = decide(candidate, self._live_meta())
+        self.assertEqual(result['verdict'], 'FAIL')
+
+    def test_decide_fail_when_rps_worsens_beyond_2_percent(self):
+        from predictions.management.commands.compare_models import decide
+
+        candidate = self._live_meta(metrics={'result': {'accuracy': 0.52, 'log_loss': 0.90, 'brier': 0.60, 'rps': 0.205}})
+        result = decide(candidate, self._live_meta())
+        self.assertEqual(result['verdict'], 'FAIL')
+
+    def test_decide_pass_when_only_advisory_market_worsens(self):
+        """Design D5: the gate only looks at `result.log_loss/brier/rps`.
+        Other markets (and `result.accuracy`) are advisory-only deltas."""
+        from predictions.management.commands.compare_models import decide
+
+        live = self._live_meta(metrics={
+            'result': {'accuracy': 0.52, 'log_loss': 0.90, 'brier': 0.60, 'rps': 0.20},
+            'over_25': {'accuracy': 0.60, 'log_loss': 0.65, 'brier': 0.22, 'rps': 0.0},
+        })
+        candidate = self._live_meta(metrics={
+            'result': {'accuracy': 0.30, 'log_loss': 0.90, 'brier': 0.60, 'rps': 0.20},
+            'over_25': {'accuracy': 0.40, 'log_loss': 1.20, 'brier': 0.50, 'rps': 0.0},
+        })
+        result = decide(candidate, live)
+        self.assertEqual(result['verdict'], 'PASS')
+        self.assertIn('over_25', result['deltas'])
+
+    def test_decide_incomparable_when_candidate_window_is_null(self):
+        from predictions.management.commands.compare_models import decide
+
+        candidate = self._live_meta(window=None)
+        result = decide(candidate, self._live_meta())
+        self.assertEqual(result['verdict'], 'INCOMPARABLE')
+
+    def test_decide_incomparable_when_live_window_is_null(self):
+        from predictions.management.commands.compare_models import decide
+
+        result = decide(self._live_meta(), self._live_meta(window=None))
+        self.assertEqual(result['verdict'], 'INCOMPARABLE')
+
+    def test_decide_incomparable_when_competitions_differ(self):
+        from predictions.management.commands.compare_models import decide
+
+        candidate = self._live_meta(window={'competitions': ['PD'], 'seasons': [2023],
+                                             'test_start': '2023-06-01', 'test_end': '2023-08-01'})
+        result = decide(candidate, self._live_meta())
+        self.assertEqual(result['verdict'], 'INCOMPARABLE')
+
+    def test_decide_incomparable_when_seasons_differ(self):
+        from predictions.management.commands.compare_models import decide
+
+        candidate = self._live_meta(window={'competitions': ['PL'], 'seasons': [2024],
+                                             'test_start': '2023-06-01', 'test_end': '2023-08-01'})
+        result = decide(candidate, self._live_meta())
+        self.assertEqual(result['verdict'], 'INCOMPARABLE')
+
+    def test_decide_incomparable_when_test_start_differs(self):
+        from predictions.management.commands.compare_models import decide
+
+        candidate = self._live_meta(window={'competitions': ['PL'], 'seasons': [2023],
+                                             'test_start': '2023-07-01', 'test_end': '2023-08-01'})
+        result = decide(candidate, self._live_meta())
+        self.assertEqual(result['verdict'], 'INCOMPARABLE')
+
+    def test_decide_incomparable_when_test_end_differs(self):
+        from predictions.management.commands.compare_models import decide
+
+        candidate = self._live_meta(window={'competitions': ['PL'], 'seasons': [2023],
+                                             'test_start': '2023-06-01', 'test_end': '2023-09-01'})
+        result = decide(candidate, self._live_meta())
+        self.assertEqual(result['verdict'], 'INCOMPARABLE')
+
+    # --- Task 6.2: the command itself ---
+
+    def test_command_writes_comparison_into_candidate_sidecar_and_exits_0_on_pass(self):
+        from predictions.ml import model_store
+
+        window = {'competitions': ['PL'], 'seasons': [2023], 'test_start': '2023-06-01', 'test_end': '2023-08-01'}
+        live = self._save({'result': {'accuracy': 0.52, 'log_loss': 0.90, 'brier': 0.60, 'rps': 0.20}}, window)
+        model_store.promote(live)
+        candidate = self._save({'result': {'accuracy': 0.55, 'log_loss': 0.85, 'brier': 0.55, 'rps': 0.18}}, window)
+
+        call_command('compare_models', candidate=candidate, live=live)
+
+        meta = model_store.read_meta(candidate)
+        self.assertEqual(meta['comparison']['verdict'], 'PASS')
+        self.assertEqual(meta['comparison']['against'], live)
+        self.assertIn('at', meta['comparison'])
+        self.assertIn('deltas', meta['comparison'])
+
+    def test_command_exits_1_on_fail(self):
+        from predictions.ml import model_store
+
+        window = {'competitions': ['PL'], 'seasons': [2023], 'test_start': '2023-06-01', 'test_end': '2023-08-01'}
+        live = self._save({'result': {'accuracy': 0.52, 'log_loss': 0.90, 'brier': 0.60, 'rps': 0.20}}, window)
+        model_store.promote(live)
+        candidate = self._save({'result': {'accuracy': 0.40, 'log_loss': 1.20, 'brier': 0.75, 'rps': 0.30}}, window)
+
+        with self.assertRaises(SystemExit) as cm:
+            call_command('compare_models', candidate=candidate, live=live)
+        self.assertEqual(cm.exception.code, 1)
+        self.assertEqual(model_store.read_meta(candidate)['comparison']['verdict'], 'FAIL')
+
+    def test_command_exits_2_on_incomparable_window_mismatch(self):
+        from predictions.ml import model_store
+
+        live = self._save(
+            {'result': {'accuracy': 0.52, 'log_loss': 0.90, 'brier': 0.60, 'rps': 0.20}},
+            {'competitions': ['PL'], 'seasons': [2023], 'test_start': '2023-06-01', 'test_end': '2023-08-01'},
+        )
+        model_store.promote(live)
+        candidate = self._save(
+            {'result': {'accuracy': 0.52, 'log_loss': 0.90, 'brier': 0.60, 'rps': 0.20}},
+            {'competitions': ['PL'], 'seasons': [2024], 'test_start': '2024-06-01', 'test_end': '2024-08-01'},
+        )
+
+        with self.assertRaises(SystemExit) as cm:
+            call_command('compare_models', candidate=candidate, live=live)
+        self.assertEqual(cm.exception.code, 2)
+        self.assertEqual(model_store.read_meta(candidate)['comparison']['verdict'], 'INCOMPARABLE')
+
+    def test_command_defaults_live_to_currently_promoted_version(self):
+        from predictions.ml import model_store
+
+        window = {'competitions': ['PL'], 'seasons': [2023], 'test_start': '2023-06-01', 'test_end': '2023-08-01'}
+        live = self._save({'result': {'accuracy': 0.52, 'log_loss': 0.90, 'brier': 0.60, 'rps': 0.20}}, window)
+        model_store.promote(live)
+        candidate = self._save({'result': {'accuracy': 0.55, 'log_loss': 0.85, 'brier': 0.55, 'rps': 0.18}}, window)
+
+        call_command('compare_models', candidate=candidate)
+
+        self.assertEqual(model_store.read_meta(candidate)['comparison']['against'], live)
+
+    def test_command_no_live_and_no_explicit_live_errors(self):
+        window = {'competitions': ['PL'], 'seasons': [2023], 'test_start': '2023-06-01', 'test_end': '2023-08-01'}
+        candidate = self._save({'result': {'accuracy': 0.55, 'log_loss': 0.85, 'brier': 0.55, 'rps': 0.18}}, window)
+
+        with self.assertRaises(CommandError):
+            call_command('compare_models', candidate=candidate)
+
+    def test_command_json_output_contains_verdict(self):
+        from io import StringIO
+        import json
+
+        window = {'competitions': ['PL'], 'seasons': [2023], 'test_start': '2023-06-01', 'test_end': '2023-08-01'}
+        live = self._save({'result': {'accuracy': 0.52, 'log_loss': 0.90, 'brier': 0.60, 'rps': 0.20}}, window)
+        from predictions.ml import model_store
+        model_store.promote(live)
+        candidate = self._save({'result': {'accuracy': 0.55, 'log_loss': 0.85, 'brier': 0.55, 'rps': 0.18}}, window)
+
+        out = StringIO()
+        call_command('compare_models', candidate=candidate, live=live, json=True, stdout=out)
+
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload['verdict'], 'PASS')
+
+
+class PromoteGateTests(TestCase):
+    """Task 7.1: promote_model hard-blocks a candidate with no recorded
+    comparison, a stale comparison, or a FAIL/INCOMPARABLE verdict. The only
+    override is `--force` together with `--reason "<text>"` (both mandatory,
+    not either/or -- per the confirmed user decision). Rollback re-uses the
+    exact same gate: `compare_models --candidate <older> --live <current>`
+    then `promote_model --promote-version <older>`, no separate command."""
+
+    def setUp(self):
+        self.tmpdir = Path(tempfile.mkdtemp())
+        self._override = override_settings(ML_MODELS_DIR=self.tmpdir)
+        self._override.enable()
+        self.addCleanup(self._override.disable)
+        self.addCleanup(shutil.rmtree, self.tmpdir, ignore_errors=True)
+
+    def test_refuses_when_no_comparison_recorded(self):
+        from predictions.ml import model_store
+
+        live = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2023])
+        model_store.promote(live)
+        candidate = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2024])
+
+        with self.assertRaises(CommandError):
+            call_command('promote_model', promote_version=candidate)
+
+        self.assertEqual(model_store.promoted_version(), live)
+
+    def test_refuses_when_comparison_is_stale(self):
+        from predictions.ml import model_store
+
+        old_live = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2022])
+        model_store.promote(old_live)
+        candidate = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2023])
+        meta = model_store.read_meta(candidate)
+        meta['comparison'] = {'verdict': 'PASS', 'against': old_live, 'at': 'x', 'deltas': {}}
+        model_store.write_meta(candidate, meta)
+
+        # Live moves on to a different version after the comparison was recorded.
+        new_live = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2023])
+        model_store.promote(new_live)
+
+        with self.assertRaises(CommandError):
+            call_command('promote_model', promote_version=candidate)
+
+        self.assertEqual(model_store.promoted_version(), new_live)
+
+    def test_refuses_when_verdict_is_fail(self):
+        from predictions.ml import model_store
+
+        live = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2023])
+        model_store.promote(live)
+        candidate = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2024])
+        meta = model_store.read_meta(candidate)
+        meta['comparison'] = {'verdict': 'FAIL', 'against': live, 'at': 'x', 'deltas': {}}
+        model_store.write_meta(candidate, meta)
+
+        with self.assertRaises(CommandError):
+            call_command('promote_model', promote_version=candidate)
+
+        self.assertEqual(model_store.promoted_version(), live)
+
+    def test_refuses_when_verdict_is_incomparable(self):
+        from predictions.ml import model_store
+
+        live = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2023])
+        model_store.promote(live)
+        candidate = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2024])
+        meta = model_store.read_meta(candidate)
+        meta['comparison'] = {'verdict': 'INCOMPARABLE', 'against': live, 'at': 'x', 'deltas': {}}
+        model_store.write_meta(candidate, meta)
+
+        with self.assertRaises(CommandError):
+            call_command('promote_model', promote_version=candidate)
+
+        self.assertEqual(model_store.promoted_version(), live)
+
+    def test_force_without_reason_errors(self):
+        from predictions.ml import model_store
+
+        live = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2023])
+        model_store.promote(live)
+        candidate = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2024])
+        meta = model_store.read_meta(candidate)
+        meta['comparison'] = {'verdict': 'FAIL', 'against': live, 'at': 'x', 'deltas': {}}
+        model_store.write_meta(candidate, meta)
+
+        with self.assertRaises(CommandError):
+            call_command('promote_model', promote_version=candidate, force=True)
+
+        self.assertEqual(model_store.promoted_version(), live)
+
+    def test_reason_without_force_errors(self):
+        from predictions.ml import model_store
+
+        live = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2023])
+        model_store.promote(live)
+        candidate = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2024])
+
+        with self.assertRaises(CommandError):
+            call_command('promote_model', promote_version=candidate, reason='bootstrap manual override')
+
+        self.assertEqual(model_store.promoted_version(), live)
+
+    def test_forced_promotion_records_override(self):
+        import json
+
+        from predictions.ml import model_store
+
+        live = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2023])
+        model_store.promote(live)
+        candidate = model_store.save_version(_FakePredictor(), competitions=['PL'], seasons=[2024])
+        meta = model_store.read_meta(candidate)
+        meta['comparison'] = {'verdict': 'FAIL', 'against': live, 'at': 'x', 'deltas': {}}
+        model_store.write_meta(candidate, meta)
+
+        call_command(
+            'promote_model', promote_version=candidate, force=True,
+            reason='known regression on a market we do not bet, manual override',
+        )
+
+        self.assertEqual(model_store.promoted_version(), candidate)
+        pointer = json.loads((self.tmpdir / 'current.json').read_text())
+        self.assertEqual(pointer['version'], candidate)
+        self.assertEqual(pointer['override']['verdict'], 'FAIL')
+        self.assertEqual(
+            pointer['override']['reason'],
+            'known regression on a market we do not bet, manual override',
+        )
+        self.assertIn('promoted_by', pointer)
+        self.assertIn('promoted_at', pointer)
+
+    def test_rollback_to_older_version_succeeds_without_force_after_fresh_comparison(self):
+        """Rollback is not a separate command: re-run compare_models against
+        the new live, then promote_model normally -- same gate, no --force."""
+        from predictions.ml import model_store
+
+        old_version = model_store.save_version(
+            _FakePredictor(
+                training_results={'result': {'accuracy': 0.55, 'log_loss': 0.85, 'brier': 0.55, 'rps': 0.18}},
+                training_window={'competitions': ['PL'], 'seasons': [2023],
+                                  'test_start': '2023-06-01', 'test_end': '2023-08-01'},
+            ),
+            competitions=['PL'], seasons=[2023],
+        )
+        model_store.promote(old_version)
+
+        new_version = model_store.save_version(
+            _FakePredictor(
+                training_results={'result': {'accuracy': 0.40, 'log_loss': 1.20, 'brier': 0.75, 'rps': 0.30}},
+                training_window={'competitions': ['PL'], 'seasons': [2023],
+                                  'test_start': '2023-06-01', 'test_end': '2023-08-01'},
+            ),
+            competitions=['PL'], seasons=[2023],
+        )
+        meta = model_store.read_meta(new_version)
+        meta['comparison'] = {'verdict': 'PASS', 'against': old_version, 'at': 'x', 'deltas': {}}
+        model_store.write_meta(new_version, meta)
+        call_command('promote_model', promote_version=new_version)
+        self.assertEqual(model_store.promoted_version(), new_version)
+
+        # new_version turns out worse in production -- roll back to old_version.
+        # A fresh compare_models against the current live (new_version) gives
+        # old_version a PASS verdict (it's the clearly better model).
+        call_command('compare_models', candidate=old_version, live=new_version)
+
+        call_command('promote_model', promote_version=old_version)
+
+        self.assertEqual(model_store.promoted_version(), old_version)
