@@ -7,7 +7,7 @@ import { vi } from 'vitest'
 import { ApiError } from '../../api/client'
 import { apiClient } from '../../api/client'
 import { EquipoPage } from './EquipoPage'
-import type { TeamProfile } from './types'
+import type { SeasonPlayerStats, TeamProfile } from './types'
 
 vi.mock('../../api/client', async () => {
   const actual = await vi.importActual<typeof import('../../api/client')>('../../api/client')
@@ -74,6 +74,52 @@ function makeTeam(overrides: Partial<TeamProfile> = {}): TeamProfile {
   }
 }
 
+function makeStatsRow(overrides: Partial<SeasonPlayerStats> = {}): SeasonPlayerStats {
+  return {
+    id: 1,
+    season: 2025,
+    player: { id: 10, name: 'Mohamed Salah', short_name: 'Salah', position: 'FW', photo: null },
+    matches_played: 28,
+    minutes_played: 2400,
+    starts: 27,
+    goals: 18,
+    assists: 9,
+    penalties_scored: 3,
+    penalties_attempted: 3,
+    shots_total: 90,
+    shots_on_target: 45,
+    shot_accuracy_pct: 50.0,
+    passes_attempted: 800,
+    key_passes: 40,
+    pass_completion_pct: 82.5,
+    tackles: 12,
+    interceptions: 8,
+    blocks: 3,
+    dribbles_attempted: 60,
+    dribbles_completed: 30,
+    dribble_success_pct: 50.0,
+    fouls_committed: 10,
+    fouls_drawn: 20,
+    yellow_cards: 2,
+    red_cards: 0,
+    saves: null,
+    goals_conceded: null,
+    pens_saved: null,
+    ...overrides,
+  }
+}
+
+// Path-keyed mock (precedent: PartidoPage.test.tsx:338) — required now that
+// EquipoPage issues 2 calls (team profile + player-stats); a single
+// `mockResolvedValue` would silently misroute the second call.
+function mockHappyPath(team: TeamProfile, statsRows: SeasonPlayerStats[] = []) {
+  mockedApiClient.mockImplementation((path: string) => {
+    if (path === `/teams/${team.id}/`) return Promise.resolve(team)
+    if (path === `/teams/${team.id}/player-stats/`) return Promise.resolve(statsRows)
+    return Promise.reject(new Error(`Unexpected path: ${path}`))
+  })
+}
+
 describe('EquipoPage', () => {
   it('shows a loading state while the team profile is being fetched', () => {
     mockedApiClient.mockReturnValue(new Promise(() => {}))
@@ -100,7 +146,7 @@ describe('EquipoPage', () => {
   })
 
   it('renders the team name and the 4 stat cards with real values', async () => {
-    mockedApiClient.mockResolvedValue(makeTeam())
+    mockHappyPath(makeTeam())
 
     renderEquipoPage()
 
@@ -112,7 +158,7 @@ describe('EquipoPage', () => {
   })
 
   it('shows N/D for all 4 stat cards when team_stats is null (no current_season configured)', async () => {
-    mockedApiClient.mockResolvedValue(makeTeam({ team_stats: null }))
+    mockHappyPath(makeTeam({ team_stats: null }))
 
     renderEquipoPage()
 
@@ -122,7 +168,7 @@ describe('EquipoPage', () => {
   })
 
   it('renders venue details when venue data is present', async () => {
-    mockedApiClient.mockResolvedValue(
+    mockHappyPath(
       makeTeam({
         venue: {
           name: 'Anfield',
@@ -143,7 +189,7 @@ describe('EquipoPage', () => {
   })
 
   it('shows N/D for venue fields when venue is null', async () => {
-    mockedApiClient.mockResolvedValue(makeTeam({ venue: null }))
+    mockHappyPath(makeTeam({ venue: null }))
 
     renderEquipoPage()
 
@@ -153,7 +199,7 @@ describe('EquipoPage', () => {
   })
 
   it('renders 5 form squares mapped from the form string', async () => {
-    mockedApiClient.mockResolvedValue(makeTeam({ form: 'WWDLW' }))
+    mockHappyPath(makeTeam({ form: 'WWDLW' }))
 
     renderEquipoPage()
 
@@ -163,7 +209,7 @@ describe('EquipoPage', () => {
   })
 
   it('renders one xG trend bar per entry, oldest to newest', async () => {
-    mockedApiClient.mockResolvedValue(makeTeam())
+    mockHappyPath(makeTeam())
 
     renderEquipoPage()
 
@@ -174,7 +220,7 @@ describe('EquipoPage', () => {
   })
 
   it('renders fewer than 6 xG trend bars without padding', async () => {
-    mockedApiClient.mockResolvedValue(
+    mockHappyPath(
       makeTeam({
         xg_trend: [{ match_id: 1, utc_date: '2026-01-01T00:00:00Z', xg_for: 1.0, xg_against: 0.5 }],
       }),
@@ -186,7 +232,7 @@ describe('EquipoPage', () => {
   })
 
   it('renders upcoming fixtures and navigates to the match page on click', async () => {
-    mockedApiClient.mockResolvedValue(makeTeam())
+    mockHappyPath(makeTeam())
     const user = userEvent.setup()
 
     renderEquipoPage()
@@ -198,10 +244,45 @@ describe('EquipoPage', () => {
   })
 
   it('shows an empty state when there are no upcoming fixtures', async () => {
-    mockedApiClient.mockResolvedValue(makeTeam({ upcoming_fixtures: [] }))
+    mockHappyPath(makeTeam({ upcoming_fixtures: [] }))
 
     renderEquipoPage()
 
     expect(await screen.findByText(/no hay partidos programados/i)).toBeInTheDocument()
+  })
+
+  it('renders SeasonStatsTable under Plantilla with a season label when rows are present', async () => {
+    mockHappyPath(makeTeam(), [makeStatsRow()])
+
+    renderEquipoPage()
+
+    await screen.findByRole('heading', { name: 'Liverpool' })
+    expect(await screen.findByText('Temporada 2025')).toBeInTheDocument()
+    expect(screen.getByText('Salah')).toBeInTheDocument()
+  })
+
+  it('renders unchanged, no error, when player-stats returns an empty array', async () => {
+    mockHappyPath(makeTeam(), [])
+
+    renderEquipoPage()
+
+    await screen.findByRole('heading', { name: 'Liverpool' })
+    expect(screen.queryByText(/temporada/i)).not.toBeInTheDocument()
+  })
+
+  it('renders unchanged, no console error, when the player-stats request fails', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    mockedApiClient.mockImplementation((path: string) => {
+      if (path === '/teams/7/') return Promise.resolve(makeTeam())
+      if (path === '/teams/7/player-stats/') return Promise.reject(new ApiError(500, 'Server Error'))
+      return Promise.reject(new Error(`Unexpected path: ${path}`))
+    })
+
+    renderEquipoPage()
+
+    await screen.findByRole('heading', { name: 'Liverpool' })
+    expect(screen.queryByText(/temporada/i)).not.toBeInTheDocument()
+    expect(errorSpy).not.toHaveBeenCalled()
+    errorSpy.mockRestore()
   })
 })

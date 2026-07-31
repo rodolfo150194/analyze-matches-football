@@ -21,7 +21,7 @@ from predictions.api.services import (
 )
 from predictions.models import (
     Competition, Match, MatchIncident, MatchInjury, MatchOdds, MatchOddsApiFootball,
-    MatchPlayerStats, Player, Prediction, Standing, Team, TeamStats, TeamTrend,
+    MatchPlayerStats, Player, PlayerStats, Prediction, Standing, Team, TeamStats, TeamTrend,
 )
 from predictions.views import calculate_standings
 
@@ -3513,3 +3513,179 @@ class ValueBetsListTests(APITestCase):
         self.assertGreaterEqual(data['count'], 1)
         for row in data['results']:
             self.assertEqual(row['market'], 'corners')
+
+
+class TeamPlayerStatsTests(APITestCase):
+    """`GET /api/teams/:id/player-stats/` — season-aggregate `PlayerStats` rows for a squad."""
+
+    def setUp(self):
+        self.competition = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+        self.other_competition = Competition.objects.create(
+            code='SA', name='Serie A', country='Italy', current_season=2024,
+        )
+        self.team = Team.objects.create(
+            name='Team A', short_name='TMA', tla='TMA', competition=self.competition,
+        )
+        self.other_team = Team.objects.create(
+            name='Team B', short_name='TMB', tla='TMB', competition=self.competition,
+        )
+        self.player_1 = Player.objects.create(name='Player One', position='FW')
+        self.player_2 = Player.objects.create(name='Player Two', position='MF')
+        self.gk = Player.objects.create(name='Keeper One', position='GK')
+
+        self.row_1 = PlayerStats.objects.create(
+            player=self.player_1, team=self.team, competition=self.competition, season=2024,
+            matches_played=20, minutes_played=1500, starts=18, goals=10, assists=5,
+            xg=2.5, npxg=2.0, xa=1.5, passes_completed=300, progressive_passes=20,
+            clearances=5, pressures=40, aerials_won=10, aerials_lost=3, aerial_win_pct=76.9,
+        )
+        self.row_2 = PlayerStats.objects.create(
+            player=self.player_2, team=self.team, competition=self.competition, season=2024,
+            matches_played=25, minutes_played=2000, starts=25, goals=2, assists=8,
+        )
+
+    def test_returns_current_season_rows_ordered_by_minutes_played_desc(self):
+        response = self.client.get(f'/api/teams/{self.team.id}/player-stats/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(len(data), 2)
+        self.assertEqual(data[0]['id'], self.row_2.id)  # minutes_played=2000
+        self.assertEqual(data[1]['id'], self.row_1.id)  # minutes_played=1500
+        self.assertEqual(data[0]['player']['id'], self.player_2.id)
+        self.assertEqual(data[0]['player']['name'], self.player_2.name)
+        self.assertEqual(data[0]['goals'], 2)
+        self.assertEqual(data[0]['assists'], 8)
+
+    def test_excludes_non_written_fields(self):
+        response = self.client.get(f'/api/teams/{self.team.id}/player-stats/')
+
+        self.assertEqual(response.status_code, 200)
+        row = response.json()[0]
+        excluded_fields = (
+            'xg', 'npxg', 'xa', 'passes_completed', 'progressive_passes',
+            'clearances', 'pressures', 'aerials_won', 'aerials_lost',
+            'aerial_win_pct', 'save_pct', 'clean_sheets',
+        )
+        for field in excluded_fields:
+            self.assertNotIn(field, row)
+
+    def test_gk_fields_null_not_zero(self):
+        gk_row = PlayerStats.objects.create(
+            player=self.gk, team=self.team, competition=self.competition, season=2024,
+            matches_played=20, minutes_played=1800, starts=20,
+            saves=80, goals_conceded=25, pens_saved=2,
+        )
+
+        response = self.client.get(f'/api/teams/{self.team.id}/player-stats/')
+
+        self.assertEqual(response.status_code, 200)
+        data = {row['id']: row for row in response.json()}
+        self.assertEqual(data[gk_row.id]['saves'], 80)
+        self.assertEqual(data[gk_row.id]['goals_conceded'], 25)
+        self.assertEqual(data[gk_row.id]['pens_saved'], 2)
+
+        # row_1 is an outfield player -- GK-only fields were never set on it.
+        self.assertIsNone(data[self.row_1.id]['saves'])
+        self.assertIsNone(data[self.row_1.id]['goals_conceded'])
+        self.assertIsNone(data[self.row_1.id]['pens_saved'])
+
+    def test_scoped_by_team_competition_season(self):
+        # Decoys: same-competition-different-team, same-team-different-season,
+        # same-team-different-competition -- none should appear in the response.
+        PlayerStats.objects.create(
+            player=self.player_1, team=self.other_team, competition=self.competition,
+            season=2024, minutes_played=999,
+        )
+        PlayerStats.objects.create(
+            player=self.player_1, team=self.team, competition=self.competition,
+            season=2023, minutes_played=999,
+        )
+        PlayerStats.objects.create(
+            player=self.player_2, team=self.team, competition=self.other_competition,
+            season=2024, minutes_played=999,
+        )
+
+        response = self.client.get(f'/api/teams/{self.team.id}/player-stats/')
+
+        self.assertEqual(response.status_code, 200)
+        ids = {row['id'] for row in response.json()}
+        self.assertEqual(ids, {self.row_1.id, self.row_2.id})
+
+    def test_season_query_param_override(self):
+        older_row = PlayerStats.objects.create(
+            player=self.player_1, team=self.team, competition=self.competition,
+            season=2020, minutes_played=500,
+        )
+
+        response = self.client.get(f'/api/teams/{self.team.id}/player-stats/', {'season': 2020})
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(len(data), 1)
+        self.assertEqual(data[0]['id'], older_row.id)
+
+    def test_400_invalid_season(self):
+        response = self.client.get(f'/api/teams/{self.team.id}/player-stats/', {'season': 'abc'})
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_400_missing_season_no_current_season(self):
+        competition_no_season = Competition.objects.create(
+            code='NS', name='No Season League', country='Nowhere',
+        )
+        team_no_season = Team.objects.create(
+            name='Team NS', short_name='TNS', tla='TNS', competition=competition_no_season,
+        )
+
+        response = self.client.get(f'/api/teams/{team_no_season.id}/player-stats/')
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_404_unknown_team(self):
+        response = self.client.get('/api/teams/999999/player-stats/')
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_empty_team_returns_200_empty_array(self):
+        empty_team = Team.objects.create(
+            name='Empty Team', short_name='EMP', tla='EMP', competition=self.competition,
+        )
+
+        response = self.client.get(f'/api/teams/{empty_team.id}/player-stats/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), [])
+
+    def test_no_n_plus_one_query_count(self):
+        """Query count for the endpoint doesn't scale with squad size (design's Bounded Query Count requirement)."""
+        small_team = Team.objects.create(
+            name='Small Squad Team', short_name='SST', tla='SST', competition=self.competition,
+        )
+        small_player = Player.objects.create(name='Small Player', position='MF')
+        PlayerStats.objects.create(
+            player=small_player, team=small_team, competition=self.competition,
+            season=2024, minutes_played=1000,
+        )
+
+        large_team = Team.objects.create(
+            name='Large Squad Team', short_name='LST', tla='LST', competition=self.competition,
+        )
+        for i in range(30):
+            player = Player.objects.create(name=f'Large Player {i}', position='MF')
+            PlayerStats.objects.create(
+                player=player, team=large_team, competition=self.competition,
+                season=2024, minutes_played=1000 + i,
+            )
+
+        with CaptureQueriesContext(connection) as small_queries:
+            response = self.client.get(f'/api/teams/{small_team.id}/player-stats/')
+        self.assertEqual(response.status_code, 200)
+
+        with CaptureQueriesContext(connection) as large_queries:
+            response = self.client.get(f'/api/teams/{large_team.id}/player-stats/')
+        self.assertEqual(response.status_code, 200)
+
+        self.assertEqual(len(small_queries.captured_queries), len(large_queries.captured_queries))

@@ -24,12 +24,13 @@ from predictions.views import calculate_standings
 from .pagination import StandardPagination
 from .serializers import (
     CompetitionSerializer, MatchDetailSerializer, MatchListSerializer,
-    PredictionListSerializer, StandingRowSerializer, TeamProfileSerializer,
-    TeamSearchSerializer, ValueBetSerializer,
+    PlayerSeasonStatsSerializer, PredictionListSerializer, StandingRowSerializer,
+    TeamProfileSerializer, TeamSearchSerializer, ValueBetSerializer,
 )
 from .services import (
     TENDENCIAS_VENUES, TENDENCIAS_WINDOWS, compute_trends_for_matches, current_team_stats,
-    match_insights, match_player_trends, match_tendencias, team_form, team_xg_trend,
+    match_insights, match_player_trends, match_tendencias, team_form,
+    team_player_season_stats, team_xg_trend,
 )
 from .services import upcoming_fixtures as get_upcoming_fixtures
 
@@ -290,6 +291,37 @@ class TeamViewSet(mixins.RetrieveModelMixin, mixins.ListModelMixin, GenericViewS
             'xg_trend': team_xg_trend(team),
             'upcoming_fixtures': get_upcoming_fixtures(team),
         })
+        return Response(serializer.data)
+
+    @action(detail=True, methods=['get'], url_path='player-stats')
+    def player_stats(self, request, pk=None):
+        """Season-aggregate player stats for a team's squad: `GET /api/teams/:id/player-stats/?season=`.
+
+        Season resolution mirrors `LeagueViewSet.standings` -- defaults to
+        `team.competition.current_season`, 400s when neither is available.
+        Serializer is instantiated directly (design D6), not via
+        `get_serializer`, since `get_serializer_class` always resolves to
+        `TeamProfileSerializer` for non-`list` actions.
+        """
+        team = self.get_object()
+
+        season_param = request.query_params.get('season')
+        if season_param is None:
+            current_season = team.competition.current_season if team.competition else None
+            if current_season is None:
+                raise ValidationError({
+                    'season': 'This query parameter is required '
+                              '(team has no competition with current_season configured).',
+                })
+            season = current_season
+        else:
+            try:
+                season = int(season_param)
+            except (TypeError, ValueError):
+                raise ValidationError({'season': 'Must be an integer.'})
+
+        rows = team_player_season_stats(team, season)
+        serializer = PlayerSeasonStatsSerializer(rows, many=True)
         return Response(serializer.data)
 
 

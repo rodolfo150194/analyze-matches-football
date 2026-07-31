@@ -3,8 +3,9 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ApiError } from '../../api/client'
 import { getInitials } from '../../components/initials'
 import { TeamCrest } from '../../components/TeamCrest'
-import { useTeamProfileQuery } from './api'
+import { useTeamPlayerStatsQuery, useTeamProfileQuery } from './api'
 import { formSquares, xgTrendBars } from './selectors'
+import { SeasonStatsTable } from './SeasonStatsTable'
 import type { SquadPlayer } from './types'
 
 const POSITION_LABEL: Record<string, string> = {
@@ -84,6 +85,7 @@ export function EquipoPage() {
   const teamId = teamIdParam ? Number(teamIdParam) : null
 
   const teamQuery = useTeamProfileQuery(teamId)
+  const playerStatsQuery = useTeamPlayerStatsQuery(teamId)
 
   if (teamQuery.isLoading) {
     return (
@@ -250,6 +252,11 @@ export function EquipoPage() {
           </div>
         )}
       </div>
+
+      {/* Silent absence (design): no error/placeholder when the request
+          fails or the team has no rows for the season — SeasonStatsTable
+          itself returns null for an empty array. */}
+      <SeasonStatsTable rows={playerStatsQuery.data ?? []} />
     </div>
   )
 }
