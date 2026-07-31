@@ -636,6 +636,44 @@ describe('PartidoPage', () => {
     expect(screen.queryByText('Momentum')).not.toBeInTheDocument()
   })
 
+  it('renders the ShotMap section when advanced_data.shotmap_data is present', async () => {
+    mockHappyPath(
+      makeMatch({
+        advanced_data: {
+          ...makeMatch().advanced_data,
+          shotmap_data: {
+            shotmap: [
+              {
+                id: 1,
+                player: { name: 'Vinícius Jr.' },
+                isHome: true,
+                shotType: 'goal',
+                playerCoordinates: { x: 10, y: 20 },
+                time: 45,
+              },
+            ],
+          },
+        },
+      }),
+    )
+
+    renderPartidoPage()
+
+    expect(await screen.findByText('Mapa de tiros')).toBeInTheDocument()
+  })
+
+  it('renders nothing extra when advanced_data.shotmap_data is null, without console error', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    mockHappyPath(makeMatch({ advanced_data: { ...makeMatch().advanced_data, shotmap_data: null } }))
+
+    renderPartidoPage()
+
+    await screen.findByText('Estadísticas')
+    expect(screen.queryByText('Mapa de tiros')).not.toBeInTheDocument()
+    expect(errorSpy).not.toHaveBeenCalled()
+    errorSpy.mockRestore()
+  })
+
   it('shows the "Mitades" card with 1st/2nd half scores when half_time is present', async () => {
     mockHappyPath(
       makeMatch({

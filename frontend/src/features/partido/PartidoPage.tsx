@@ -11,6 +11,7 @@ import { computeEdges } from './calculator'
 import { PredictionCalculator } from './PredictionCalculator'
 import { BestPlayers } from './BestPlayers'
 import { MomentumChart } from './MomentumChart'
+import { ShotMap } from './ShotMap.tsx'
 import { HalfTimeSplit } from './HalfTimeSplit'
 import { FixtureContext } from './FixtureContext'
 import { HeadToHead } from './HeadToHead'
@@ -296,6 +297,14 @@ export function PartidoPage() {
                 />
               )}
             </div>
+
+            {match.advanced_data.shotmap_data && (
+              <ShotMap
+                shotmapData={match.advanced_data.shotmap_data}
+                homeTeamShort={match.home_team.tla}
+                awayTeamShort={match.away_team.tla}
+              />
+            )}
           </>
         )}
 
