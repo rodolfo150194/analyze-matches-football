@@ -1,30 +1,31 @@
 /** @type {import('tailwindcss').Config} */
 export default {
   content: ['./index.html', './src/**/*.{ts,tsx}'],
+  darkMode: ['selector', '[data-theme="dark"]'],
   theme: {
     extend: {
       colors: {
-        bg: '#0A0F0B',
-        panel: '#121810',
-        'panel-alt': '#0D120D',
-        'row-hover': '#141B12',
+        bg: 'rgb(var(--color-bg) / <alpha-value>)',
+        panel: 'rgb(var(--color-panel) / <alpha-value>)',
+        'panel-alt': 'rgb(var(--color-panel-alt) / <alpha-value>)',
+        'row-hover': 'rgb(var(--color-row-hover) / <alpha-value>)',
         border: {
-          subtle: '#1D251A',
-          strong: '#232B20',
+          subtle: 'rgb(var(--color-border-subtle) / <alpha-value>)',
+          strong: 'rgb(var(--color-border-strong) / <alpha-value>)',
         },
         text: {
-          primary: '#F2F5EE',
-          secondary: '#9AA692',
-          muted: '#65705F',
+          primary: 'rgb(var(--color-text-primary) / <alpha-value>)',
+          secondary: 'rgb(var(--color-text-secondary) / <alpha-value>)',
+          muted: 'rgb(var(--color-text-muted) / <alpha-value>)',
         },
         accent: {
-          DEFAULT: '#C8FF3D',
-          hover: '#E4FF8E',
+          DEFAULT: 'rgb(var(--color-accent) / <alpha-value>)',
+          hover: 'rgb(var(--color-accent-hover) / <alpha-value>)',
         },
-        draw: '#3A4034',
-        loss: '#FF5C5C',
-        info: '#6FA8FF',
-        amber: '#E8C84A',
+        draw: 'rgb(var(--color-draw) / <alpha-value>)',
+        loss: 'rgb(var(--color-loss) / <alpha-value>)',
+        info: 'rgb(var(--color-info) / <alpha-value>)',
+        amber: 'rgb(var(--color-amber) / <alpha-value>)',
       },
       fontFamily: {
         display: ['"Space Grotesk"', 'sans-serif'],

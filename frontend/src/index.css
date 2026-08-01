@@ -11,6 +11,44 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  color-scheme: dark;
+  --color-bg: 10 15 11;
+  --color-panel: 18 24 16;
+  --color-panel-alt: 13 18 13;
+  --color-row-hover: 20 27 18;
+  --color-border-subtle: 29 37 26;
+  --color-border-strong: 35 43 32;
+  --color-text-primary: 242 245 238;
+  --color-text-secondary: 154 166 146;
+  --color-text-muted: 101 112 95;
+  --color-accent: 200 255 61;
+  --color-accent-hover: 228 255 142;
+  --color-draw: 58 64 52;
+  --color-loss: 255 92 92;
+  --color-info: 111 168 255;
+  --color-amber: 232 200 74;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --color-bg: 233 239 224;
+  --color-panel: 255 255 255;
+  --color-panel-alt: 241 245 234;
+  --color-row-hover: 245 248 240;
+  --color-border-subtle: 211 220 200;
+  --color-border-strong: 124 140 104;
+  --color-text-primary: 22 32 15;
+  --color-text-secondary: 74 87 65;
+  --color-text-muted: 92 104 83;
+  --color-accent: 85 112 15;
+  --color-accent-hover: 67 89 7;
+  --color-draw: 207 217 192;
+  --color-loss: 192 38 31;
+  --color-info: 27 95 191;
+  --color-amber: 138 97 0;
+}
+
 html {
   scroll-behavior: smooth;
 }
@@ -40,7 +78,7 @@ html {
 
 .scrollbar-theme {
   scrollbar-width: thin;
-  scrollbar-color: #232b20 transparent;
+  scrollbar-color: rgb(var(--color-border-strong)) transparent;
 }
 
 .scrollbar-theme::-webkit-scrollbar {
@@ -52,6 +90,6 @@ html {
 }
 
 .scrollbar-theme::-webkit-scrollbar-thumb {
-  background-color: #232b20;
+  background-color: rgb(var(--color-border-strong));
   border-radius: 4px;
 }
