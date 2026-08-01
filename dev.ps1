@@ -10,7 +10,7 @@ $backend = Start-Process -FilePath $venvPython `
 $backend.Id | Out-File "$root\backend\_dev_backend.pid"
 
 $frontend = Start-Process -FilePath 'npm.cmd' `
-  -ArgumentList 'run', 'dev' `
+  -ArgumentList 'run', 'dev', '--', '--host' `
   -WorkingDirectory "$root\frontend" `
   -RedirectStandardOutput "$root\frontend\_dev_frontend.log" `
   -RedirectStandardError "$root\frontend\_dev_frontend.err.log" `

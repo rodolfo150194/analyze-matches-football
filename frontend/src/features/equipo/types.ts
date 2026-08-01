@@ -1,22 +1,56 @@
 import type { MatchListItem } from '../home/types'
 
 /**
- * Only the fields this screen actually reads (`avg_xg_for`/`avg_xg_against`)
- * are typed — `TeamStatsSerializer` excludes only `id`/`team`/`competition`
- * and serializes every other `TeamStats` model field, but "Posesión media"
- * and "Ataque" have no backing field anywhere in that model, so they are
- * rendered as "N/D" rather than fabricated (see `EquipoPage.tsx`).
+ * Latest-season `TeamStats` row from `GET /api/teams/:id/`. `TeamStatsSerializer`
+ * serializes every `TeamStats` model field (only `id`/`team`/`competition`
+ * excluded) plus the `points`/`goal_difference` properties, so the frontend
+ * can render a full season-stats breakdown without fabricating anything.
  */
 export interface TeamStats {
+  season: number
+  matches_played: number
+  wins: number
+  draws: number
+  losses: number
+  goals_for: number
+  goals_against: number
+  home_matches: number
+  home_wins: number
+  home_draws: number
+  home_losses: number
+  home_goals_for: number
+  home_goals_against: number
+  away_matches: number
+  away_wins: number
+  away_draws: number
+  away_losses: number
+  away_goals_for: number
+  away_goals_against: number
+  form_points: number
+  form_goals_for: number
+  form_goals_against: number
+  avg_goals_for: number
+  avg_goals_against: number
+  clean_sheets: number
+  failed_to_score: number
+  btts_count: number
+  over_25_count: number
   avg_xg_for: number
   avg_xg_against: number
+  xg_overperformance: number
+  total_xg_for: number
+  total_xg_against: number
+  points: number
+  goal_difference: number
 }
 
 export interface XgTrendItem {
   match_id: number
   utc_date: string
-  xg_for: number
-  xg_against: number
+  /** Nullable: `Match.xg_home`/`xg_away` are `FloatField(null=True)`, so a
+   * FINISHED match without xG data serializes as `null`, not `0`. */
+  xg_for: number | null
+  xg_against: number | null
 }
 
 export interface SquadPlayer {
@@ -42,6 +76,15 @@ export interface TeamCoach {
   tenure_start_date: string | null
 }
 
+/** A match on the team profile, oriented to the team's own perspective:
+ * `team_result` is 'W'/'D'/'L' for FINISHED matches and null for upcoming
+ * ones; `is_home` tells the venue. Used by the unified, paginated fixtures
+ * panel that merges recent_fixtures + upcoming_fixtures. */
+export interface TeamFixtureRow extends MatchListItem {
+  team_result: 'W' | 'D' | 'L' | null
+  is_home: boolean
+}
+
 export interface TeamProfile {
   id: number
   name: string
@@ -52,6 +95,7 @@ export interface TeamProfile {
   form: string
   xg_trend: XgTrendItem[]
   upcoming_fixtures: MatchListItem[]
+  recent_fixtures: TeamFixtureRow[]
   squad: SquadPlayer[]
   venue: TeamVenue | null
   coach: TeamCoach | null

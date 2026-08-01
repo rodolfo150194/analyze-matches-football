@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { HeadToHead } from './HeadToHead'
 import type { HeadToHead as HeadToHeadData } from './types'
 import type { TeamMini } from '../home/types'
@@ -46,6 +47,40 @@ describe('HeadToHead', () => {
     expect(screen.getByText('2 – 1')).toBeInTheDocument()
     expect(screen.getByText('0 – 0')).toBeInTheDocument()
     expect(screen.getByText('últimos 2 de 6')).toBeInTheDocument()
+  })
+
+  it('condenses the meeting list inline and opens the full history in a modal', async () => {
+    const headToHead: HeadToHeadData = {
+      source: 'computed',
+      home_wins: 4,
+      draws: 1,
+      away_wins: 1,
+      total: 6,
+      home_goals: null,
+      away_goals: null,
+      recent: Array.from({ length: 6 }, (_, index) => ({
+        key: `m-${index}`,
+        date: `2025-0${index + 1}-15T20:00:00Z`,
+        home_team_id: 1,
+        away_team_id: 2,
+        home_score: 2,
+        away_score: 1,
+      })),
+    }
+    const user = userEvent.setup()
+
+    render(<HeadToHead headToHead={headToHead} homeTeam={homeTeam} awayTeam={awayTeam} />)
+
+    // only the first 4 of 6 meetings render inline
+    expect(screen.getAllByText('2 – 1')).toHaveLength(4)
+
+    await user.click(screen.getByRole('button', { name: /ver historial completo/i }))
+
+    const dialog = await screen.findByRole('dialog', { name: 'Historial de enfrentamientos' })
+    expect(within(dialog).getAllByText('2 – 1')).toHaveLength(6)
+
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
   it('renders nothing when there are no prior meetings', () => {

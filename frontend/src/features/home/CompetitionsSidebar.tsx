@@ -1,18 +1,34 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { TeamCrest } from '../../components/TeamCrest'
 import type { CompetitionCountryGroup } from './selectors'
 
+/** Countries where every competition has zero matches on the selected day. */
+function countriesWithoutMatches(
+  countryGroups: CompetitionCountryGroup[],
+  matchCounts: Map<number, number>,
+): string[] {
+  return countryGroups
+    .filter((group) =>
+      group.competitions.every((competition) => (matchCounts.get(competition.id) ?? 0) === 0),
+    )
+    .map((group) => group.country)
+}
+
 /**
- * Quick-jump nav listing every competition, grouped País -> Ligas —
- * independent of the selected day, so it does not change when the
- * `DateStrip` filter changes (only the match list on the right does).
- * Links target `#liga-{id}` anchors set on each league section in
- * HomePage; a league with no match on the selected day has no section to
- * scroll to, so its link is a no-op that day (badge shows 0).
+ * League nav listing every competition, grouped País -> Ligas — independent
+ * of the selected day, so it does not change when the `DateStrip` filter
+ * changes (only the match list on the right does). Each league links to its
+ * `/tabla/:id` page (standings + fixtures); the badge shows how many
+ * matches that competition has on the selected day.
  *
  * Each country group can be collapsed to hide its league list; this is
  * purely a display toggle for this nav and has no effect on which matches
- * are shown (that's the job of a future country/league filter).
+ * are shown (that's the job of a future country/league filter). Countries
+ * with no match on the selected day are collapsed by default, keeping the
+ * nav focused on groups that actually have games; the user can still
+ * expand them manually.
+ *
  *
  * Pinned flush to the viewport's left edge below the sticky app header —
  * `topOffset` is the header's measured height (see `useHeaderHeight` in
@@ -28,7 +44,24 @@ export function CompetitionsSidebar({
   matchCounts: Map<number, number>
   topOffset: number
 }) {
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
+  const [collapsed, setCollapsed] = useState<Set<string>>(
+    () => new Set(countriesWithoutMatches(countryGroups, matchCounts)),
+  )
+
+  // Re-collapse zero-match countries whenever the selected day changes
+  // (matchCounts is a fresh Map per day in HomePage). Only ever adds — the
+  // user's manual toggles for other countries are left untouched.
+  useEffect(() => {
+    setCollapsed((prev) => {
+      const next = new Set(prev)
+      for (const country of countriesWithoutMatches(countryGroups, matchCounts)) {
+        next.add(country)
+      }
+      // The lazy initializer already covers the mount case; skip the no-op
+      // setState so day changes only re-render when something actually changed.
+      return next.size === prev.size ? prev : next
+    })
+  }, [countryGroups, matchCounts])
 
   const toggleCountry = (country: string) => {
     setCollapsed((prev) => {
@@ -74,9 +107,9 @@ export function CompetitionsSidebar({
               <ul className="flex flex-col gap-0.5">
                 {countryGroup.competitions.map((competition) => (
                   <li key={competition.id}>
-                    <a
-                      href={`#liga-${competition.id}`}
-                      className="flex items-center justify-between gap-2 rounded px-2 py-1.5 text-sm text-text-secondary hover:bg-row-hover hover:text-text-primary"
+                    <Link
+                      to={`/tabla/${competition.id}`}
+                      className="flex items-center justify-between gap-2 rounded px-2 py-1.5 text-sm text-text-secondary transition-colors hover:bg-row-hover hover:text-text-primary"
                     >
                       <span className="flex min-w-0 items-center gap-2">
                         <TeamCrest
@@ -89,7 +122,7 @@ export function CompetitionsSidebar({
                         <span className="truncate">{competition.name}</span>
                       </span>
                       <span className="text-xs text-text-muted">{matchCounts.get(competition.id) ?? 0}</span>
-                    </a>
+                    </Link>
                   </li>
                 ))}
               </ul>

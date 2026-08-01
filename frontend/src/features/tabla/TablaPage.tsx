@@ -23,7 +23,7 @@ function StandingsRow({ row }: { row: StandingRow }) {
       type="button"
       onClick={() => navigate(`/equipo/${row.team_id}`)}
       aria-label={`Ver equipo ${row.team.name}`}
-      className={`grid ${GRID_COLS} items-center gap-2 border-t border-border-subtle bg-panel-alt px-5 py-3.5 text-left hover:bg-row-hover ${
+      className={`grid ${GRID_COLS} items-center gap-2 border-t border-border-subtle bg-panel-alt px-5 py-3.5 text-left transition-colors hover:bg-row-hover ${
         isTopZone(row.position) ? 'border-l-[3px] border-l-accent' : ''
       }`}
     >
@@ -57,7 +57,7 @@ function StandingsRow({ row }: { row: StandingRow }) {
   )
 }
 
-/** "Partidos" row: same status/score/teams layout as Home's live strip and Calendario. */
+/** "Partidos" row: same status/score/teams layout as Home's live strip. */
 function FixtureRow({ match }: { match: MatchListItem }) {
   const navigate = useNavigate()
 
@@ -66,7 +66,7 @@ function FixtureRow({ match }: { match: MatchListItem }) {
       type="button"
       onClick={() => navigate(`/partido/${match.id}`)}
       aria-label={`Ver partido ${match.home_team.name} vs ${match.away_team.name}`}
-      className="grid grid-cols-[70px_1fr_auto] items-center gap-4 bg-panel-alt px-6 py-4 text-left hover:bg-row-hover"
+      className="grid grid-cols-[70px_1fr_auto] items-center gap-4 bg-panel-alt px-6 py-4 text-left transition-colors hover:bg-row-hover"
     >
       <span className={`text-xs font-bold uppercase tracking-[0.04em] ${statusLabel(match).className}`}>
         {statusLabel(match).text}
@@ -104,6 +104,15 @@ function FixtureRow({ match }: { match: MatchListItem }) {
       </span>
     </button>
   )
+}
+
+/** Jornada filter pill, mirroring the Tabs/TrendFilter pill pattern. */
+function jornadaPillClasses(active: boolean): string {
+  return `shrink-0 whitespace-nowrap rounded-pill border px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.04em] transition-colors ${
+    active
+      ? 'border-accent bg-accent text-bg'
+      : 'border-border-subtle text-text-secondary hover:border-border-strong hover:text-text-primary'
+  }`
 }
 
 export function TablaPage() {
@@ -182,66 +191,67 @@ export function TablaPage() {
   const matches = matchesQuery.data?.results ?? []
 
   return (
-    <div className="mx-auto max-w-6xl px-6 py-10 sm:px-10 sm:py-14">
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
-        <h1 className="font-display text-[32px] font-bold tracking-tight">{league.name}</h1>
-      </div>
-
-      {seasons.length > 0 && (
-        <select
-          aria-label="Temporada"
-          value={season ?? ''}
-          onChange={(e) => setSeasonOverride(Number(e.target.value))}
-          className="mb-10 rounded-pill border border-border-strong bg-panel px-4 py-2.5 text-sm text-text-primary outline-none"
-        >
-          {seasons.map((s) => (
-            <option key={s} value={s}>
-              Temporada {s}
-            </option>
-          ))}
-        </select>
-      )}
-
-      <div className="grid gap-14 lg:grid-cols-[1.4fr_1fr] lg:items-start">
-        <section className="mb-14 lg:order-2">
-          <h2 className="mb-5 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
-            Partidos
-          </h2>
-
-          {matchdays.length > 0 && (
-            <select
-              aria-label="Jornada"
-              value={matchday ?? ''}
-              onChange={(e) => setMatchday(e.target.value === '' ? null : Number(e.target.value))}
-              className="mb-5 rounded-pill border border-border-strong bg-panel px-4 py-2.5 text-sm text-text-primary outline-none"
-            >
-              <option value="">Todas</option>
-              {matchdays.map((md) => (
-                <option key={md} value={md}>
-                  J{md}
-                </option>
-              ))}
-            </select>
-          )}
-
-          {matchesQuery.isLoading && <p className="text-sm text-text-secondary">Cargando partidos…</p>}
-          {matchesQuery.isError && <p className="text-sm text-loss">No se pudieron cargar los partidos.</p>}
-          {matchesQuery.isSuccess && matches.length === 0 && (
-            <p className="text-sm text-text-secondary">No hay partidos para esta selección.</p>
-          )}
-          {matchesQuery.isSuccess && matches.length > 0 && (
-            <div className="flex flex-col gap-px overflow-hidden rounded-card border border-border-subtle bg-border-subtle">
-              {matches.map((match) => (
-                <FixtureRow key={match.id} match={match} />
-              ))}
+    <div className="mx-auto w-full max-w-[90rem] px-6 py-10 sm:px-10 sm:py-14">
+      {/* Header: crest + league name, season picker and current leader. */}
+      <header className="mb-10">
+        <div className="flex flex-wrap items-end justify-between gap-6">
+          <div className="flex items-center gap-4">
+            <TeamCrest
+              crestUrl={league.logo_url}
+              name={league.name}
+              className="h-14 w-14 shrink-0 bg-white text-sm"
+              padding="p-0"
+              decorative
+            />
+            <div>
+              <p className="mb-1 text-[11px] font-bold uppercase tracking-[0.18em] text-accent">
+                Clasificación
+              </p>
+              <h1 className="font-display text-[40px] font-bold leading-none tracking-tight">
+                {league.name}
+              </h1>
             </div>
-          )}
-        </section>
+          </div>
 
-        <section className="lg:order-1">
-          <h2 className="mb-5 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
-            Tabla
-          </h2>
+          <div className="flex flex-wrap items-center gap-3">
+            {rows.length > 0 && (
+              <div className="flex items-center gap-2.5 rounded-pill border border-border-strong bg-panel px-4 py-2.5">
+                <span className="text-[10px] font-bold uppercase tracking-[0.14em] text-text-muted">
+                  Líder
+                </span>
+                <span className="max-w-36 truncate text-sm font-bold">{rows[0].team.name}</span>
+                <span className="font-display text-sm font-bold text-accent">
+                  {rows[0].points} pts
+                </span>
+              </div>
+            )}
+
+            {seasons.length > 0 && (
+              <select
+                aria-label="Temporada"
+                value={season ?? ''}
+                onChange={(e) => setSeasonOverride(Number(e.target.value))}
+                className="rounded-pill border border-border-strong bg-panel px-4 py-2.5 text-sm text-text-primary outline-none"
+              >
+                {seasons.map((s) => (
+                  <option key={s} value={s}>
+                    Temporada {s}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <div className="grid items-start gap-10 xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
+        <section className="min-w-0">
+          <div className="mb-5 flex items-baseline justify-between">
+            <h2 className="font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
+              Tabla
+            </h2>
+            <span className="text-xs text-text-muted">{rows.length} equipos</span>
+          </div>
 
           {rows.length === 0 ? (
             <p className="text-sm text-text-secondary">Todavía no hay tabla de posiciones.</p>
@@ -271,6 +281,58 @@ export function TablaPage() {
                 Zona de Champions League
               </div>
             </>
+          )}
+        </section>
+
+        <section className="min-w-0 xl:sticky xl:top-24">
+          <div className="mb-5 flex items-baseline justify-between">
+            <h2 className="font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
+              Partidos
+            </h2>
+            <span className="text-xs text-text-muted">
+              {matchday !== null ? `Jornada ${matchday}` : 'Todas las jornadas'}
+            </span>
+          </div>
+
+          {matchdays.length > 0 && (
+            <div
+              role="group"
+              aria-label="Jornada"
+              className="scrollbar-theme -mx-1 mb-5 flex gap-2 overflow-x-auto px-1 pb-1"
+            >
+              <button
+                type="button"
+                aria-pressed={matchday === null}
+                onClick={() => setMatchday(null)}
+                className={jornadaPillClasses(matchday === null)}
+              >
+                Todas
+              </button>
+              {matchdays.map((md) => (
+                <button
+                  key={md}
+                  type="button"
+                  aria-pressed={matchday === md}
+                  onClick={() => setMatchday(md)}
+                  className={jornadaPillClasses(matchday === md)}
+                >
+                  J{md}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {matchesQuery.isLoading && <p className="text-sm text-text-secondary">Cargando partidos…</p>}
+          {matchesQuery.isError && <p className="text-sm text-loss">No se pudieron cargar los partidos.</p>}
+          {matchesQuery.isSuccess && matches.length === 0 && (
+            <p className="text-sm text-text-secondary">No hay partidos para esta selección.</p>
+          )}
+          {matchesQuery.isSuccess && matches.length > 0 && (
+            <div className="flex flex-col gap-px overflow-hidden rounded-card border border-border-subtle bg-border-subtle">
+              {matches.map((match) => (
+                <FixtureRow key={match.id} match={match} />
+              ))}
+            </div>
           )}
         </section>
       </div>

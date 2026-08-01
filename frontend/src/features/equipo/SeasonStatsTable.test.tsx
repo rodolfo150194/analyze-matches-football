@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import { SeasonStatsTable } from './SeasonStatsTable'
 import type { SeasonPlayerStats } from './types'
 
@@ -45,28 +45,34 @@ describe('SeasonStatsTable', () => {
     expect(container).toBeEmptyDOMElement()
   })
 
-  it('renders the season label from the first row', () => {
+  it('renders the season label and player count from the first row', () => {
     render(<SeasonStatsTable rows={[makeRow({ season: 2025 })]} />)
 
     expect(screen.getByText('Temporada 2025')).toBeInTheDocument()
+    expect(screen.getByText('1 jugadores')).toBeInTheDocument()
   })
 
-  it('renders the 10 default column headers', () => {
+  it('renders the grouped column headers', () => {
     render(<SeasonStatsTable rows={[makeRow()]} />)
 
-    for (const label of ['PJ', 'Min', 'G', 'A', 'T', 'TP', 'PC', '%Pases', 'Ent', 'TA/TR']) {
+    for (const label of ['General', 'Ataque', 'Pases', 'Defensa', 'Disciplina']) {
+      expect(screen.getByRole('columnheader', { name: label })).toBeInTheDocument()
+    }
+    for (const label of ['PJ', 'Tit', 'Min', 'G', 'A', 'T', 'TP', '%Tir', 'PC', '%Pases', 'Ent', 'Int', 'Drib', 'FR', 'TA', 'TR']) {
       expect(screen.getByRole('columnheader', { name: label })).toBeInTheDocument()
     }
   })
 
-  it('renders a row with the player name and real stat values', () => {
+  it('renders a row with the player name, position and real stat values', () => {
     render(<SeasonStatsTable rows={[makeRow()]} />)
 
     expect(screen.getByText('Salah')).toBeInTheDocument()
+    expect(screen.getByText('Delantero')).toBeInTheDocument()
     expect(screen.getByText('2400')).toBeInTheDocument()
     expect(screen.getByText('18')).toBeInTheDocument()
     expect(screen.getByText('82.5%')).toBeInTheDocument()
-    expect(screen.getByText('2/0')).toBeInTheDocument()
+    expect(screen.getByText('2')).toBeInTheDocument()
+    expect(screen.getByText('0')).toBeInTheDocument()
   })
 
   it('preserves row order as received (server pre-sorts by minutes played)', () => {
@@ -78,5 +84,12 @@ describe('SeasonStatsTable', () => {
 
     const cells = screen.getAllByText(/^(2400|1200)$/)
     expect(cells.map((cell) => cell.textContent)).toEqual(['2400', '1200'])
+  })
+
+  it('scopes column headers inside the table (not page-wide)', () => {
+    render(<SeasonStatsTable rows={[makeRow()]} />)
+
+    const table = screen.getByRole('table')
+    expect(within(table).getByRole('columnheader', { name: 'G' })).toBeInTheDocument()
   })
 })

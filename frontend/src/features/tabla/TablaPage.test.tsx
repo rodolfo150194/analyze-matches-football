@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useParams } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -167,7 +167,8 @@ describe('TablaPage', () => {
 
     renderTablaPage()
 
-    expect(await screen.findByText('Liverpool')).toBeInTheDocument()
+    // The leader chip in the header also shows the leader's name.
+    expect((await screen.findAllByText('Liverpool')).length).toBeGreaterThan(0)
     expect(
       mockedApiClient.mock.calls.some(
         ([path, params]) => path.includes('/standings/') && (params as { season?: number })?.season === 2023,
@@ -185,7 +186,8 @@ describe('TablaPage', () => {
     expect(screen.getByText('Equipo')).toBeInTheDocument()
     expect(screen.getByText('Pts')).toBeInTheDocument()
     expect(screen.getByText('Forma')).toBeInTheDocument()
-    expect(screen.getByText('Liverpool')).toBeInTheDocument()
+    // The leader chip in the header also shows the leader's name.
+    expect(screen.getAllByText('Liverpool').length).toBeGreaterThan(0)
     expect(screen.getByText('Newcastle United')).toBeInTheDocument()
     expect(screen.getByText('Zona de Champions League')).toBeInTheDocument()
   })
@@ -215,7 +217,7 @@ describe('TablaPage', () => {
     expect(await screen.findByText(/teamId=2/)).toBeInTheDocument()
   })
 
-  it('renders the fixtures list with a jornada select and navigates to the match on click', async () => {
+  it('renders the fixtures list with jornada pills and navigates to the match on click', async () => {
     mockHappyPath()
     const user = userEvent.setup()
 
@@ -224,10 +226,9 @@ describe('TablaPage', () => {
     const rows = await screen.findAllByRole('button', { name: /ver partido everton vs fulham/i })
     expect(rows).toHaveLength(2)
 
-    const jornadaSelect = screen.getByRole('combobox', { name: /jornada/i })
-    expect(within(jornadaSelect).getByRole('option', { name: 'Todas' })).toBeInTheDocument()
-    expect(within(jornadaSelect).getByRole('option', { name: 'J1' })).toBeInTheDocument()
-    expect(within(jornadaSelect).getByRole('option', { name: 'J2' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Todas' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'J1' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'J2' })).toBeInTheDocument()
 
     await user.click(rows[0])
 
@@ -253,7 +254,7 @@ describe('TablaPage', () => {
     renderTablaPage()
 
     await screen.findAllByRole('button', { name: /ver partido everton vs fulham/i })
-    await user.selectOptions(screen.getByRole('combobox', { name: /jornada/i }), 'J1')
+    await user.click(screen.getByRole('button', { name: 'J1' }))
 
     expect(await screen.findAllByRole('button', { name: /ver partido everton vs fulham/i })).toHaveLength(1)
   })

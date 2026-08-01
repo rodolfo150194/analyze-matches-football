@@ -3051,6 +3051,15 @@ class TeamProfileTests(APITestCase):
         self.assertEqual(len(data['upcoming_fixtures']), 2)
         ids = {row['id'] for row in data['upcoming_fixtures']}
         self.assertEqual(ids, {fixture1.id, fixture2.id})
+        self.assertEqual(len(data['recent_fixtures']), 7)
+        # most-recent-first; the newest finished match is i=6 (team at home)
+        self.assertEqual(data['recent_fixtures'][0]['id'], most_recent.id)
+        self.assertEqual(data['recent_fixtures'][0]['team_result'], 'W')
+        self.assertTrue(data['recent_fixtures'][0]['is_home'])
+        # oldest finished match is i=0 (team at home, won 2-1)
+        self.assertEqual(data['recent_fixtures'][-1]['team_result'], 'W')
+        self.assertTrue(data['recent_fixtures'][-1]['is_home'])
+
 
     def test_team_form_and_xg_trend_respect_home_away_perspective(self):
         # Chronological order (oldest -> newest): W(home), W(away), D(home),
@@ -3111,6 +3120,12 @@ class TeamProfileTests(APITestCase):
         self.assertAlmostEqual(trend[4]['xg_for'], 2.0)
         self.assertAlmostEqual(trend[4]['xg_against'], 0.5)
 
+        recent = data['recent_fixtures']
+        self.assertEqual([row['id'] for row in recent], [m5.id, m4.id, m3.id, m2.id, m1.id])
+        self.assertEqual([row['team_result'] for row in recent], ['L', 'L', 'D', 'W', 'W'])
+        self.assertEqual([row['is_home'] for row in recent], [True, False, True, False, True])
+
+
     def test_team_profile_fewer_than_six_finished_matches(self):
         for i in range(3):
             Match.objects.create(
@@ -3161,6 +3176,7 @@ class TeamProfileTests(APITestCase):
         self.assertEqual(data['form'], '')
         self.assertEqual(data['xg_trend'], [])
         self.assertEqual(data['upcoming_fixtures'], [])
+        self.assertEqual(data['recent_fixtures'], [])
 
     def test_team_profile_unknown_id_404(self):
         response = self.client.get('/api/teams/999999/')

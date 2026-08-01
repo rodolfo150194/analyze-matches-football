@@ -63,6 +63,25 @@ def _result_letter(match, team_id):
     return 'W' if (result == 'H') == is_home else 'L'
 
 
+def recent_fixtures(team, limit=8):
+    """Last `limit` FINISHED matches for `team`, most-recent-first, for the
+    team profile's "últimos partidos" results list.
+
+    Unlike `team_xg_trend` (xG-only) this carries the full scoreline and
+    both team dicts, so the frontend can render result rows without a
+    second request. `team_result` ('W'/'D'/'L') is derived by the
+    serializer from the team's perspective via `_result_letter`.
+    """
+    return list(
+        Match.objects.filter(
+            Q(home_team=team) | Q(away_team=team),
+            status='FINISHED',
+        ).select_related(
+            'competition', 'home_team', 'away_team',
+        ).order_by('-utc_date', '-id')[:limit]
+    )
+
+
 def team_form(team, limit=5):
     """Recent form string, e.g. "WWDLW" (oldest -> most recent).
 

@@ -138,11 +138,7 @@ export function HomePage() {
 
                 <div className="flex flex-col gap-8">
                   {countryGroup.leagues.map((leagueGroup) => (
-                    <div
-                      key={leagueGroup.competition.id}
-                      id={`liga-${leagueGroup.competition.id}`}
-                      className="scroll-mt-24"
-                    >
+                    <div key={leagueGroup.competition.id}>
                       <div className="mb-3 flex items-baseline justify-between">
                         <h4 className="flex items-center gap-2 text-sm font-semibold text-text-secondary">
                           <TeamCrest

@@ -33,6 +33,7 @@ from .services import (
     team_player_season_stats, team_xg_trend,
 )
 from .services import upcoming_fixtures as get_upcoming_fixtures
+from .services import recent_fixtures as get_recent_fixtures
 
 _VALUE_BET_GRADES = [grade for _, grade in GRADE_TABLE]
 
@@ -289,7 +290,8 @@ class TeamViewSet(mixins.RetrieveModelMixin, mixins.ListModelMixin, GenericViewS
             'team_stats': current_team_stats(team),
             'form': team_form(team),
             'xg_trend': team_xg_trend(team),
-            'upcoming_fixtures': get_upcoming_fixtures(team),
+            'upcoming_fixtures': get_upcoming_fixtures(team, limit=10),
+            'recent_fixtures': get_recent_fixtures(team, limit=20),
         })
         return Response(serializer.data)
 

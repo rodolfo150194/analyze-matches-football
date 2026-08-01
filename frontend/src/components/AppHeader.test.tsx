@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, Route, Routes, useParams, useLocation } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { apiClient } from '../api/client'
 import { AppHeader } from './AppHeader'
@@ -46,11 +46,6 @@ function LocationEcho() {
   return <div>Location: {location.pathname}</div>
 }
 
-function TablaEcho() {
-  const params = useParams()
-  return <div>Tabla for leagueId={params.leagueId}</div>
-}
-
 function renderHeader() {
   mockedApiClient.mockResolvedValue(leaguesResponse)
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -60,9 +55,7 @@ function renderHeader() {
         <AppHeader />
         <Routes>
           <Route path="/" element={<LocationEcho />} />
-          <Route path="/calendario" element={<LocationEcho />} />
           <Route path="/value-bets" element={<LocationEcho />} />
-          <Route path="/tabla/:leagueId" element={<TablaEcho />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -97,15 +90,6 @@ describe('AppHeader', () => {
     expect(screen.getByRole('button', { name: /Fútbol/ })).toBeInTheDocument()
   })
 
-  it('navigates to /calendario when Calendario is clicked', async () => {
-    const user = userEvent.setup()
-    renderHeader()
-
-    await user.click(screen.getByRole('button', { name: /calendario/i }))
-
-    expect(await screen.findByText('Location: /calendario')).toBeInTheDocument()
-  })
-
   it('navigates to /value-bets when Value Bets is clicked', async () => {
     const user = userEvent.setup()
     renderHeader()
@@ -113,16 +97,6 @@ describe('AppHeader', () => {
     await user.click(screen.getByRole('button', { name: /value bets/i }))
 
     expect(await screen.findByText('Location: /value-bets')).toBeInTheDocument()
-  })
-
-  it('navigates to /tabla/:defaultLeagueId when Ver tabla is clicked', async () => {
-    const user = userEvent.setup()
-    renderHeader()
-
-    await screen.findByRole('button', { name: /Fútbol/ })
-    await user.click(screen.getByRole('button', { name: /ver tabla/i }))
-
-    expect(await screen.findByText('Tabla for leagueId=1')).toBeInTheDocument()
   })
 
   it('renders a disabled Login button with no destination', () => {

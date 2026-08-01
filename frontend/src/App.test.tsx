@@ -6,7 +6,7 @@ import App from './App'
 
 // AppHeader (mounted on every route) now fetches leagues for real via
 // TanStack Query — mock the api client so App renders deterministically
-// without a real network call. Rendered at /calendario (not "/") so this
+// without a real network call. Rendered at /value-bets (not "/") so this
 // suite stays focused on routing/header wiring, not HomePage's own
 // data-fetching behavior (covered in features/home/HomePage.test.tsx).
 vi.mock('./api/client', () => ({
@@ -26,16 +26,16 @@ function renderApp(path: string) {
 
 describe('App', () => {
   it('renders the OnsideStats wordmark', () => {
-    renderApp('/calendario')
+    renderApp('/value-bets')
 
     expect(
       screen.getByRole('heading', { name: /OnsideStats/i }),
     ).toBeInTheDocument()
   })
 
-  it('renders the routed CalendarioPage for the current path', () => {
-    renderApp('/calendario')
+  it('renders the routed ValueBetsPage for the current path', () => {
+    renderApp('/value-bets')
 
-    expect(screen.getByRole('heading', { name: 'Calendario' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Value Bets' })).toBeInTheDocument()
   })
 })

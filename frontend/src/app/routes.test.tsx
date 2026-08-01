@@ -32,7 +32,6 @@ describe('AppRoutes', () => {
     renderAt('/')
 
     expect(screen.getByText('Cargando partidos…')).toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: 'Calendario' })).not.toBeInTheDocument()
   })
 
   it('wires "/tabla/:leagueId" to TablaPage', () => {
@@ -51,12 +50,6 @@ describe('AppRoutes', () => {
     renderAt('/partido/42')
 
     expect(screen.getByText('Cargando partido…')).toBeInTheDocument()
-  })
-
-  it('wires "/calendario" to CalendarioPage', () => {
-    renderAt('/calendario')
-
-    expect(screen.getByRole('heading', { name: 'Calendario' })).toBeInTheDocument()
   })
 
   it('wires "/value-bets" to ValueBetsPage', () => {

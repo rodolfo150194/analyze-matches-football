@@ -11,7 +11,7 @@ import json
 from django.db.models import F, Q
 from rest_framework import serializers
 
-from predictions.api.services import _fixture_context
+from predictions.api.services import _fixture_context, _result_letter
 from predictions.api_football import APIFootball
 from predictions.models import (
     Competition, HeadToHead, Match, MatchIncident, MatchInjury, MatchOdds, MatchOddsApiFootball,
@@ -195,6 +195,25 @@ class MatchListSerializer(serializers.ModelSerializer):
             'home_team', 'away_team', 'utc_date', 'status',
             'home_score', 'away_score', 'result',
         ]
+
+
+class TeamFixtureSerializer(MatchListSerializer):
+    """Recent finished match for a team profile: adds the team's own result
+    letter ('W'/'D'/'L') and a home flag, so the frontend can render
+    result rows without re-deriving perspective client-side.
+    """
+
+    team_result = serializers.SerializerMethodField()
+    is_home = serializers.SerializerMethodField()
+
+    class Meta(MatchListSerializer.Meta):
+        fields = MatchListSerializer.Meta.fields + ['team_result', 'is_home']
+
+    def get_team_result(self, obj):
+        return _result_letter(obj, self.context['team_id'])
+
+    def get_is_home(self, obj):
+        return obj.home_team_id == self.context['team_id']
 
 
 class MatchOddsSerializer(serializers.ModelSerializer):
@@ -544,6 +563,7 @@ class TeamProfileSerializer(serializers.ModelSerializer):
     form = serializers.SerializerMethodField()
     xg_trend = serializers.SerializerMethodField()
     upcoming_fixtures = serializers.SerializerMethodField()
+    recent_fixtures = serializers.SerializerMethodField()
     squad = serializers.SerializerMethodField()
     venue = serializers.SerializerMethodField()
     coach = serializers.SerializerMethodField()
@@ -552,7 +572,7 @@ class TeamProfileSerializer(serializers.ModelSerializer):
         model = Team
         fields = [
             'id', 'name', 'short_name', 'tla', 'crest_url',
-            'team_stats', 'form', 'xg_trend', 'upcoming_fixtures', 'squad', 'venue', 'coach',
+            'team_stats', 'form', 'xg_trend', 'upcoming_fixtures', 'recent_fixtures', 'squad', 'venue', 'coach',
         ]
 
     def get_team_stats(self, obj):
@@ -572,6 +592,12 @@ class TeamProfileSerializer(serializers.ModelSerializer):
     def get_upcoming_fixtures(self, obj):
         fixtures = self.context.get('upcoming_fixtures', [])
         return MatchListSerializer(fixtures, many=True).data
+    def get_recent_fixtures(self, obj):
+        fixtures = self.context.get('recent_fixtures', [])
+        return TeamFixtureSerializer(
+            fixtures, many=True, context={'team_id': obj.id},
+        ).data
+
 
     def get_venue(self, obj):
         """Home-venue block; None until the venue sync populates a name."""
