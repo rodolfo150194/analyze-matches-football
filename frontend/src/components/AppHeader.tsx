@@ -1,6 +1,7 @@
 import { Link, useNavigate } from 'react-router-dom'
 import { SearchBox } from './SearchBox'
 import { SportSelector } from './SportSelector'
+import { ThemeToggle } from './ThemeToggle'
 
 export function AppHeader() {
   const navigate = useNavigate()
@@ -27,6 +28,7 @@ export function AppHeader() {
           >
             Value Bets
           </button>
+          <ThemeToggle />
           <button
             type="button"
             disabled

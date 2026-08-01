@@ -106,6 +106,18 @@ describe('AppHeader', () => {
     expect(loginButton).toBeDisabled()
   })
 
+  it('renders the theme toggle between Value Bets and Login', () => {
+    renderHeader()
+
+    const valueBetsButton = screen.getByRole('button', { name: /value bets/i })
+    const toggleButton = screen.getByRole('button', { name: /cambiar a tema/i })
+    const loginButton = screen.getByRole('button', { name: /login/i })
+    const buttons = screen.getAllByRole('button')
+
+    expect(buttons.indexOf(valueBetsButton)).toBeLessThan(buttons.indexOf(toggleButton))
+    expect(buttons.indexOf(toggleButton)).toBeLessThan(buttons.indexOf(loginButton))
+  })
+
   it('renders the team search box', async () => {
     renderHeader()
 
