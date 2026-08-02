@@ -1,5 +1,4 @@
 import { Link, useNavigate } from 'react-router-dom'
-import { SyncButton } from '../features/sync/SyncButton'
 import { SearchBox } from './SearchBox'
 import { SportSelector } from './SportSelector'
 import { ThemeToggle } from './ThemeToggle'
@@ -29,7 +28,6 @@ export function AppHeader() {
           >
             Value Bets
           </button>
-          <SyncButton />
           <ThemeToggle />
           <button
             type="button"
