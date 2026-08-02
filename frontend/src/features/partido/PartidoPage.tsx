@@ -121,7 +121,7 @@ export function PartidoPage() {
 
   if (matchQuery.isLoading) {
     return (
-      <div className="mx-auto max-w-4xl px-6 py-14 sm:px-10">
+      <div className="mx-auto w-full max-w-[90rem] px-6 py-8 sm:px-10">
         <p className="text-sm text-text-secondary">Cargando partido…</p>
       </div>
     )
@@ -130,7 +130,7 @@ export function PartidoPage() {
   if (matchQuery.isError) {
     const notFound = matchQuery.error instanceof ApiError && matchQuery.error.status === 404
     return (
-      <div className="mx-auto max-w-4xl px-6 py-14 sm:px-10">
+      <div className="mx-auto w-full max-w-[90rem] px-6 py-8 sm:px-10">
         <p className="text-sm text-loss">
           {notFound ? 'Partido no encontrado.' : 'No se pudo cargar el partido.'}
         </p>
@@ -173,63 +173,73 @@ export function PartidoPage() {
   const resolvedTab: PartidoTabId = activeTab ?? (hasStats ? 'resumen' : 'tendencias')
 
   return (
-    <div className="mx-auto max-w-6xl px-6 py-10 sm:px-10 sm:py-14">
-      <Link to="/" className="mb-6 inline-block text-sm text-text-secondary">
+    <div className="mx-auto w-full max-w-[90rem] px-6 py-5 sm:px-10 sm:py-6">
+      <Link to="/" className="mb-4 inline-block text-sm text-text-secondary">
         &larr; Volver
       </Link>
 
-      <div className="mb-8 text-center">
-        <div className={`text-xs font-bold uppercase tracking-[0.06em] ${status.className}`}>
-          {status.text}
+      {/* Compact score banner: the status/competition/venue meta line sits
+          on top of the team names + score inside one card, so the tabs and
+          the tab content start high in the viewport instead of after three
+          stacked centered blocks. */}
+      <div className="mb-5 overflow-hidden rounded-card border border-border-subtle bg-panel">
+        <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-border-subtle px-5 py-2.5">
+          <span className={`text-[11px] font-bold uppercase tracking-[0.06em] ${status.className}`}>
+            {status.text}
+          </span>
+          {competitionName && (
+            <span className="text-xs text-text-secondary">{competitionName}</span>
+          )}
+          {(match.venue || match.referee) && (
+            <span className="text-[11px] text-text-muted">
+              {[match.venue, match.referee].filter(Boolean).join(' · ')}
+            </span>
+          )}
         </div>
-        {competitionName && (
-          <div className="mt-1.5 text-[13px] text-text-secondary">{competitionName}</div>
-        )}
-        {(match.venue || match.referee) && (
-          <div className="mt-1 text-[11px] text-text-muted">
-            {[match.venue, match.referee].filter(Boolean).join(' · ')}
+
+        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 px-5 py-4 sm:gap-6 sm:py-5">
+          <div className="flex min-w-0 items-center justify-end gap-2 text-right sm:gap-4">
+            <span className="truncate font-display text-sm font-semibold sm:text-xl">
+              {match.home_team.name}
+            </span>
+            <TeamCrest
+              crestUrl={match.home_team.crest_url}
+              name={match.home_team.name}
+              className="h-8 w-8 shrink-0 text-sm sm:h-12 sm:w-12 sm:text-base"
+            />
           </div>
-        )}
-      </div>
-
-      <div className="mb-10 grid grid-cols-[1fr_auto_1fr] items-center gap-3 sm:gap-8">
-        <div className="flex min-w-0 items-center justify-end gap-2 text-right sm:gap-5">
-          <span className="truncate font-display text-base font-semibold sm:text-2xl">
-            {match.home_team.name}
-          </span>
-          <TeamCrest
-            crestUrl={match.home_team.crest_url}
-            name={match.home_team.name}
-            className="h-10 w-10 shrink-0 bg-panel text-base sm:h-14 sm:w-14 sm:text-lg"
-          />
-        </div>
-        <div className="whitespace-nowrap font-display text-3xl font-bold tracking-tight sm:text-5xl">
-          {scoreLabel(match)}
-        </div>
-        <div className="flex min-w-0 items-center gap-2 sm:gap-5">
-          <TeamCrest
-            crestUrl={match.away_team.crest_url}
-            name={match.away_team.name}
-            className="h-10 w-10 shrink-0 bg-panel text-base sm:h-14 sm:w-14 sm:text-lg"
-          />
-          <span className="truncate font-display text-base font-semibold sm:text-2xl">
-            {match.away_team.name}
-          </span>
+          <div className="whitespace-nowrap font-display text-2xl font-bold tracking-tight sm:text-4xl">
+            {scoreLabel(match)}
+          </div>
+          <div className="flex min-w-0 items-center gap-2 sm:gap-4">
+            <TeamCrest
+              crestUrl={match.away_team.crest_url}
+              name={match.away_team.name}
+              className="h-8 w-8 shrink-0 text-sm sm:h-12 sm:w-12 sm:text-base"
+            />
+            <span className="truncate font-display text-sm font-semibold sm:text-xl">
+              {match.away_team.name}
+            </span>
+          </div>
         </div>
       </div>
 
-      {match.half_time && <HalfTimeSplit halfTime={match.half_time} />}
+      {match.half_time && (
+        <div className="mx-auto w-full max-w-3xl">
+          <HalfTimeSplit halfTime={match.half_time} />
+        </div>
+      )}
 
-      <div className="mb-8">
+      <div className="mb-5">
         <Tabs tabs={tabs} activeId={resolvedTab} onChange={(id) => setActiveTab(id as PartidoTabId)} idPrefix="partido" />
       </div>
 
       <div role="tabpanel" id={tabPanelId('partido', resolvedTab)} aria-labelledby={tabButtonId('partido', resolvedTab)}>
         {resolvedTab === 'resumen' && hasStats && (
           <>
-            <div className="mb-10 grid gap-6 lg:grid-cols-2 lg:items-start">
-              <div className="rounded-card border border-border-subtle bg-panel p-8">
-                <h2 className="mb-6 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
+            <div className="mb-6 grid gap-6 lg:grid-cols-2 lg:items-start">
+              <div className="rounded-card border border-border-subtle bg-panel px-6 py-5">
+                <h2 className="mb-4 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
                   Estadísticas
                 </h2>
                 {matchStatRows(match).map((row) => (
@@ -291,29 +301,33 @@ export function PartidoPage() {
               </div>
             </div>
 
-            <div className="grid gap-6 lg:grid-cols-2 lg:items-start">
-              {match.advanced_data.best_players && (
-                <BestPlayers
-                  bestPlayers={match.advanced_data.best_players}
-                  homeTeamName={match.home_team.name}
-                  awayTeamName={match.away_team.name}
-                />
-              )}
-              {match.advanced_data.momentum_graph && (
-                <MomentumChart
-                  momentum={match.advanced_data.momentum_graph}
-                  homeTeamShort={match.home_team.tla}
-                  awayTeamShort={match.away_team.tla}
-                />
-              )}
+            <div className="mx-auto w-full max-w-5xl">
+              <div className="grid gap-6 lg:grid-cols-2 lg:items-start">
+                {match.advanced_data.best_players && (
+                  <BestPlayers
+                    bestPlayers={match.advanced_data.best_players}
+                    homeTeamName={match.home_team.name}
+                    awayTeamName={match.away_team.name}
+                  />
+                )}
+                {match.advanced_data.momentum_graph && (
+                  <MomentumChart
+                    momentum={match.advanced_data.momentum_graph}
+                    homeTeamShort={match.home_team.tla}
+                    awayTeamShort={match.away_team.tla}
+                  />
+                )}
+              </div>
             </div>
 
             {match.advanced_data.shotmap_data && (
-              <ShotMap
-                shotmapData={match.advanced_data.shotmap_data}
-                homeTeamShort={match.home_team.tla}
-                awayTeamShort={match.away_team.tla}
-              />
+              <div className="mx-auto w-full max-w-5xl">
+                <ShotMap
+                  shotmapData={match.advanced_data.shotmap_data}
+                  homeTeamShort={match.home_team.tla}
+                  awayTeamShort={match.away_team.tla}
+                />
+              </div>
             )}
           </>
         )}
@@ -344,7 +358,7 @@ export function PartidoPage() {
 
         {resolvedTab === 'h2h' && (
           <>
-            <div className="mb-10 grid gap-6 lg:grid-cols-2 lg:items-start">
+            <div className="mb-6 grid gap-6 lg:grid-cols-2 lg:items-start">
               <FixtureContext
                 fixtureContext={match.fixture_context}
                 homeTeam={match.home_team}
@@ -352,7 +366,9 @@ export function PartidoPage() {
               />
               <MatchInjuries injuries={match.injuries} homeTeam={match.home_team} awayTeam={match.away_team} />
             </div>
-            <HeadToHead headToHead={match.head_to_head} homeTeam={match.home_team} awayTeam={match.away_team} />
+            <div className="mx-auto w-full max-w-3xl">
+              <HeadToHead headToHead={match.head_to_head} homeTeam={match.home_team} awayTeam={match.away_team} />
+            </div>
           </>
         )}
 
@@ -362,52 +378,54 @@ export function PartidoPage() {
 
         {resolvedTab === 'predicciones' && (
           <>
-            <div className="mb-6 rounded-card border border-border-strong bg-panel p-7">
-              <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
-                  Cuotas & valor del modelo
-                </h2>
-                {edges && (
-                  <span className="rounded-pill bg-accent px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.04em] text-bg">
-                    {edges.bestEdge > 0 ? `Valor: ${bestLabel[edges.bestKey]}` : 'Sin valor claro'}
-                  </span>
-                )}
+            <div className="mx-auto w-full max-w-5xl">
+              <div className="mb-6 rounded-card border border-border-strong bg-panel px-6 py-5">
+                <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
+                    Cuotas & valor del modelo
+                  </h2>
+                  {edges && (
+                    <span className="rounded-pill bg-accent px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.04em] text-bg">
+                      {edges.bestEdge > 0 ? `Valor: ${bestLabel[edges.bestKey]}` : 'Sin valor claro'}
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-3 gap-4">
+                  <OddsCard
+                    label={`1 · ${match.home_team.name}`}
+                    marketPct={match.odds ? fmtPct(match.odds.home) : 'N/D'}
+                    modelPct={model ? fmtPct(model.home) : 'N/D'}
+                    bookmakerPrice={
+                      match.bookmaker_odds ? fmtOdds(bestBookmakerPrice(match.bookmaker_odds, 'home')) : null
+                    }
+                  />
+                  <OddsCard
+                    label="X · Empate"
+                    marketPct={match.odds ? fmtPct(match.odds.draw) : 'N/D'}
+                    modelPct={model ? fmtPct(model.draw) : 'N/D'}
+                    bookmakerPrice={
+                      match.bookmaker_odds ? fmtOdds(bestBookmakerPrice(match.bookmaker_odds, 'draw')) : null
+                    }
+                  />
+                  <OddsCard
+                    label={`2 · ${match.away_team.name}`}
+                    marketPct={match.odds ? fmtPct(match.odds.away) : 'N/D'}
+                    modelPct={model ? fmtPct(model.away) : 'N/D'}
+                    bookmakerPrice={
+                      match.bookmaker_odds ? fmtOdds(bestBookmakerPrice(match.bookmaker_odds, 'away')) : null
+                    }
+                  />
+                </div>
               </div>
-              <div className="grid grid-cols-3 gap-4">
-                <OddsCard
-                  label={`1 · ${match.home_team.name}`}
-                  marketPct={match.odds ? fmtPct(match.odds.home) : 'N/D'}
-                  modelPct={model ? fmtPct(model.home) : 'N/D'}
-                  bookmakerPrice={
-                    match.bookmaker_odds ? fmtOdds(bestBookmakerPrice(match.bookmaker_odds, 'home')) : null
-                  }
-                />
-                <OddsCard
-                  label="X · Empate"
-                  marketPct={match.odds ? fmtPct(match.odds.draw) : 'N/D'}
-                  modelPct={model ? fmtPct(model.draw) : 'N/D'}
-                  bookmakerPrice={
-                    match.bookmaker_odds ? fmtOdds(bestBookmakerPrice(match.bookmaker_odds, 'draw')) : null
-                  }
-                />
-                <OddsCard
-                  label={`2 · ${match.away_team.name}`}
-                  marketPct={match.odds ? fmtPct(match.odds.away) : 'N/D'}
-                  modelPct={model ? fmtPct(model.away) : 'N/D'}
-                  bookmakerPrice={
-                    match.bookmaker_odds ? fmtOdds(bestBookmakerPrice(match.bookmaker_odds, 'away')) : null
-                  }
-                />
-              </div>
-            </div>
 
-            <PredictionCalculator
-              key={matchId}
-              homeTeamName={match.home_team.name}
-              awayTeamName={match.away_team.name}
-              odds={match.odds}
-              prediction={match.prediction}
-            />
+              <PredictionCalculator
+                key={matchId}
+                homeTeamName={match.home_team.name}
+                awayTeamName={match.away_team.name}
+                odds={match.odds}
+                prediction={match.prediction}
+              />
+            </div>
           </>
         )}
       </div>

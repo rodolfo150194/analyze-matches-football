@@ -67,29 +67,37 @@ export function StatMarketsBreakdown({ home, away }: { home: TendenciasTeamBlock
         </div>
       </div>
 
-      {STAT_MARKET_SECTIONS.map(({ key, label, totalLines, teamLines }) => (
-        <div key={key} data-testid={`stat-markets-${key}`}>
-          <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-[0.05em] text-text-muted">{label}</h3>
-          {section === 'porEquipo' ? (
-            <RowsTable
-              rows={distributionRows(teamLines, home.stat_markets.team[key], away.stat_markets.team[key], filter)}
-              homeMatches={home.matches}
-              awayMatches={away.matches}
-            />
-          ) : (
-            <RowsTable
-              rows={distributionRows(
-                totalLines,
-                home.stat_markets.match_totals[key],
-                away.stat_markets.match_totals[key],
-                filter,
-              )}
-              homeMatches={home.matches}
-              awayMatches={away.matches}
-            />
-          )}
-        </div>
-      ))}
+      <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 xl:grid-cols-4">
+        {STAT_MARKET_SECTIONS.map(({ key, label, totalLines, teamLines }) => (
+          <div
+            key={key}
+            data-testid={`stat-markets-${key}`}
+            className="rounded-card border border-border-subtle bg-panel px-6 py-5"
+          >
+            <h3 className="mb-3 text-[11px] font-semibold uppercase tracking-[0.05em] text-text-muted">
+              {label}
+            </h3>
+            {section === 'porEquipo' ? (
+              <RowsTable
+                rows={distributionRows(teamLines, home.stat_markets.team[key], away.stat_markets.team[key], filter)}
+                homeMatches={home.matches}
+                awayMatches={away.matches}
+              />
+            ) : (
+              <RowsTable
+                rows={distributionRows(
+                  totalLines,
+                  home.stat_markets.match_totals[key],
+                  away.stat_markets.match_totals[key],
+                  filter,
+                )}
+                homeMatches={home.matches}
+                awayMatches={away.matches}
+              />
+            )}
+          </div>
+        ))}
+      </div>
     </div>
   )
 }

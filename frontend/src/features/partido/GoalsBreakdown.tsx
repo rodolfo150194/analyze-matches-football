@@ -103,7 +103,7 @@ export function GoalsBreakdown({ home, away }: { home: TendenciasTeamBlock; away
       </div>
 
       {section === 'porEquipo' ? (
-        <>
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           <div>
             <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-[0.05em] text-text-muted">
               Goles Anotados
@@ -136,7 +136,7 @@ export function GoalsBreakdown({ home, away }: { home: TendenciasTeamBlock; away
               awayMatches={away.matches}
             />
           </div>
-        </>
+        </div>
       ) : (
         <div className="mx-auto w-full max-w-xs">
           <RowsTable

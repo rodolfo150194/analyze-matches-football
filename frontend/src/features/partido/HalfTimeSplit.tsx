@@ -11,8 +11,8 @@ interface HalfTimeSplitProps {
  */
 export function HalfTimeSplit({ halfTime }: HalfTimeSplitProps) {
   return (
-    <div className="mb-10 rounded-card border border-border-subtle bg-panel p-8">
-      <h2 className="mb-6 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
+    <div className="mb-6 rounded-card border border-border-subtle bg-panel px-6 py-5">
+      <h2 className="mb-4 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
         Mitades
       </h2>
       <div className="grid grid-cols-2 gap-6 text-center">

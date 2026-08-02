@@ -1,8 +1,8 @@
 import type { TendenciasWindow } from './types'
 
-const WINDOW_OPTIONS: TendenciasWindow[] = [5, 10, 20]
+const WINDOW_OPTIONS: TendenciasWindow[] = [3, 5, 10, 20]
 
-/** "Últimos 5/10/20" pill toggle shared by Tendencias and Insights tabs. */
+/** "Últimos 3/5/10/20" pill toggle shared by Tendencias and Insights tabs. */
 export function WindowToggle({
   value,
   onChange,

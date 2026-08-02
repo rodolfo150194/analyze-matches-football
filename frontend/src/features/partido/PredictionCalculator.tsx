@@ -90,7 +90,7 @@ export function PredictionCalculator({
   const bestLabel = { home: homeTeamName, draw: 'Empate', away: awayTeamName }
 
   return (
-    <div className="mt-6 rounded-card border border-border-strong bg-panel p-7">
+    <div className="mt-6 rounded-card border border-border-strong bg-panel px-6 py-5">
       <h2 className="mb-2 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
         Calculadora de predicción
       </h2>

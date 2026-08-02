@@ -248,7 +248,7 @@ export interface MatchDetailFull extends MatchDetail {
 }
 
 export type TendenciasVenue = 'all' | 'home' | 'away'
-export type TendenciasWindow = 5 | 10 | 20
+export type TendenciasWindow = 3 | 5 | 10 | 20
 
 export interface TendenciasGoalStat {
   total: number

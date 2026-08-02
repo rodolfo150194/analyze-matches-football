@@ -12,7 +12,7 @@ export function TeamCrest({
   name,
   className = '',
   decorative = false,
-  padding = 'p-1.5',
+  padding = 'p-0.5',
   textColor = 'text-accent',
 }: {
   crestUrl: string | null
@@ -31,7 +31,7 @@ export function TeamCrest({
   return (
     <span
       aria-hidden={decorative || undefined}
-      className={`flex shrink-0 items-center justify-center overflow-hidden rounded-full border border-border-strong font-display font-bold ${textColor} ${className}`}
+      className={`flex  items-center justify-center overflow-hidden   font-display font-bold ${textColor} ${className}`}
     >
       {showImage ? (
         <img

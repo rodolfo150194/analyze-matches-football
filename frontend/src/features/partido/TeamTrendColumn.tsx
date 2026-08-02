@@ -73,7 +73,7 @@ export function TeamTrendColumn({
   return (
     <div className="flex flex-col gap-4">
       <Link to={`/equipo/${team.id}`} className="flex items-center gap-3">
-        <TeamCrest crestUrl={team.crest_url} name={team.name} className="h-10 w-10 bg-panel text-sm" />
+        <TeamCrest crestUrl={team.crest_url} name={team.name} className="h-10 w-10 text-sm" />
         <span className="font-display text-sm font-semibold">{team.name}</span>
       </Link>
 

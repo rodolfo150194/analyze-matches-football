@@ -37,7 +37,7 @@ export function ShotMap({ shotmapData, homeTeamShort, awayTeamShort }: ShotMapPr
   })
 
   return (
-    <div className="mb-10 rounded-card border border-border-subtle bg-panel p-8">
+    <div className="mb-6 rounded-card border border-border-subtle bg-panel px-6 py-5">
       <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
           Mapa de tiros

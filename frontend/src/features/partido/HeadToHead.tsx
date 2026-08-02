@@ -50,8 +50,8 @@ export function HeadToHead({ headToHead, homeTeam, awayTeam }: HeadToHeadProps) 
   const visible = showAll ? headToHead.recent : headToHead.recent.slice(0, INLINE_MEETINGS)
 
   return (
-    <div className="rounded-card border border-border-subtle bg-panel p-8">
-      <h2 className="mb-6 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
+    <div className="rounded-card border border-border-subtle bg-panel px-6 py-5">
+      <h2 className="mb-4 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
         Historial de enfrentamientos
       </h2>
 

@@ -43,8 +43,8 @@ export function Lineups({ lineups, homeTeamName, awayTeamName }: LineupsProps) {
   if (lineups.home.length === 0 && lineups.away.length === 0) return null
 
   return (
-    <div className="mb-10 rounded-card border border-border-subtle bg-panel p-8">
-      <h2 className="mb-6 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
+    <div className="mb-6 rounded-card border border-border-subtle bg-panel px-6 py-5">
+      <h2 className="mb-4 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
         Alineaciones
       </h2>
       <div className="grid grid-cols-1 gap-8 sm:grid-cols-2">
