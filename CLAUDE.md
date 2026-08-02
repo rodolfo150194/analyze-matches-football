@@ -69,3 +69,37 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 ---
 
 **These guidelines are working if:** fewer unnecessary changes in diffs, fewer rewrites due to overcomplication, and clarifying questions come before implementation rather than after mistakes.
+
+## Comandos del proyecto
+
+> Espejo de `AGENTS.md` — mantén ambos en sync.
+
+### Backend (Django / DRF) — trabajar desde `backend/`
+
+- **Tests (canónico, lo que corre CI)**: `python manage.py test predictions`
+- **Nota**: `pytest` está en `requirements-dev.txt` pero **no está configurado** (no hay `pytest.ini`/`pyproject.toml`/`setup.cfg` con `DJANGO_SETTINGS_MODULE`), así que un `pytest` a secas fallaría — usa siempre `manage.py test`.
+- **Migraciones**: `python manage.py makemigrations` / `python manage.py migrate` (el script `dev.ps1` aplica migraciones antes de arrancar)
+- **Servidor de desarrollo**: `python manage.py runserver` (o `dev.ps1`, que además levanta el frontend)
+- **Python del venv local (Windows)**: `../futbol_venv/Scripts/python.exe` (el venv vive fuera del repo, en `futbol_apuestas/`)
+
+### Frontend (React 19 / Vite / TypeScript / Tailwind) — trabajar desde `frontend/`
+
+- **Tests**: `npm run test` (Vitest + Testing Library)
+- **Lint**: `npm run lint` (oxlint)
+- **Build + typecheck**: `npm run build` (`tsc -b && vite build`)
+- **Servidor de desarrollo**: `npm run dev`
+
+### CI (referencia)
+
+`.github/workflows/ci.yml` corre: backend `python manage.py test predictions` (Python 3.13) y frontend `npm run lint`, `npm run test`, `npm run build` (Node 22).
+
+## Skills instaladas
+
+Skills comunitarias para agentes, instaladas vía `npx skills add` (fuente en `.agents/skills/` — universal — con symlinks en `.claude/skills/` para Claude Code):
+
+- **Backend / Django** — `django-patterns` (arquitectura + DRF + ORM), `django-security`, `django-tdd`, `python-testing-patterns` (pytest), `python-anti-patterns` (revisión)
+- **Frontend / React** — `vercel-react-best-practices` (rendimiento Vercel), `typescript-advanced-types`, `javascript-testing-patterns` (Vitest/Testing Library), `typescript-react-reviewer` (revisión React 19 + TS)
+- **Calidad transversal** — `code-review-and-quality` (revisión multi-eje), `frontend-ui-engineering` (UI accesible y de producción), `webapp-testing` (Playwright), `context7` (docs actualizadas de librerías)
+- **Dominio** — `betting-analyst` (local, análisis de apuestas)
+
+Todas se cargan bajo demanda por nombre con la herramienta `skill`. Para restaurarlas tras un clone fresco: `npx skills add <owner/repo> --skill <nombre> --yes` (el CLI genera `skills-lock.json`). **Precaución:** son skills comunitarias no auditadas que se ejecutan con permisos completos del agente — revisar antes de usar.
