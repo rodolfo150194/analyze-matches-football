@@ -5,6 +5,7 @@ DO NOT call directly - use start_import_view()
 from django.core.management.base import BaseCommand
 from django.core.management import call_command
 from django.utils import timezone
+from django.db import close_old_connections
 from predictions.models import ImportJob
 import io
 import traceback
@@ -34,34 +35,70 @@ class LogCapturingStringIO(io.StringIO):
                 self.log_lines.append(s.strip())
 
     def _periodic_flush(self):
-        """Periodically flush logs to database (every 2 seconds)"""
+        """Periodically flush logs to database (every 2 seconds).
+
+        The daemon thread must never die: a transient DB error (e.g. SQLite
+        "database is locked" while the sync worker writes) would otherwise
+        stop the log stream for the rest of the job. `flush_logs_to_db` is
+        lossless (lines stay buffered on failure), so the next cycle retries.
+        """
         while self.running:
             time.sleep(2)
-            self.flush_logs_to_db()
+            try:
+                self.flush_logs_to_db()
+            except Exception:
+                # Transient DB error: keep the thread alive, retry next cycle.
+                continue
 
     def flush_logs_to_db(self):
-        """Write accumulated logs to database"""
+        """Write accumulated logs to database, lossless on transient errors.
+
+        Lines are removed from the buffer only after a successful write; a
+        failed write (locked DB, stale connection) keeps them buffered for the
+        next cycle instead of dropping the log tail mid-job.
+        """
         with self.lock:
             if not self.log_lines:
                 return
-
             lines_to_write = self.log_lines.copy()
-            self.log_lines.clear()
 
-        # Write to DB outside the lock
+        pending = list(lines_to_write)
         try:
+            # The flush thread holds its own connection; close a stale one so
+            # the next access reconnects (conn_max_age would otherwise reuse a
+            # connection that outlived the DB/server).
+            close_old_connections()
             job = ImportJob.objects.get(pk=self.job_id)
-            for line in lines_to_write:
+            for index, line in enumerate(lines_to_write):
                 job.append_log(line)
+                pending = lines_to_write[index + 1:]
         except ImportJob.DoesNotExist:
-            pass
+            # Job was wiped (DB reset): nothing to append to, drop the buffer.
+            with self.lock:
+                self.log_lines.clear()
+            return
+        except Exception:
+            # Transient failure: requeue only what was not persisted yet.
+            with self.lock:
+                self.log_lines = pending + self.log_lines
+            raise
+        else:
+            # Success: drop only what was persisted; keep lines appended while
+            # writing (they sit after the ones we copied).
+            with self.lock:
+                self.log_lines = self.log_lines[len(lines_to_write):]
 
     def close(self):
         """Stop periodic flush and write remaining logs"""
         self.running = False
         if self.flush_thread.is_alive():
             self.flush_thread.join(timeout=1)
-        self.flush_logs_to_db()
+        try:
+            self.flush_logs_to_db()
+        except Exception:
+            # Last-chance flush is best-effort: never let a DB hiccup prevent
+            # the job's final status save in the caller's finally block.
+            pass
         super().close()
 
 

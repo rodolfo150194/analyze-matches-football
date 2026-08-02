@@ -9,7 +9,8 @@
 from rest_framework.routers import DefaultRouter
 
 from .views import (
-    LeagueViewSet, MatchViewSet, PredictionViewSet, TeamViewSet, ValueBetViewSet,
+    LeagueViewSet, MatchViewSet, PredictionViewSet, SyncViewSet, TeamViewSet,
+    ValueBetViewSet,
 )
 
 router = DefaultRouter()
@@ -17,6 +18,7 @@ router.register('leagues', LeagueViewSet, basename='league')
 router.register('matches', MatchViewSet, basename='match')
 router.register('teams', TeamViewSet, basename='team')
 router.register('predictions', PredictionViewSet, basename='prediction')
+router.register('sync', SyncViewSet, basename='sync')
 router.register('value-bets', ValueBetViewSet, basename='value-bet')
 
 urlpatterns = router.urls

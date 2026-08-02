@@ -14,7 +14,7 @@ from rest_framework import serializers
 from predictions.api.services import _fixture_context, _result_letter
 from predictions.api_football import APIFootball
 from predictions.models import (
-    Competition, HeadToHead, Match, MatchIncident, MatchInjury, MatchOdds, MatchOddsApiFootball,
+    Competition, HeadToHead, ImportJob, Match, MatchIncident, MatchInjury, MatchOdds, MatchOddsApiFootball,
     MatchPlayerStats, Player, PlayerStats, Prediction, Team, TeamStats,
 )
 
@@ -567,17 +567,30 @@ class TeamProfileSerializer(serializers.ModelSerializer):
     squad = serializers.SerializerMethodField()
     venue = serializers.SerializerMethodField()
     coach = serializers.SerializerMethodField()
+    competition = serializers.SerializerMethodField()
 
     class Meta:
         model = Team
         fields = [
             'id', 'name', 'short_name', 'tla', 'crest_url',
-            'team_stats', 'form', 'xg_trend', 'upcoming_fixtures', 'recent_fixtures', 'squad', 'venue', 'coach',
+            'team_stats', 'competition', 'form', 'xg_trend',
+            'upcoming_fixtures', 'recent_fixtures', 'squad', 'venue', 'coach',
         ]
 
     def get_team_stats(self, obj):
         stats = self.context.get('team_stats')
         return TeamStatsSerializer(stats).data if stats is not None else None
+
+    def get_competition(self, obj):
+        """Competition of the team's latest `TeamStats` row, so the frontend
+        can link the team profile to its standings (`/leagues/:id/standings/`).
+        `None` when the team has no stats row. Mirrors the fallback in
+        `team_latest_team_stats` -- the row that also decides the season.
+        """
+        stats = self.context.get('team_stats')
+        if stats is None or stats.competition_id is None:
+            return None
+        return CompetitionMiniSerializer(stats.competition).data
 
     def get_form(self, obj):
         return self.context.get('form', '')
@@ -678,3 +691,20 @@ class ValueBetSerializer(serializers.Serializer):
     # line is the bookmaker's actual offered line when it differs.
     line = serializers.FloatField(allow_null=True)
     model_line = serializers.FloatField(allow_null=True)
+
+class SyncJobSerializer(serializers.ModelSerializer):
+    """Public view of an `ImportJob` for the sync console (sdd/data-sync-button).
+
+    Read-only: jobs are created server-side by `POST /api/sync/start/` and
+    mutated by the `run_full_sync` command, never by the client. `logs` is the
+    full accumulated text; the frontend renders its tail with auto-scroll.
+    """
+
+    class Meta:
+        model = ImportJob
+        fields = (
+            'id', 'status', 'created_at', 'started_at', 'completed_at',
+            'competitions', 'seasons', 'progress_percentage', 'current_step',
+            'cancel_requested', 'error_message', 'logs',
+        )
+        read_only_fields = fields

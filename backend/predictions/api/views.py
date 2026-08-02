@@ -7,30 +7,40 @@ value-bets ViewSet.
 """
 
 import logging
+import os
+import subprocess
+import sys
 from datetime import datetime, time, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from django.conf import settings
 from django.db.models import Prefetch
-from rest_framework import filters, mixins
+from django.utils import timezone
+from rest_framework import filters, mixins, status
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet, ReadOnlyModelViewSet
 
 from predictions.ml.value_bets import GRADE_TABLE, MARKETS, value_bets_for_matches
-from predictions.models import Competition, Match, MatchIncident, Prediction, Team
+from predictions.models import (
+    Competition, ImportJob, Match, MatchIncident, PlayerStats, Prediction, Team, TeamStats,
+)
 from predictions.views import calculate_standings
 
 from .pagination import StandardPagination
 from .serializers import (
     CompetitionSerializer, MatchDetailSerializer, MatchListSerializer,
     PlayerSeasonStatsSerializer, PredictionListSerializer, StandingRowSerializer,
-    TeamProfileSerializer, TeamSearchSerializer, ValueBetSerializer,
+    SyncJobSerializer, TeamProfileSerializer, TeamSearchSerializer, TeamStatsSerializer,
+    ValueBetSerializer,
 )
 from .services import (
+    TENDENCIAS_DEFAULT_WINDOW,
     TENDENCIAS_VENUES, TENDENCIAS_WINDOWS, compute_trends_for_matches, current_team_stats,
     match_insights, match_player_trends, match_tendencias, team_form,
-    team_player_season_stats, team_xg_trend,
+    team_latest_team_stats, team_player_season_stats, team_xg_trend,
 )
 from .services import upcoming_fixtures as get_upcoming_fixtures
 from .services import recent_fixtures as get_recent_fixtures
@@ -222,7 +232,7 @@ class MatchViewSet(ReadOnlyModelViewSet):
         """
         match = self.get_object()
 
-        last_param = request.query_params.get('last', str(TENDENCIAS_WINDOWS[1]))
+        last_param = request.query_params.get('last', str(TENDENCIAS_DEFAULT_WINDOW))
         if last_param not in {str(window) for window in TENDENCIAS_WINDOWS}:
             raise ValidationError({'last': f'Must be one of {list(TENDENCIAS_WINDOWS)}.'})
         last = int(last_param)
@@ -242,7 +252,7 @@ class MatchViewSet(ReadOnlyModelViewSet):
         """
         match = self.get_object()
 
-        last_param = request.query_params.get('last', str(TENDENCIAS_WINDOWS[1]))
+        last_param = request.query_params.get('last', str(TENDENCIAS_DEFAULT_WINDOW))
         if last_param not in {str(window) for window in TENDENCIAS_WINDOWS}:
             raise ValidationError({'last': f'Must be one of {list(TENDENCIAS_WINDOWS)}.'})
         last = int(last_param)
@@ -257,7 +267,7 @@ class MatchViewSet(ReadOnlyModelViewSet):
         """
         match = self.get_object()
 
-        last_param = request.query_params.get('last', str(TENDENCIAS_WINDOWS[1]))
+        last_param = request.query_params.get('last', str(TENDENCIAS_DEFAULT_WINDOW))
         if last_param not in {str(window) for window in TENDENCIAS_WINDOWS}:
             raise ValidationError({'last': f'Must be one of {list(TENDENCIAS_WINDOWS)}.'})
         last = int(last_param)
@@ -300,16 +310,36 @@ class TeamViewSet(mixins.RetrieveModelMixin, mixins.ListModelMixin, GenericViewS
         """Season-aggregate player stats for a team's squad: `GET /api/teams/:id/player-stats/?season=`.
 
         Season resolution mirrors `LeagueViewSet.standings` -- defaults to
-        `team.competition.current_season`, 400s when neither is available.
-        Serializer is instantiated directly (design D6), not via
-        `get_serializer`, since `get_serializer_class` always resolves to
-        `TeamProfileSerializer` for non-`list` actions.
+        `team.competition.current_season`; when that isn't configured (the
+        API-Football sync never populates it) it falls back to the same
+        season the team profile resolves (`team_latest_team_stats`), then
+        to the team's newest season with player-stats rows. 400s only when
+        no season can be resolved at all. Serializer is instantiated
+        directly (design D6), not via `get_serializer`, since
+        `get_serializer_class` always resolves to `TeamProfileSerializer`
+        for non-`list` actions.
         """
         team = self.get_object()
 
         season_param = request.query_params.get('season')
         if season_param is None:
             current_season = team.competition.current_season if team.competition else None
+            if current_season is None:
+                # Fall back to the same season the team profile resolves
+                # (newest TeamStats row with played matches), then to the
+                # team's newest season with player-stats rows --
+                # `Competition.current_season` is never populated by the
+                # API-Football sync, so a team with real data shouldn't 400.
+                # Mirrors Tabla's `current_season ?? seasons[0]` fallback.
+                latest = team_latest_team_stats(team)
+                current_season = latest.season if latest is not None else None
+                if current_season is None:
+                    current_season = (
+                        PlayerStats.objects.filter(team=team)
+                        .order_by('-season')
+                        .values_list('season', flat=True)
+                        .first()
+                    )
             if current_season is None:
                 raise ValidationError({
                     'season': 'This query parameter is required '
@@ -324,6 +354,20 @@ class TeamViewSet(mixins.RetrieveModelMixin, mixins.ListModelMixin, GenericViewS
 
         rows = team_player_season_stats(team, season)
         serializer = PlayerSeasonStatsSerializer(rows, many=True)
+        return Response(serializer.data)
+
+    @action(detail=True, methods=['get'], url_path='season-stats')
+    def season_stats(self, request, pk=None):
+        """Every `TeamStats` row for a team across seasons, newest first:
+        `GET /api/teams/:id/season-stats/`. Powers the EquipoPage season
+        filter on the season-stats card. Rows with `matches_played == 0`
+        (season not started) are skipped, mirroring `team_latest_team_stats`.
+        """
+        team = self.get_object()
+        rows = TeamStats.objects.filter(
+            team=team, matches_played__gt=0,
+        ).order_by('-season', '-matches_played', '-calculated_at')
+        serializer = TeamStatsSerializer(rows, many=True)
         return Response(serializer.data)
 
 
@@ -446,3 +490,191 @@ class ValueBetViewSet(GenericViewSet):
         response = self.get_paginated_response(serializer.data)
         response.data['disclaimer'] = self.DISCLAIMER
         return response
+
+# --- Sync jobs (sdd/data-sync-button) -------------------------------------
+
+
+# Live worker subprocesses keyed by ImportJob pk, so `cancel` can terminate a
+# running full sync: a long API-Football phase can't be interrupted from inside
+# the same process, but the worker subprocess can be killed.
+_SYNC_PROCESSES: dict[int, subprocess.Popen] = {}
+
+# How long a pending/running job may exist without its worker setting
+# `started_at` before it is considered dead. `run_full_sync` sets `started_at`
+# as its very first action, so a job this old with it still unset provably has
+# no live worker (dev-server reload / crash before the subprocess booted) and
+# must not 409-block new syncs forever.
+_STALE_JOB_GRACE = timedelta(minutes=2)
+
+
+def _is_stale_active_job(job):
+    """True when a pending/running job's worker provably never started.
+
+    `_SYNC_PROCESSES` only reflects the current process: after a dev-server
+    reload the dict is wiped while a detached worker may still be running, so a
+    missing subprocess alone proves nothing. But a job whose worker never set
+    `started_at` within the grace period is provably dead -- and would
+    otherwise block all future syncs via the 409 guard forever.
+    """
+    # Conservative on purpose: a job whose worker DID boot (started_at set) is
+    # never reclaimed here, even if its process looks gone -- after a dev-server
+    # reload the in-process dict is wiped while the detached worker may still be
+    # alive, and without a heartbeat we can't tell "slow" from "dead". Those
+    # jobs keep the existing recovery paths (Cancel in the dock, manual fix).
+    if job.started_at is not None:
+        return False
+    proc = _SYNC_PROCESSES.get(job.pk)
+    if proc is not None and proc.poll() is None:
+        return False
+    return (timezone.now() - job.created_at) > _STALE_JOB_GRACE
+
+
+def _finalize_stale_job(job):
+    """Mark a stuck job as `failed` so the 409 guard releases it.
+
+    Mirrors `cancel`: terminal status + completed_at are saved FIRST (a failure
+    below must not leave the job active with no live worker, which would
+    re-block new syncs), then a best-effort log line.
+    """
+    job.status = 'failed'
+    job.completed_at = timezone.now()
+    job.error_message = (
+        'El worker de este job no llegó a iniciarse (¿servidor reiniciado o '
+        'crash al arrancar?). Se marcó como fallido para desbloquear nuevas '
+        'sincronizaciones.'
+    )
+    job.save(update_fields=['status', 'completed_at', 'error_message'])
+    try:
+        job.append_log('=== Job reclamado como fallido: el worker nunca inició ===')
+    except Exception:
+        # Log append is best-effort; the job is already terminal.
+        pass
+
+
+def run_sync_worker(job_id):
+    """Run `run_full_sync` for a job in a detached subprocess.
+
+    Mirrors `sync_up_to_date_worker.ps1`, which also shells out to manage.py:
+    the flow runs outside the request process, streams progress/logs to the
+    ImportJob via LogCapturingStringIO, and can be terminated by `cancel`.
+    Module-level so API tests can mock it.
+    """
+    manage_py = Path(settings.BASE_DIR) / 'manage.py'
+    proc = subprocess.Popen(
+        [sys.executable, str(manage_py), 'run_full_sync', '--job-id', str(job_id)],
+        cwd=str(settings.BASE_DIR),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
+    )
+    _SYNC_PROCESSES[job_id] = proc
+
+
+def _default_sync_seasons():
+    """Seasons for a fresh full-sync job (sdd/data-sync-button).
+
+    Mirrors `sync_up_to_date_worker.ps1`: `settings.SYNC_SEASON` may be a
+    comma-separated list (e.g. "2025,2026"), and the current year is always
+    included when it differs, so the button's "update everything" actually
+    covers every season the sync supports -- not just the configured one.
+    Falls back to the current year when SYNC_SEASON is unset/invalid.
+    """
+    now_year = timezone.now().year
+    seasons = []
+    configured = getattr(settings, 'SYNC_SEASON', None)
+    if configured:
+        for chunk in str(configured).split(','):
+            chunk = chunk.strip()
+            try:
+                season = int(chunk)
+            except (TypeError, ValueError):
+                continue
+            if season not in seasons:
+                seasons.append(season)
+    if now_year not in seasons:
+        seasons.append(now_year)
+    return sorted(seasons)
+
+
+class SyncViewSet(GenericViewSet):
+    """Manual data-sync trigger + job console (sdd/data-sync-button).
+
+    `POST /api/sync/start/` creates an `ImportJob` and spawns a detached
+    subprocess running the full flow (`run_full_sync`: sync_scheduled per
+    season + complement_sofascore + calculate_stats). `GET /api/sync/{id}/`
+    polls progress/logs; `POST /api/sync/{id}/cancel/` terminates the worker
+    and finalizes the job. Read-only for clients: jobs are never
+    created/mutated directly.
+    """
+    queryset = ImportJob.objects.all()
+    serializer_class = SyncJobSerializer
+
+    @action(detail=False, methods=['post'], url_path='start')
+    def start(self, request):
+        # Guard against overlapping full syncs (two tabs / double click): the
+        # API-Football quota is shared, so only one manual run at a time.
+        active = self.queryset.filter(status__in=('pending', 'running')).first()
+        if active is not None and not _is_stale_active_job(active):
+            return Response(
+                self.get_serializer(active).data,
+                status=status.HTTP_409_CONFLICT,
+            )
+        if active is not None:
+            # Zombie worker (dev-server reload / crash before it booted): the
+            # job would otherwise 409-block new syncs forever. Finalize it as
+            # failed and let a fresh job start below.
+            _finalize_stale_job(active)
+
+        seasons = _default_sync_seasons()
+        job = ImportJob.objects.create(
+            competitions='',
+            seasons=','.join(str(s) for s in seasons),
+        )
+        # Drop handles for workers that already exited (Popen is non-blocking).
+        for job_id, proc in list(_SYNC_PROCESSES.items()):
+            if proc.poll() is not None:
+                _SYNC_PROCESSES.pop(job_id, None)
+        run_sync_worker(job.pk)
+        serializer = self.get_serializer(job)
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+    def retrieve(self, request, pk=None):
+        job = self.get_object()
+        # Self-heal on poll: a zombie job (worker never started) is finalized
+        # here so the dock shows the error and the start button re-enables,
+        # instead of "Sincronizando 0%" forever after a server reload.
+        if job.status in ('pending', 'running') and _is_stale_active_job(job):
+            _finalize_stale_job(job)
+            # append_log reloads its own instance; re-read so the response
+            # carries the final status AND the reclaim log line.
+            job.refresh_from_db()
+        serializer = self.get_serializer(job)
+        return Response(serializer.data)
+
+    @action(detail=True, methods=['post'], url_path='cancel')
+    def cancel(self, request, pk=None):
+        job = self.get_object()
+        if job.status in ('pending', 'running') and not job.cancel_requested:
+            job.cancel_requested = True
+            job.save(update_fields=['cancel_requested'])
+            # Actually stop the worker NOW: the flag alone is only honored
+            # between phases, and a long API-Football phase can't be interrupted
+            # from inside the same process -- terminate the subprocess instead.
+            proc = _SYNC_PROCESSES.pop(job.pk, None)
+            if proc is not None and proc.poll() is None:
+                proc.terminate()
+            # The subprocess can't run its own cleanup after terminate(), so
+            # finalize the job here (keep the progress reached so far). Save
+            # the terminal status FIRST: a failure below must not orphan the
+            # job as `running` with no live worker (which would block new
+            # syncs via the 409 guard forever).
+            job.status = 'cancelled'
+            job.completed_at = timezone.now()
+            job.save(update_fields=['status', 'completed_at'])
+            try:
+                job.append_log('=== Cancelado por el usuario ===')
+            except Exception:
+                # Log append is best-effort; the job is already final.
+                pass
+        serializer = self.get_serializer(job)
+        return Response(serializer.data)

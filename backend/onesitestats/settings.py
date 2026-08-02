@@ -142,6 +142,16 @@ except ImportError:
         }
     }
 
+if DATABASES['default']['ENGINE'].endswith('sqlite3'):
+    # SQLite concurrency: WAL journal mode + busy timeout so the sync worker
+    # can stream logs/progress to the DB while the frontend polls every 2s,
+    # without "database is locked" errors (which used to kill the log-flush
+    # thread mid-sync). init_command runs on every new connection.
+    DATABASES['default'].setdefault('OPTIONS', {})
+    DATABASES['default']['OPTIONS'].setdefault(
+        'init_command', 'PRAGMA journal_mode=WAL; PRAGMA busy_timeout=20000;'
+    )
+
 
 # Password validation
 # https://docs.djangoproject.com/en/6.0/ref/settings/#auth-password-validators
