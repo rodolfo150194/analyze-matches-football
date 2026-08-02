@@ -106,32 +106,63 @@ def team_form(team, limit=5):
     return ''.join(letters)
 
 
+def team_latest_team_stats(team):
+    """Newest `TeamStats` row with played matches for `team`, or None.
+
+    Single fallback source for both `current_team_stats` and
+    `team_player_season_stats` when `team.competition` /
+    `Competition.current_season` aren't configured (the API-Football sync
+    never populates them) -- so the profile's stats block and its
+    player-stats cards always agree on the same season + competition.
+    Rows with `matches_played == 0` (season not started) are skipped, and
+    ties prefer the row with more matches played (the domestic league
+    over a cup, e.g. PL over CL).
+    """
+    return (
+        TeamStats.objects.filter(team=team, matches_played__gt=0)
+        .order_by('-season', '-matches_played', '-calculated_at')
+        .first()
+    )
+
+
 def current_team_stats(team):
-    """Latest `TeamStats` row for `team`'s current competition+season, or None."""
+    """Latest `TeamStats` row for `team`'s current competition+season, or None.
+
+    Falls back to `team_latest_team_stats` when the team has no competition
+    or the competition has no `current_season` configured, so the team
+    profile shows real stats instead of N/D. Mirrors Tabla's
+    `current_season ?? seasons[0]` fallback.
+    """
     competition = team.competition
     season = competition.current_season if competition else None
-    if competition is None or season is None:
-        return None
+    if competition is not None and season is not None:
+        return TeamStats.objects.filter(
+            team=team, competition=competition, season=season,
+        ).order_by('-calculated_at').first()
 
-    return TeamStats.objects.filter(
-        team=team, competition=competition, season=season,
-    ).order_by('-calculated_at').first()
+    return team_latest_team_stats(team)
 
 
 def team_player_season_stats(team, season):
     """`PlayerStats` rows for `team`'s `season`, ordered by minutes played descending.
 
-    Scoped to `team` + `team.competition_id` + `season` (design D5) -- a
-    player's row from a different team, competition, or season never
-    appears, even for a player transferred mid-season. Returns `.none()`
-    when `team` has no competition to scope by.
+    Scoped to `team` + `team.competition_id` + `season` (design D5) when the
+    team has a competition -- a player's row from a different team,
+    competition, or season never appears, even for a player transferred
+    mid-season. When `team.competition_id` is None (the API-Football sync
+    never populates it), the competition of `team_latest_team_stats` is
+    used instead so a team with rows in several competitions (e.g. PL + CL)
+    doesn't double-count players in the frontend's season totals.
     """
-    if team.competition_id is None:
-        return PlayerStats.objects.none()
+    competition_id = team.competition_id
+    if competition_id is None:
+        latest = team_latest_team_stats(team)
+        competition_id = latest.competition_id if latest is not None else None
 
-    return PlayerStats.objects.filter(
-        team=team, competition_id=team.competition_id, season=season,
-    ).select_related('player').order_by('-minutes_played', 'player__name')
+    qs = PlayerStats.objects.filter(team=team, season=season)
+    if competition_id is not None:
+        qs = qs.filter(competition_id=competition_id)
+    return qs.select_related('player').order_by('-minutes_played', 'player__name')
 
 
 # --- Tendencias ("trends" filter, Home/Calendario) ----------------------
@@ -357,7 +388,11 @@ def compute_trends_for_matches(matches):
 # Per-team match-history breakdown (results, goals, cards, corners, form,
 # over/under distributions) over a team's last N FINISHED matches strictly
 # before kickoff, independent from the "trends" hit-rate markets above.
-TENDENCIAS_WINDOWS = (5, 10, 20)
+TENDENCIAS_WINDOWS = (3, 5, 10, 20)
+# Default window for the three tendencias-family endpoints. Kept as a named
+# constant (not `TENDENCIAS_WINDOWS[1]`, whose index shifts when a new window
+# is prepended) so the `last` default stays at 10.
+TENDENCIAS_DEFAULT_WINDOW = 10
 TENDENCIAS_VENUES = ('all', 'home', 'away')
 
 # Additive `stat_markets` block (see design D2): table-driven over/under
@@ -535,8 +570,8 @@ def _standing_context(competition, season, team_ids):
     every id at once. Falls back to `calculate_standings()`'s computed rank
     -- lazily, only if some id has no `Standing` row -- leaving the rest of
     the block `None` (no points/split data to compute a fallback for). A
-    team with neither a `Standing` row nor any counted FINISHED match this
-    season maps to `None` entirely -- nothing to show. See design D5.
+    team with neither a `Standing` row nor any match in the season
+    (scheduled or finished) maps to `None` entirely -- nothing to show. See design D5.
     """
     rows = {
         row.team_id: row
