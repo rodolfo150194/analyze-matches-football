@@ -19,7 +19,8 @@ from rest_framework.test import APITestCase
 from predictions.api.serializers import orient_head_to_head
 from predictions.api.services import (
     STAT_MARKETS, TREND_MARKET_KEYS, _covered_match_total_stat, _h2h_pool, _line_distribution,
-    _stat_markets, _standing_context, _team_recent_pool, refresh_team_trends,
+    _stat_markets, _standing_context, _team_first_half, _team_handicap, _team_recent_pool,
+    refresh_team_trends,
 )
 from predictions.models import (
     Coach, Competition, HeadToHead, Match, MatchIncident, MatchInjury, MatchOdds,
@@ -1460,6 +1461,138 @@ class MatchTendenciasTests(APITestCase):
         # 2 (home/away pools) = 4.
         with self.assertNumQueries(4):
             self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+    def test_first_half_and_handicap_keys_wired_into_response(self):
+        for i in range(5):
+            self._finished(
+                self.team_home, True, days_ago=i + 1, home_score=2, away_score=0,
+                home_score_ht=1, away_score_ht=0,
+            )
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+        home = response.json()['home']
+        self.assertIn('first_half', home)
+        self.assertIn('handicap', home)
+        self.assertEqual(home['first_half']['match_totals']['matches'], 5)
+        self.assertEqual(home['handicap'], {
+            'matches': 5, 'cover_05': 5, 'lose_05': 0, 'cover_1': 5, 'push_1': 0, 'lose_1': 0,
+        })
+
+
+class TeamFirstHalfTests(APITestCase):
+    """Service-level: `_team_first_half(pool, team_id)` -- HT goals distributions
+    over the HT-covered subset of `pool` (both `home_score_ht`/`away_score_ht`
+    non-null), mirroring `_covered_team_stat`'s coverage discipline for these
+    nullable fields. Each sub-key is independently gated by `_line_distribution`'s
+    min-sample rule.
+    """
+
+    def setUp(self):
+        self.comp = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+        self.team = Team.objects.create(name='Home FC', short_name='HFC', tla='HFC')
+        self.opponent = Team.objects.create(name='Opponent FC', short_name='OFC', tla='OFC')
+
+    def _match(self, days_ago, home_score_ht=None, away_score_ht=None):
+        return Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team, away_team=self.opponent,
+            utc_date=timezone.now() - timedelta(days=days_ago),
+            status='FINISHED', home_score=1, away_score=0,
+            home_score_ht=home_score_ht, away_score_ht=away_score_ht,
+        )
+
+    def test_none_below_min_sample(self):
+        for i in range(4):  # below TREND_MIN_SAMPLE (5)
+            self._match(i + 1, home_score_ht=1, away_score_ht=0)
+
+        pool = _team_recent_pool(self.team.id, timezone.now())
+        result = _team_first_half(pool, self.team.id)
+
+        self.assertIsNone(result['goals_scored_distribution'])
+        self.assertIsNone(result['goals_conceded_distribution'])
+        self.assertIsNone(result['match_totals'])
+
+    def test_exact_counts_over_covered_matches(self):
+        self._match(1, home_score_ht=1, away_score_ht=0)  # scored 1, conceded 0, total 1
+        self._match(2, home_score_ht=2, away_score_ht=1)  # scored 2, conceded 1, total 3
+        self._match(3, home_score_ht=0, away_score_ht=0)  # scored 0, conceded 0, total 0
+        self._match(4, home_score_ht=1, away_score_ht=1)  # scored 1, conceded 1, total 2
+        self._match(5, home_score_ht=3, away_score_ht=0)  # scored 3, conceded 0, total 3
+
+        pool = _team_recent_pool(self.team.id, timezone.now())
+        result = _team_first_half(pool, self.team.id)
+
+        self.assertEqual(result['goals_scored_distribution'], {
+            'matches': 5, 'over_05': 4, 'under_05': 1, 'over_15': 2, 'under_15': 3,
+        })
+        self.assertEqual(result['goals_conceded_distribution'], {
+            'matches': 5, 'over_05': 2, 'under_05': 3, 'over_15': 0, 'under_15': 5,
+        })
+        self.assertEqual(result['match_totals'], {
+            'matches': 5, 'over_05': 4, 'under_05': 1,
+            'over_15': 3, 'under_15': 2, 'over_25': 2, 'under_25': 3,
+            'btts': 2,  # matches 2 and 4
+        })
+
+    def test_matches_with_null_ht_scores_excluded_but_no_crash(self):
+        for i in range(5):
+            self._match(i + 1, home_score_ht=1, away_score_ht=0)
+        self._match(6)  # home_score_ht/away_score_ht both None -- not covered
+
+        pool = _team_recent_pool(self.team.id, timezone.now())
+        result = _team_first_half(pool, self.team.id)
+
+        self.assertEqual(result['match_totals']['matches'], 5)
+
+
+class TeamHandicapTests(APITestCase):
+    """Service-level: `_team_handicap(pool, team_id)` -- own-goal-margin Asian
+    Handicap cover-rate at fixed lines -0.5/-1, gated on `len(pool)` directly
+    since the final-score margin is derivable for every FINISHED match
+    (unlike the nullable stat/HT fields the other blocks gate on).
+    """
+
+    def setUp(self):
+        self.comp = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+        self.team = Team.objects.create(name='Home FC', short_name='HFC', tla='HFC')
+        self.opponent = Team.objects.create(name='Opponent FC', short_name='OFC', tla='OFC')
+
+    def _match(self, days_ago, home_score, away_score):
+        return Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.team, away_team=self.opponent,
+            utc_date=timezone.now() - timedelta(days=days_ago),
+            status='FINISHED', home_score=home_score, away_score=away_score,
+        )
+
+    def test_none_below_min_sample(self):
+        for i in range(4):  # below TREND_MIN_SAMPLE (5)
+            self._match(i + 1, home_score=1, away_score=0)
+
+        pool = _team_recent_pool(self.team.id, timezone.now())
+
+        self.assertIsNone(_team_handicap(pool, self.team.id))
+
+    def test_exact_counts_including_push_at_margin_exactly_one(self):
+        self._match(1, home_score=3, away_score=0)  # margin 3 -> cover_05, cover_1
+        self._match(2, home_score=2, away_score=1)  # margin 1 -> cover_05, push_1
+        self._match(3, home_score=1, away_score=0)  # margin 1 -> cover_05, push_1
+        self._match(4, home_score=1, away_score=1)  # margin 0 -> lose_05, lose_1
+        self._match(5, home_score=0, away_score=1)  # margin -1 -> lose_05, lose_1
+
+        pool = _team_recent_pool(self.team.id, timezone.now())
+        result = _team_handicap(pool, self.team.id)
+
+        self.assertEqual(result, {
+            'matches': 5,
+            'cover_05': 3, 'lose_05': 2,
+            'cover_1': 1, 'push_1': 2, 'lose_1': 2,
+        })
 
 
 class MatchInsightsTests(APITestCase):

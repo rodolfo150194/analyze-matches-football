@@ -557,6 +557,74 @@ def _stat_markets(pool, team_id):
     return {'match_totals': match_totals, 'team': team}
 
 
+def _team_first_half(pool, team_id):
+    """Additive `first_half` block for `team_id` over `pool`'s HT-covered subset.
+
+    Only matches where BOTH `home_score_ht`/`away_score_ht` are populated
+    count (mirrors `_covered_team_stat`'s coverage discipline -- HT scores
+    aren't reliably synced for every match). Each sub-key is independently
+    gated by `_line_distribution`'s min-sample rule.
+    """
+    scored = []
+    conceded = []
+    combined = []
+    btts = 0
+    for match in pool:
+        if match.home_score_ht is None or match.away_score_ht is None:
+            continue
+        is_home = match.home_team_id == team_id
+        scored.append(match.home_score_ht if is_home else match.away_score_ht)
+        conceded.append(match.away_score_ht if is_home else match.home_score_ht)
+        combined.append(match.home_score_ht + match.away_score_ht)
+        if match.home_score_ht > 0 and match.away_score_ht > 0:
+            btts += 1
+
+    match_totals = _line_distribution(combined, (0.5, 1.5, 2.5))
+    if match_totals is not None:
+        match_totals['btts'] = btts
+
+    return {
+        'goals_scored_distribution': _line_distribution(scored, (0.5, 1.5)),
+        'goals_conceded_distribution': _line_distribution(conceded, (0.5, 1.5)),
+        'match_totals': match_totals,
+    }
+
+
+def _team_handicap(pool, team_id):
+    """Additive `handicap` block: `team_id`'s own Asian Handicap cover-rate at -0.5/-1 over `pool`.
+
+    Gated on `len(pool)` directly (not per-field via `_line_distribution`) --
+    the final-score goal margin is derivable for every FINISHED match, unlike
+    the nullable stat/HT fields the other blocks gate on. `-0.5` has no push;
+    `-1` pushes when the margin is exactly 1.
+    """
+    n = len(pool)
+    if n < TREND_MIN_SAMPLE:
+        return None
+
+    cover_05 = cover_1 = push_1 = 0
+    for match in pool:
+        is_home = match.home_team_id == team_id
+        goals_for = match.home_score if is_home else match.away_score
+        goals_against = match.away_score if is_home else match.home_score
+        margin = goals_for - goals_against
+        if margin >= 1:
+            cover_05 += 1
+        if margin >= 2:
+            cover_1 += 1
+        elif margin == 1:
+            push_1 += 1
+
+    return {
+        'matches': n,
+        'cover_05': cover_05,
+        'lose_05': n - cover_05,
+        'cover_1': cover_1,
+        'push_1': push_1,
+        'lose_1': n - cover_1 - push_1,
+    }
+
+
 def _ranks_for(competition, season):
     """`{team_id: position}` from `calculate_standings(competition, season)`, one query set for both sides."""
     return {row['team_id']: row['position'] for row in calculate_standings(competition, season)}
@@ -694,6 +762,8 @@ def _team_tendencias(team_id, before_date, last, venue, standing):
         'goals_conceded_distribution': _goal_distribution(conceded),
         'match_totals': _match_total_distribution(pool),
         'stat_markets': _stat_markets(pool, team_id),
+        'first_half': _team_first_half(pool, team_id),
+        'handicap': _team_handicap(pool, team_id),
     }
 
 

@@ -3,6 +3,9 @@ import {
   bestBookmakerPrice,
   confidenceTone,
   distributionRows,
+  firstHalfGoalsDistributionRows,
+  firstHalfMatchTotalsRows,
+  handicapRows,
   INSIGHT_CATEGORY_LABELS,
   insightScopeRows,
   insightSentence,
@@ -17,6 +20,9 @@ import type {
   InsightScope,
   MatchDetailFull,
   MatchIncident,
+  TendenciasFirstHalfDistribution,
+  TendenciasFirstHalfMatchTotals,
+  TendenciasHandicap,
   TendenciasStatDistribution,
 } from './types'
 
@@ -517,5 +523,113 @@ describe('insightScopeRows', () => {
     const rows = insightScopeRows('corners', null)
 
     expect(rows).toEqual([{ label: 'Sin datos suficientes', value: '—' }])
+  })
+})
+
+describe('firstHalfGoalsDistributionRows', () => {
+  const homeDist: TendenciasFirstHalfDistribution = { matches: 9, over_05: 7, under_05: 2, over_15: 3, under_15: 6 }
+  const awayDist: TendenciasFirstHalfDistribution = { matches: 8, over_05: 5, under_05: 3, over_15: 2, under_15: 6 }
+
+  it('skips the Promedio row and starts directly with "Over 0.5" (no separate "Al menos 1" alias)', () => {
+    const rows = firstHalfGoalsDistributionRows(homeDist, awayDist, 'all')
+
+    expect(rows[0]).toMatchObject({ label: 'Over 0.5', home: 7, away: 5 })
+  })
+
+  it('lists the Over/Under 0.5 and 1.5 threshold rows under the "all" filter', () => {
+    const rows = firstHalfGoalsDistributionRows(homeDist, awayDist, 'all')
+
+    expect(rows.map((r) => r.label)).toEqual(['Over 0.5', 'Under 0.5', 'Over 1.5', 'Under 1.5'])
+  })
+
+  it('narrows to Over rows when filter is "over"', () => {
+    const rows = firstHalfGoalsDistributionRows(homeDist, awayDist, 'over')
+
+    expect(rows.map((r) => r.label)).toEqual(['Over 0.5', 'Over 1.5'])
+  })
+
+  it('narrows to Under rows when filter is "under"', () => {
+    const rows = firstHalfGoalsDistributionRows(homeDist, awayDist, 'under')
+
+    expect(rows.map((r) => r.label)).toEqual(['Under 0.5', 'Under 1.5'])
+  })
+
+  it('carries each block\'s own matches count as the row denominator', () => {
+    const rows = firstHalfGoalsDistributionRows(homeDist, awayDist, 'all')
+
+    expect(rows[0].homeMatches).toBe(9)
+    expect(rows[0].awayMatches).toBe(8)
+  })
+
+  it('renders "—" for both sides when both distributions are null (below sample gate)', () => {
+    const rows = firstHalfGoalsDistributionRows(null, null, 'all')
+
+    expect(rows[0]).toMatchObject({ home: '—', away: '—', homeMatches: 0, awayMatches: 0 })
+    expect(rows[1]).toMatchObject({ home: '—', away: '—' })
+  })
+})
+
+describe('firstHalfMatchTotalsRows', () => {
+  const homeTotals: TendenciasFirstHalfMatchTotals = {
+    matches: 9, over_05: 8, under_05: 1, over_15: 5, under_15: 4, over_25: 2, under_25: 7, btts: 3,
+  }
+  const awayTotals: TendenciasFirstHalfMatchTotals = {
+    matches: 8, over_05: 6, under_05: 2, over_15: 4, under_15: 4, over_25: 1, under_25: 7, btts: 2,
+  }
+
+  it('builds Over/Under rows at 0.5/1.5/2.5 plus a BTTS row under the "all" filter', () => {
+    const rows = firstHalfMatchTotalsRows(homeTotals, awayTotals, 'all')
+
+    expect(rows.map((r) => r.label)).toEqual([
+      'Over 0.5', 'Under 0.5', 'Over 1.5', 'Under 1.5', 'Over 2.5', 'Under 2.5', 'Ambos anotan',
+    ])
+    expect(rows[0]).toMatchObject({ home: 8, away: 6 })
+    expect(rows[6]).toMatchObject({ label: 'Ambos anotan', home: 3, away: 2 })
+  })
+
+  it('narrows to only Over rows (plus BTTS) when filter is "over"', () => {
+    const rows = firstHalfMatchTotalsRows(homeTotals, awayTotals, 'over')
+
+    expect(rows.map((r) => r.label)).toEqual(['Over 0.5', 'Over 1.5', 'Over 2.5', 'Ambos anotan'])
+  })
+
+  it('renders "—" for both sides when both totals are null (below sample gate)', () => {
+    const rows = firstHalfMatchTotalsRows(null, null, 'all')
+
+    expect(rows[0]).toMatchObject({ home: '—', away: '—', homeMatches: 0, awayMatches: 0 })
+    expect(rows[6]).toMatchObject({ label: 'Ambos anotan', home: '—', away: '—' })
+  })
+})
+
+describe('handicapRows', () => {
+  const homeHandicap: TendenciasHandicap = { matches: 9, cover_05: 6, lose_05: 3, cover_1: 4, push_1: 2, lose_1: 3 }
+  const awayHandicap: TendenciasHandicap = { matches: 8, cover_05: 5, lose_05: 3, cover_1: 3, push_1: 1, lose_1: 4 }
+
+  it('builds 3 rows: Cubre -0.5, Cubre -1, Push -1', () => {
+    const rows = handicapRows(homeHandicap, awayHandicap)
+
+    expect(rows.map((r) => r.label)).toEqual(['Cubre -0.5', 'Cubre -1', 'Push -1'])
+    expect(rows[0]).toMatchObject({ home: 6, away: 5 })
+    expect(rows[1]).toMatchObject({ home: 4, away: 3 })
+    expect(rows[2]).toMatchObject({ home: 2, away: 1 })
+  })
+
+  it('carries each side\'s own matches count as the row denominator', () => {
+    const rows = handicapRows(homeHandicap, awayHandicap)
+
+    expect(rows[0].homeMatches).toBe(9)
+    expect(rows[0].awayMatches).toBe(8)
+  })
+
+  it('renders "—" for a side whose handicap is null', () => {
+    const rows = handicapRows(null, awayHandicap)
+
+    expect(rows[0]).toMatchObject({ home: '—', away: 5, homeMatches: 0, awayMatches: 8 })
+  })
+
+  it('renders "—" for both sides when both handicaps are null', () => {
+    const rows = handicapRows(null, null)
+
+    expect(rows[0]).toMatchObject({ home: '—', away: '—' })
   })
 })

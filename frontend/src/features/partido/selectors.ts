@@ -9,7 +9,10 @@ import type {
   MatchDetailFull,
   MatchIncident,
   StatMarketKey,
+  TendenciasFirstHalfDistribution,
+  TendenciasFirstHalfMatchTotals,
   TendenciasGoalDistribution,
+  TendenciasHandicap,
   TendenciasMatchTotals,
   TendenciasStatDistribution,
 } from './types'
@@ -460,5 +463,164 @@ export function insightScopeRows(categoryKey: InsightCategoryKey, scope: Insight
     rows.push({ label: `Under ${label}`, value: scope[statLineKey(line, 'under')] })
   }
   return rows
+}
+
+/** Threshold rows for `firstHalfGoalsDistributionRows`, mirroring `GOAL_THRESHOLDS`'s shape. */
+const FIRST_HALF_GOAL_THRESHOLDS: { key: 'over_05' | 'over_15'; label: string }[] = [
+  { key: 'over_05', label: '0.5' },
+  { key: 'over_15', label: '1.5' },
+]
+
+function firstHalfGoalUnderKey(overKey: 'over_05' | 'over_15'): 'under_05' | 'under_15' {
+  return overKey.replace('over', 'under') as 'under_05' | 'under_15'
+}
+
+/** Threshold rows for `firstHalfMatchTotalsRows`, mirroring `GOAL_THRESHOLDS`'s shape. */
+const FIRST_HALF_MATCH_TOTAL_THRESHOLDS: { key: 'over_05' | 'over_15' | 'over_25'; label: string }[] = [
+  { key: 'over_05', label: '0.5' },
+  { key: 'over_15', label: '1.5' },
+  { key: 'over_25', label: '2.5' },
+]
+
+function firstHalfTotalUnderKey(overKey: 'over_05' | 'over_15' | 'over_25'): 'under_05' | 'under_15' | 'under_25' {
+  return overKey.replace('over', 'under') as 'under_05' | 'under_15' | 'under_25'
+}
+
+/**
+ * First-half analogue of `goalsDistributionRows`: the `first_half` payload
+ * has no `avg`-based field, so there's no Promedio row. No "Al menos 1" row
+ * either -- unlike the full-match version (`at_least_1` is a distinct field
+ * from `over_15`), here it would be an exact alias of "Over 0.5" (same
+ * `over_05` field), so it's skipped to avoid showing the same number twice.
+ * The list opens directly with the Over/Under threshold loop. A `null`
+ * distribution (below `TREND_MIN_SAMPLE`) renders "—" for that side,
+ * matching the `distributionRows` idiom.
+ */
+export function firstHalfGoalsDistributionRows(
+  homeDist: TendenciasFirstHalfDistribution | null,
+  awayDist: TendenciasFirstHalfDistribution | null,
+  filter: TendenciasFilter,
+): TendenciasRow[] {
+  const homeMatches = homeDist?.matches ?? 0
+  const awayMatches = awayDist?.matches ?? 0
+
+  const rows: TendenciasRow[] = []
+
+  for (const { key, label } of FIRST_HALF_GOAL_THRESHOLDS) {
+    if (filter === 'all' || filter === 'over') {
+      rows.push({
+        label: `Over ${label}`,
+        home: homeDist ? homeDist[key] : '—',
+        away: awayDist ? awayDist[key] : '—',
+        isPromedio: false,
+        homeMatches,
+        awayMatches,
+      })
+    }
+    if (filter === 'all' || filter === 'under') {
+      const uKey = firstHalfGoalUnderKey(key)
+      rows.push({
+        label: `Under ${label}`,
+        home: homeDist ? homeDist[uKey] : '—',
+        away: awayDist ? awayDist[uKey] : '—',
+        isPromedio: false,
+        homeMatches,
+        awayMatches,
+      })
+    }
+  }
+
+  return rows
+}
+
+/**
+ * First-half analogue of `matchTotalsRows`: over/under at the 0.5/1.5/2.5
+ * first-half total-goals lines plus a BTTS row, from each team's own
+ * `first_half.match_totals`. `null` (below `TREND_MIN_SAMPLE`) renders "—".
+ */
+export function firstHalfMatchTotalsRows(
+  homeTotals: TendenciasFirstHalfMatchTotals | null,
+  awayTotals: TendenciasFirstHalfMatchTotals | null,
+  filter: TendenciasFilter,
+): TendenciasRow[] {
+  const homeMatches = homeTotals?.matches ?? 0
+  const awayMatches = awayTotals?.matches ?? 0
+  const rows: TendenciasRow[] = []
+
+  for (const { key, label } of FIRST_HALF_MATCH_TOTAL_THRESHOLDS) {
+    if (filter === 'all' || filter === 'over') {
+      rows.push({
+        label: `Over ${label}`,
+        home: homeTotals ? homeTotals[key] : '—',
+        away: awayTotals ? awayTotals[key] : '—',
+        isPromedio: false,
+        homeMatches,
+        awayMatches,
+      })
+    }
+    if (filter === 'all' || filter === 'under') {
+      const uKey = firstHalfTotalUnderKey(key)
+      rows.push({
+        label: `Under ${label}`,
+        home: homeTotals ? homeTotals[uKey] : '—',
+        away: awayTotals ? awayTotals[uKey] : '—',
+        isPromedio: false,
+        homeMatches,
+        awayMatches,
+      })
+    }
+  }
+
+  rows.push({
+    label: 'Ambos anotan',
+    home: homeTotals ? homeTotals.btts : '—',
+    away: awayTotals ? awayTotals.btts : '—',
+    isPromedio: false,
+    homeMatches,
+    awayMatches,
+  })
+
+  return rows
+}
+
+/**
+ * Builds the 3-row "Hándicap" section from each team's own `handicap` block:
+ * cover/lose at the `-0.5` line (no push possible) and cover/push/lose at the
+ * `-1` line. `null` (below `TREND_MIN_SAMPLE`) renders "—", matching the
+ * `distributionRows` idiom.
+ */
+export function handicapRows(
+  homeHandicap: TendenciasHandicap | null,
+  awayHandicap: TendenciasHandicap | null,
+): TendenciasRow[] {
+  const homeMatches = homeHandicap?.matches ?? 0
+  const awayMatches = awayHandicap?.matches ?? 0
+
+  return [
+    {
+      label: 'Cubre -0.5',
+      home: homeHandicap ? homeHandicap.cover_05 : '—',
+      away: awayHandicap ? awayHandicap.cover_05 : '—',
+      isPromedio: false,
+      homeMatches,
+      awayMatches,
+    },
+    {
+      label: 'Cubre -1',
+      home: homeHandicap ? homeHandicap.cover_1 : '—',
+      away: awayHandicap ? awayHandicap.cover_1 : '—',
+      isPromedio: false,
+      homeMatches,
+      awayMatches,
+    },
+    {
+      label: 'Push -1',
+      home: homeHandicap ? homeHandicap.push_1 : '—',
+      away: awayHandicap ? awayHandicap.push_1 : '—',
+      isPromedio: false,
+      homeMatches,
+      awayMatches,
+    },
+  ]
 }
 

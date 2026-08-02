@@ -51,6 +51,8 @@ function makeTeamBlock(overrides: Partial<TendenciasTeamBlock> = {}): Tendencias
     },
     match_totals: { over_15: 8, under_15: 2, over_25: 5, under_25: 5, over_35: 3, under_35: 7, btts: 6 },
     stat_markets: makeStatMarkets(),
+    first_half: { goals_scored_distribution: null, goals_conceded_distribution: null, match_totals: null },
+    handicap: null,
     ...overrides,
   }
 }

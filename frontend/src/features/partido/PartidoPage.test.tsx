@@ -293,6 +293,8 @@ function makeTendenciasBlock(overrides: Partial<TendenciasTeamBlock> = {}): Tend
       match_totals: { corners: null, shots: null, shots_on_target: null, cards: null },
       team: { corners: null, shots: null, shots_on_target: null, cards: null },
     },
+    first_half: { goals_scored_distribution: null, goals_conceded_distribution: null, match_totals: null },
+    handicap: null,
     ...overrides,
   }
 }

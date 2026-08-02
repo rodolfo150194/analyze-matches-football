@@ -277,6 +277,45 @@ export interface TendenciasMatchTotals {
   btts: number
 }
 
+/** One first-half goal distribution block (scored or conceded): `null` below `TREND_MIN_SAMPLE`. */
+export interface TendenciasFirstHalfDistribution {
+  matches: number
+  over_05: number
+  under_05: number
+  over_15: number
+  under_15: number
+}
+
+/** First-half match-total goals distribution (combined both teams), plus BTTS: `null` below `TREND_MIN_SAMPLE`. */
+export interface TendenciasFirstHalfMatchTotals {
+  matches: number
+  over_05: number
+  under_05: number
+  over_15: number
+  under_15: number
+  over_25: number
+  under_25: number
+  btts: number
+}
+
+/** `first_half` block on `TendenciasTeamBlock`: each sub-block independently `null` below `TREND_MIN_SAMPLE`. */
+export interface TendenciasFirstHalf {
+  goals_scored_distribution: TendenciasFirstHalfDistribution | null
+  goals_conceded_distribution: TendenciasFirstHalfDistribution | null
+  match_totals: TendenciasFirstHalfMatchTotals | null
+}
+
+/** `handicap` block on `TendenciasTeamBlock`: `-0.5` line has no push (`cover_05`/`lose_05`),
+ * `-1` line can push (`push_1` = draw-margin refund). `null` below `TREND_MIN_SAMPLE`. */
+export interface TendenciasHandicap {
+  matches: number
+  cover_05: number
+  lose_05: number
+  cover_1: number
+  push_1: number
+  lose_1: number
+}
+
 export type StatMarketKey = 'corners' | 'shots' | 'shots_on_target' | 'cards'
 
 /** `_line_distribution` result: `{matches, over_XX, under_XX, ...}` per line
@@ -341,6 +380,8 @@ export interface TendenciasTeamBlock {
   goals_conceded_distribution: TendenciasGoalDistribution
   match_totals: TendenciasMatchTotals
   stat_markets: TendenciasStatMarkets
+  first_half: TendenciasFirstHalf
+  handicap: TendenciasHandicap | null
 }
 
 export interface MatchTendencias {

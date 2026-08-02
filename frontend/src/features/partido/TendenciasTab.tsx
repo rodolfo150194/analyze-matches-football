@@ -3,6 +3,8 @@ import { useMatchTendenciasQuery } from './api'
 import { TeamTrendColumn } from './TeamTrendColumn'
 import { GoalsBreakdown } from './GoalsBreakdown'
 import { StatMarketsBreakdown } from './StatMarketsBreakdown'
+import { FirstHalfBreakdown } from './FirstHalfBreakdown'
+import { HandicapBreakdown } from './HandicapBreakdown'
 import { WindowToggle } from './WindowToggle'
 import type { TeamMini } from '../home/types'
 import type { TendenciasVenue, TendenciasWindow } from './types'
@@ -62,6 +64,18 @@ export function TendenciasTab({
       {homeQuery.data && awayQuery.data ? (
         <div className="mt-8">
           <StatMarketsBreakdown home={homeQuery.data.home} away={awayQuery.data.away} />
+        </div>
+      ) : null}
+
+      {homeQuery.data && awayQuery.data ? (
+        <div className="mt-8">
+          <FirstHalfBreakdown home={homeQuery.data.home} away={awayQuery.data.away} />
+        </div>
+      ) : null}
+
+      {homeQuery.data && awayQuery.data ? (
+        <div className="mt-8">
+          <HandicapBreakdown home={homeQuery.data.home} away={awayQuery.data.away} />
         </div>
       ) : null}
     </div>
