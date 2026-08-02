@@ -6,7 +6,7 @@ pre-wipe backup mechanism in reset_database.py.
 
 import os
 import tempfile
-from datetime import timedelta
+from datetime import datetime, timedelta
 from unittest import mock
 
 from django.core.management import call_command
@@ -19,8 +19,8 @@ import unittest
 
 from predictions.api_football import APIFootball, DailyQuotaExhausted, RateBudget
 from predictions.models import (
-    ApiFootballSyncState, Bet, Coach, Competition, Match, MatchInjury, MatchOddsApiFootball,
-    MatchPlayerStats, Player, Prediction, Team,
+    ApiFootballSyncState, Bet, Coach, Competition, ImportJob, Match, MatchInjury, MatchOddsApiFootball,
+    MatchPlayerStats, Player, Prediction, Team, TeamStats,
 )
 from predictions.sofascore_api import SofascoreAPI
 
@@ -41,6 +41,54 @@ class CalculateStatsCommandTest(TestCase):
     def test_skip_h2h_argument_no_longer_exists(self):
         with self.assertRaises(CommandError):
             call_command('calculate_stats', '--skip-h2h')
+
+    def test_calculate_team_stats_computes_xg_fields(self):
+        competition = Competition.objects.create(
+            code='PL', name='Premier League', country='England',
+        )
+        team_a = Team.objects.create(name='Team A', short_name='TMA', tla='TMA')
+        team_b = Team.objects.create(name='Team B', short_name='TMB', tla='TMB')
+        for i in range(2):
+            Match.objects.create(
+                competition=competition, season=2024,
+                home_team=team_a, away_team=team_b,
+                utc_date=timezone.make_aware(datetime(2026, 1, i + 1, 15, 0)),
+                status='FINISHED', home_score=2, away_score=1,
+                xg_home=1.5, xg_away=0.8,
+            )
+
+        call_command('calculate_team_stats', '--competitions', 'PL', '--seasons', '2024')
+
+        stats = TeamStats.objects.get(team=team_a, competition=competition, season=2024)
+        self.assertEqual(stats.matches_played, 2)
+        self.assertAlmostEqual(stats.total_xg_for, 3.0)
+        self.assertAlmostEqual(stats.total_xg_against, 1.6)
+        self.assertAlmostEqual(stats.avg_xg_for, 1.5)
+        self.assertAlmostEqual(stats.avg_xg_against, 0.8)
+        self.assertAlmostEqual(stats.xg_overperformance, 0.5)
+
+    def test_calculate_team_stats_computes_corners(self):
+        competition = Competition.objects.create(
+            code='PL', name='Premier League', country='England',
+        )
+        team_a = Team.objects.create(name='Team A', short_name='TMA', tla='TMA')
+        team_b = Team.objects.create(name='Team B', short_name='TMB', tla='TMB')
+        for i in range(2):
+            Match.objects.create(
+                competition=competition, season=2024,
+                home_team=team_a, away_team=team_b,
+                utc_date=timezone.make_aware(datetime(2026, 1, i + 1, 15, 0)),
+                status='FINISHED', home_score=2, away_score=1,
+                corners_home=6, corners_away=4,
+            )
+
+        call_command('calculate_team_stats', '--competitions', 'PL', '--seasons', '2024')
+
+        stats = TeamStats.objects.get(team=team_a, competition=competition, season=2024)
+        self.assertEqual(stats.total_corners_for, 12)
+        self.assertEqual(stats.total_corners_against, 8)
+        self.assertAlmostEqual(stats.avg_corners_for, 6.0)
+        self.assertAlmostEqual(stats.avg_corners_against, 4.0)
 
 
 class MatchSofascoreEventIdFieldTest(TestCase):
@@ -3173,6 +3221,77 @@ class SyncInjuriesActionTest(TestCase):
         self.assertIsNotNone(self.pending.injuries_synced_at)
 
 
+class SyncOddsRetryWindowTest(TestCase):
+    """`odds` action retry window (fix for matches permanently stuck
+    without odds): a never-synced match is always attempted, but a match
+    whose last attempt came back empty (`odds_data=None`) is only retried
+    within ODDS_LOOKAHEAD_DAYS of kickoff and after ODDS_REFRESH_TTL_HOURS,
+    mirroring the injuries action's bounded-retry shape."""
+
+    def setUp(self):
+        self.api_patcher = mock.patch(
+            'predictions.management.commands.sync_apifootball.APIFootball'
+        )
+        mock_api_class = self.api_patcher.start()
+        self.addCleanup(self.api_patcher.stop)
+        self.mock_api = mock_api_class.return_value
+        self.mock_api.LEAGUE_MAP = {'PL': 39}
+        self.mock_api.get_fixture_odds.return_value = None
+
+        self.competition = Competition.objects.create(
+            code='PL', api_football_id=39, name='Premier League', country='England'
+        )
+        self.home = Team.objects.create(api_id=33, name='Home', short_name='Home', tla='HOM')
+        self.away = Team.objects.create(api_id=34, name='Away', short_name='Away', tla='AWY')
+        now = timezone.now()
+
+        # Never synced, far from kickoff -- still attempted (unchanged first-attempt behavior).
+        self.never_synced_far = Match.objects.create(
+            api_id=1, competition=self.competition, season=2024,
+            home_team=self.home, away_team=self.away, status='SCHEDULED',
+            utc_date=now + timedelta(days=30),
+        )
+        # Empty result, in lookahead window, past TTL -- retried.
+        self.stale_in_window = Match.objects.create(
+            api_id=2, competition=self.competition, season=2024,
+            home_team=self.home, away_team=self.away, status='SCHEDULED',
+            utc_date=now + timedelta(days=1),
+            odds_data=None, odds_synced_at=now - timedelta(hours=7),
+        )
+        # Empty result, in lookahead window, within TTL -- skipped.
+        Match.objects.create(
+            api_id=3, competition=self.competition, season=2024,
+            home_team=self.home, away_team=self.away, status='SCHEDULED',
+            utc_date=now + timedelta(days=1),
+            odds_data=None, odds_synced_at=now - timedelta(hours=1),
+        )
+        # Empty result, past TTL, but beyond lookahead window -- skipped.
+        Match.objects.create(
+            api_id=4, competition=self.competition, season=2024,
+            home_team=self.home, away_team=self.away, status='SCHEDULED',
+            utc_date=now + timedelta(days=30),
+            odds_data=None, odds_synced_at=now - timedelta(hours=7),
+        )
+        # Already has real odds_data, past TTL -- not empty, skipped (no re-fetch of successes).
+        Match.objects.create(
+            api_id=5, competition=self.competition, season=2024,
+            home_team=self.home, away_team=self.away, status='SCHEDULED',
+            utc_date=now + timedelta(days=1),
+            odds_data=[{'bookmakers': []}], odds_synced_at=now - timedelta(hours=7),
+        )
+
+    def test_only_never_synced_and_stale_in_window_fetched(self):
+        call_command('sync_apifootball', 'odds', '--competitions', 'PL', '--seasons', '2024')
+        fetched_ids = {call.args[0] for call in self.mock_api.get_fixture_odds.call_args_list}
+        self.assertEqual(fetched_ids, {1, 2})
+
+    def test_retried_match_gets_fresh_synced_at(self):
+        old_synced_at = self.stale_in_window.odds_synced_at
+        call_command('sync_apifootball', 'odds', '--competitions', 'PL', '--seasons', '2024')
+        self.stale_in_window.refresh_from_db()
+        self.assertGreater(self.stale_in_window.odds_synced_at, old_synced_at)
+
+
 class SyncInjuriesBudgetExhaustionTest(TestCase):
     """`injuries` action: DailyQuotaExhausted raised by get_fixture_injuries
     on the second match halts the run cleanly -- the first match keeps its
@@ -4491,3 +4610,122 @@ class ValueBetsCornersMarketTest(TestCase):
         markets_present = {r['market'] for r in rows}
         self.assertIn('1x2', markets_present)
         self.assertNotIn('corners', markets_present)
+
+class RunFullSyncCommandTest(TestCase):
+    """run_full_sync orchestrates the full data flow for an ImportJob
+    (sdd/data-sync-button). Subcommands are mocked so tests never hit the
+    network; the phases' argument wiring is what's under test."""
+
+    def _make_job(self, seasons='2024,2025'):
+        return ImportJob.objects.create(seasons=seasons, competitions='')
+
+    def test_happy_path_runs_all_phases_and_completes(self):
+        job = self._make_job()
+
+        with mock.patch('predictions.management.commands.run_full_sync.call_command') as m:
+            call_command('run_full_sync', job_id=job.pk)
+
+        job.refresh_from_db()
+        self.assertEqual(job.status, 'completed')
+        self.assertEqual(job.progress_percentage, 100)
+        self.assertIsNotNone(job.completed_at)
+
+        calls = [call[0][0] for call in m.call_args_list]
+        self.assertEqual(calls, [
+            'sync_scheduled', 'sync_scheduled',
+            'complement_sofascore', 'calculate_stats',
+        ])
+        # Each sync_scheduled gets its own season; complement/calculate get the CSV.
+        seasons = [call.kwargs.get('season') for call in m.call_args_list[:2]]
+        self.assertEqual(seasons, [2024, 2025])
+        csv = m.call_args_list[2].kwargs.get('seasons')
+        self.assertEqual(csv, '2024,2025')
+
+    def test_phase_failure_does_not_abort_flow(self):
+        job = self._make_job(seasons='2024')
+
+        real = call_command
+
+        def flaky_runner(*args, **kwargs):
+            name = args[0] if args else kwargs.get('name')
+            if name == 'complement_sofascore':
+                raise RuntimeError('boom')
+            return real('help', '--no-color')  # cheap no-op dispatch
+
+        with mock.patch('predictions.management.commands.run_full_sync.call_command', side_effect=flaky_runner):
+            call_command('run_full_sync', job_id=job.pk)
+
+        job.refresh_from_db()
+        self.assertEqual(job.status, 'completed')  # flow continued past the failure
+        self.assertIn('[FASE FALLIDA]', job.logs)
+        self.assertIn('boom', job.logs)
+
+    def test_cancel_requested_stops_between_phases(self):
+        job = self._make_job(seasons='2024')
+        job.cancel_requested = True
+        job.save(update_fields=['cancel_requested'])
+
+        with mock.patch('predictions.management.commands.run_full_sync.call_command') as m:
+            call_command('run_full_sync', job_id=job.pk)
+
+        job.refresh_from_db()
+        self.assertEqual(job.status, 'cancelled')
+        self.assertEqual(job.progress_percentage, 0)
+        m.assert_not_called()
+
+    def test_unknown_job_raises_command_error(self):
+        with self.assertRaises(ImportJob.DoesNotExist):
+            call_command('run_full_sync', job_id=999999)
+
+    def test_empty_seasons_fails_instead_of_vacuous_completion(self):
+        job = self._make_job(seasons='')
+
+        with mock.patch('predictions.management.commands.run_full_sync.call_command') as m:
+            call_command('run_full_sync', job_id=job.pk)
+
+        job.refresh_from_db()
+        self.assertEqual(job.status, 'failed')
+        self.assertIn('No seasons resolvable', job.error_message or '')
+        m.assert_not_called()
+
+    def test_log_capture_survives_db_lock_and_keeps_lines(self):
+        # Regression (sdd/data-sync-button): a transient SQLite "database is
+        # locked" used to kill the flush thread and lose the buffered lines,
+        # so logs only appeared at the very end of the run. The flush must be
+        # lossless: lines stay buffered and the next cycle retries.
+        from django.db import OperationalError
+        from predictions.management.commands.run_import_job import LogCapturingStringIO
+
+        job = self._make_job(seasons='2024')
+        stream = LogCapturingStringIO(job.pk)
+        # Stop the 2s periodic flush thread before writing, so it can't race
+        # the manual flushes below and consume the flaky_append call counter.
+        stream.running = False
+        stream.flush_thread.join(timeout=3)
+        try:
+            stream.write('linea uno')
+            stream.write('linea dos')
+
+            real_append = ImportJob.append_log
+            calls = {'n': 0}
+
+            def flaky_append(self, message):
+                calls['n'] += 1
+                if calls['n'] == 1:
+                    raise OperationalError('database is locked')
+                return real_append(self, message)
+
+            with mock.patch.object(ImportJob, 'append_log', flaky_append):
+                with self.assertRaises(OperationalError):
+                    stream.flush_logs_to_db()
+                # Lines must NOT be dropped on the transient failure.
+                self.assertEqual(len(stream.log_lines), 2)
+                # Second cycle succeeds and persists everything.
+                stream.flush_logs_to_db()
+
+            job.refresh_from_db()
+            self.assertIn('linea uno', job.logs)
+            self.assertIn('linea dos', job.logs)
+        finally:
+            stream.running = False
+            stream.close()

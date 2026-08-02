@@ -8,6 +8,7 @@ endpoint is added in batch A5.
 
 import json
 from datetime import date, datetime, timedelta
+import subprocess
 from unittest import mock
 
 from django.db import connection
@@ -22,10 +23,12 @@ from predictions.api.services import (
     _stat_markets, _standing_context, _team_recent_pool, refresh_team_trends,
 )
 from predictions.models import (
-    Coach, Competition, HeadToHead, Match, MatchIncident, MatchInjury, MatchOdds, MatchOddsApiFootball,
-    MatchPlayerStats, Player, PlayerStats, Prediction, Standing, Team, TeamStats, TeamTrend,
+    Coach, Competition, HeadToHead, ImportJob, Match, MatchIncident, MatchInjury, MatchOdds,
+    MatchOddsApiFootball, MatchPlayerStats, Player, PlayerStats, Prediction, Standing, Team,
+    TeamStats, TeamTrend,
 )
 from predictions.views import calculate_standings
+from predictions.api.views import run_sync_worker as real_run_sync_worker
 
 
 class ApiRootTests(APITestCase):
@@ -145,6 +148,31 @@ class StandingsTests(APITestCase):
             '/api/leagues/999999/standings/', {'season': self.season}
         )
         self.assertEqual(response.status_code, 404)
+
+
+    def test_standings_include_teams_without_finished_matches(self):
+        # Regression: with only a couple of rounds played, every team of the
+        # competition+season must still appear in the table -- unplayed teams
+        # with a zeroed row -- instead of only the teams that have points.
+        team_d = Team.objects.create(name='Team D', short_name='TMD', tla='TMD')
+        Match.objects.create(
+            competition=self.competition, season=self.season,
+            home_team=team_d, away_team=self.team_a,
+            utc_date=timezone.now(), status='SCHEDULED',
+        )
+
+        response = self.client.get(
+            f'/api/leagues/{self.competition.id}/standings/',
+            {'season': self.season},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        rows = response.json()
+        by_id = {row['team_id']: row for row in rows}
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(by_id[team_d.id]['played'], 0)
+        self.assertEqual(by_id[team_d.id]['points'], 0)
+        self.assertEqual(by_id[team_d.id]['position'], 4)
 
 
 class LeagueSeasonsTests(APITestCase):
@@ -1235,12 +1263,19 @@ class MatchTendenciasTests(APITestCase):
         self.assertEqual(data['home']['rank'], expected.get(self.team_home.id))
         self.assertEqual(data['away']['rank'], expected.get(self.team_away.id))
 
-    def test_rank_is_null_when_team_has_no_finished_matches_this_season(self):
+    def test_rank_uses_season_position_even_without_finished_matches(self):
+        # The target match is still SCHEDULED, so neither team has a FINISHED
+        # match -- but both belong to the season, so their computed rank comes
+        # from the full (all-teams) standings table.
+        expected = {
+            row['team_id']: row['position'] for row in calculate_standings(self.comp, 2024)
+        }
+
         response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
 
         data = response.json()
-        self.assertIsNone(data['home']['rank'])
-        self.assertIsNone(data['away']['rank'])
+        self.assertEqual(data['home']['rank'], expected[self.team_home.id])
+        self.assertEqual(data['away']['rank'], expected[self.team_away.id])
 
     def test_standing_uses_official_row_and_rank_matches_it(self):
         Standing.objects.create(
@@ -1287,12 +1322,23 @@ class MatchTendenciasTests(APITestCase):
         self.assertIsNone(home['standing']['away'])
         self.assertIsNone(home['standing']['form'])
 
-    def test_standing_is_none_when_no_standing_row_and_no_finished_matches(self):
+    def test_standing_falls_back_to_rank_when_no_finished_matches(self):
+        # Same as `test_standing_falls_back_when_no_standing_row` but without
+        # any FINISHED match: the computed fallback now places the team in the
+        # all-teams table instead of returning None.
         response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
 
         data = response.json()
-        self.assertIsNone(data['home']['standing'])
-        self.assertIsNone(data['away']['standing'])
+        for side in ('home', 'away'):
+            standing = data[side]['standing']
+            self.assertEqual(standing['source'], 'computed')
+            self.assertEqual(standing['rank'], data[side]['rank'])
+            self.assertIsNone(standing['points'])
+            self.assertIsNone(standing['goals_diff'])
+            self.assertIsNone(standing['description'])
+            self.assertIsNone(standing['home'])
+            self.assertIsNone(standing['away'])
+            self.assertIsNone(standing['form'])
 
     def test_empty_pool_returns_zero_counts_and_null_averages(self):
         response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
@@ -3178,6 +3224,77 @@ class TeamProfileTests(APITestCase):
         self.assertEqual(data['upcoming_fixtures'], [])
         self.assertEqual(data['recent_fixtures'], [])
 
+    def test_team_profile_exposes_competition_from_latest_stats_row(self):
+        # The team's `competition` FK is not populated by the API-Football
+        # sync, so the profile derives `competition` from the latest
+        # `TeamStats` row (the same row that decides `team_stats`/season) --
+        # the frontend needs it to link the profile to its standings.
+        TeamStats.objects.create(
+            team=self.team, competition=self.competition, season=2024,
+            matches_played=7, wins=7, draws=0, losses=0,
+            goals_for=14, goals_against=7, avg_xg_for=1.5, avg_xg_against=1.0,
+        )
+
+        response = self.client.get(f'/api/teams/{self.team.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data['competition'], {
+            'id': self.competition.id,
+            'name': 'Premier League',
+            'code': 'PL',
+        })
+
+    def test_team_profile_competition_is_null_without_stats_row(self):
+        response = self.client.get(f'/api/teams/{self.team.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.json()['competition'])
+
+    def test_team_profile_falls_back_to_newest_stats_without_competition(self):
+        # A team whose `competition` FK was never populated by the sync
+        # still resolves its newest `TeamStats` row (real data) instead
+        # of N/D -- mirrors Tabla's `current_season ?? seasons[0]`.
+        orphan = Team.objects.create(name='Orphan', short_name='ORP', tla='ORP')
+        TeamStats.objects.create(
+            team=orphan, competition=self.competition, season=2023,
+            matches_played=10, wins=4, draws=2, losses=4,
+            goals_for=12, goals_against=10, avg_xg_for=1.1, avg_xg_against=0.9,
+        )
+        TeamStats.objects.create(
+            team=orphan, competition=self.competition, season=2024,
+            matches_played=38, wins=20, draws=10, losses=8,
+            goals_for=60, goals_against=30, avg_xg_for=1.5, avg_xg_against=1.0,
+        )
+
+        response = self.client.get(f'/api/teams/{orphan.id}/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertIsNotNone(data['team_stats'])
+        self.assertEqual(data['team_stats']['season'], 2024)
+        self.assertAlmostEqual(data['team_stats']['avg_xg_for'], 1.5)
+
+    def test_season_stats_returns_all_seasons_newest_first(self):
+        TeamStats.objects.create(
+            team=self.team, competition=self.competition, season=2023,
+            matches_played=10, wins=4, draws=2, losses=4,
+            goals_for=12, goals_against=10, avg_xg_for=1.1, avg_xg_against=0.9,
+        )
+        TeamStats.objects.create(
+            team=self.team, competition=self.competition, season=2024,
+            matches_played=38, wins=20, draws=10, losses=8,
+            goals_for=60, goals_against=30, avg_xg_for=1.5, avg_xg_against=1.0,
+        )
+
+        response = self.client.get(f'/api/teams/{self.team.id}/season-stats/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual([row['season'] for row in data], [2024, 2023])
+        self.assertIn('avg_corners_for', data[0])
+        self.assertIn('total_corners_for', data[0])
+
     def test_team_profile_unknown_id_404(self):
         response = self.client.get('/api/teams/999999/')
 
@@ -3927,6 +4044,24 @@ class TeamPlayerStatsTests(APITestCase):
 
         self.assertEqual(response.status_code, 400)
 
+    def test_falls_back_to_newest_player_stats_season_without_competition(self):
+        # A team whose `competition` FK was never populated (sync gap)
+        # still returns its player-stats rows for the newest available
+        # season instead of 400ing.
+        orphan = Team.objects.create(name='Orphan', short_name='ORP', tla='ORP')
+        PlayerStats.objects.create(
+            player=self.player_1, team=orphan, competition=self.competition,
+            season=2025, minutes_played=900, goals=3, assists=1,
+        )
+
+        response = self.client.get(f'/api/teams/{orphan.id}/player-stats/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(len(data), 1)
+        self.assertEqual(data[0]['season'], 2025)
+        self.assertEqual(data[0]['goals'], 3)
+
     def test_404_unknown_team(self):
         response = self.client.get('/api/teams/999999/player-stats/')
 
@@ -3972,3 +4107,223 @@ class TeamPlayerStatsTests(APITestCase):
         self.assertEqual(response.status_code, 200)
 
         self.assertEqual(len(small_queries.captured_queries), len(large_queries.captured_queries))
+
+class SyncJobApiTests(APITestCase):
+    """Manual data-sync button endpoints (sdd/data-sync-button).
+
+    The worker thread is mocked so tests never hit the network; the command's
+    own behavior is covered in predictions/tests.py.
+    """
+
+    def setUp(self):
+        self.patcher = mock.patch('predictions.api.views.run_sync_worker')
+        self.mock_worker = self.patcher.start()
+        self.addCleanup(self.patcher.stop)
+
+    def test_start_creates_job_and_spawns_worker(self):
+        response = self.client.post('/api/sync/start/')
+
+        self.assertEqual(response.status_code, 201)
+        data = response.json()
+        self.assertEqual(data['status'], 'pending')
+        self.assertIn('seasons', data)
+        self.assertIn('progress_percentage', data)
+        self.assertIn('logs', data)
+        self.assertEqual(data['logs'], '')
+
+        job = ImportJob.objects.get(pk=data['id'])
+        self.assertEqual(job.seasons, data['seasons'])
+        self.mock_worker.assert_called_once_with(job.pk)
+
+    def test_retrieve_returns_job_payload(self):
+        job = ImportJob.objects.create(seasons='2024,2025', competitions='PL')
+        ImportJob.objects.filter(pk=job.pk).update(
+            status='running', progress_percentage=40, current_step='sync_scheduled --season 2024',
+            logs='line1\nline2',
+        )
+        job.refresh_from_db()
+
+        response = self.client.get(f'/api/sync/{job.pk}/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data['status'], 'running')
+        self.assertEqual(data['progress_percentage'], 40)
+        self.assertEqual(data['current_step'], 'sync_scheduled --season 2024')
+        self.assertEqual(data['logs'], 'line1\nline2')
+        self.assertEqual(data['seasons'], '2024,2025')
+
+    def test_retrieve_unknown_job_404(self):
+        response = self.client.get('/api/sync/999999/')
+        self.assertEqual(response.status_code, 404)
+
+    def test_cancel_sets_flag_on_running_job(self):
+        job = ImportJob.objects.create(seasons='2024', status='running')
+
+        response = self.client.post(f'/api/sync/{job.pk}/cancel/')
+
+        self.assertEqual(response.status_code, 200)
+        job.refresh_from_db()
+        self.assertTrue(job.cancel_requested)
+        self.assertEqual(response.json()['cancel_requested'], True)
+
+    def test_cancel_is_noop_on_completed_job(self):
+        job = ImportJob.objects.create(seasons='2024', status='completed')
+
+        response = self.client.post(f'/api/sync/{job.pk}/cancel/')
+
+        self.assertEqual(response.status_code, 200)
+        job.refresh_from_db()
+        self.assertFalse(job.cancel_requested)
+
+    def test_cancel_terminates_worker_and_finalizes_job(self):
+        # Regression: the flag alone is only honored between phases, so a long
+        # API-Football phase never stopped. Cancel must terminate the worker
+        # subprocess AND finalize the job (the killed process can't run its
+        # own cleanup after terminate()).
+        job = ImportJob.objects.create(seasons='2024', status='running')
+        fake_proc = mock.Mock()
+        fake_proc.poll.return_value = None
+        from predictions.api.views import _SYNC_PROCESSES
+        _SYNC_PROCESSES[job.pk] = fake_proc
+        try:
+            response = self.client.post(f'/api/sync/{job.pk}/cancel/')
+        finally:
+            _SYNC_PROCESSES.pop(job.pk, None)
+
+        self.assertEqual(response.status_code, 200)
+        fake_proc.terminate.assert_called_once()
+        job.refresh_from_db()
+        self.assertEqual(job.status, 'cancelled')
+        self.assertTrue(job.cancel_requested)
+        self.assertIsNotNone(job.completed_at)
+        self.assertIn('Cancelado por el usuario', job.logs)
+
+    def test_start_rejects_overlapping_job_with_409(self):
+        ImportJob.objects.create(seasons='2024', status='running')
+
+        response = self.client.post('/api/sync/start/')
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()['status'], 'running')
+        self.assertEqual(ImportJob.objects.filter(status='running').count(), 1)
+        self.mock_worker.assert_not_called()
+
+    def test_start_reclaims_stale_job_whose_worker_never_started(self):
+        # Regression: a dev-server reload killed the worker before it set
+        # started_at, leaving the job `running` forever and 409-blocking every
+        # new sync. start() must finalize it as failed and create a fresh job.
+        stale = ImportJob.objects.create(seasons='2024', status='running')
+        ImportJob.objects.filter(pk=stale.pk).update(
+            created_at=timezone.now() - timedelta(minutes=10),
+        )
+        stale.refresh_from_db()
+
+        response = self.client.post('/api/sync/start/')
+
+        self.assertEqual(response.status_code, 201)
+        data = response.json()
+        self.assertNotEqual(data['id'], stale.pk)
+        stale.refresh_from_db()
+        self.assertEqual(stale.status, 'failed')
+        self.assertIn('no llegó a iniciarse', stale.error_message)
+        self.assertIsNotNone(stale.completed_at)
+        self.assertEqual(ImportJob.objects.filter(status='running').count(), 0)
+        self.mock_worker.assert_called_once_with(data['id'])
+
+    def test_start_keeps_409_for_job_with_live_worker(self):
+        # A genuinely-running job (subprocess alive in _SYNC_PROCESSES) still
+        # 409s even if started_at is momentarily unset (worker still booting).
+        job = ImportJob.objects.create(seasons='2024', status='running')
+        fake_proc = mock.Mock()
+        fake_proc.poll.return_value = None
+        from predictions.api.views import _SYNC_PROCESSES
+        _SYNC_PROCESSES[job.pk] = fake_proc
+        try:
+            response = self.client.post('/api/sync/start/')
+        finally:
+            _SYNC_PROCESSES.pop(job.pk, None)
+
+        self.assertEqual(response.status_code, 409)
+        self.mock_worker.assert_not_called()
+
+    def test_start_keeps_409_for_recent_job_without_started_at(self):
+        # Within the grace period, a job whose worker hasn't set started_at yet
+        # (subprocess still booting Django) must NOT be reclaimed.
+        ImportJob.objects.create(seasons='2024', status='running')
+
+        response = self.client.post('/api/sync/start/')
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(ImportJob.objects.filter(status='running').count(), 1)
+        self.mock_worker.assert_not_called()
+
+    def test_retrieve_reclaims_stale_job(self):
+        # The dock polls GET /api/sync/{id}/; a zombie job must self-heal there
+        # so the dock shows the error and the start button re-enables.
+        stale = ImportJob.objects.create(seasons='2024', status='running')
+        ImportJob.objects.filter(pk=stale.pk).update(
+            created_at=timezone.now() - timedelta(minutes=10),
+        )
+        stale.refresh_from_db()
+
+        response = self.client.get(f'/api/sync/{stale.pk}/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data['status'], 'failed')
+        self.assertIn('no llegó a iniciarse', data['error_message'])
+        stale.refresh_from_db()
+        self.assertEqual(stale.status, 'failed')
+
+    def test_retrieve_keeps_recent_job_running(self):
+        # A fresh job (within grace) stays running on poll: no false reclaim
+        # while the worker is still booting.
+        job = ImportJob.objects.create(seasons='2024', status='running')
+
+        response = self.client.get(f'/api/sync/{job.pk}/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['status'], 'running')
+        job.refresh_from_db()
+        self.assertEqual(job.status, 'running')
+
+    def test_start_keeps_409_for_booted_job_without_live_worker(self):
+        # Documented limitation (see _is_stale_active_job): a job whose worker
+        # DID set started_at is never auto-reclaimed, even if its process looks
+        # gone -- after a dev-server reload the in-process dict is wiped while
+        # a detached worker may still be alive. Locks in the conservative
+        # behavior so it can't silently regress into false reclaims.
+        job = ImportJob.objects.create(seasons='2024', status='running')
+        ImportJob.objects.filter(pk=job.pk).update(
+            started_at=timezone.now() - timedelta(minutes=10),
+        )
+        job.refresh_from_db()
+
+        response = self.client.post('/api/sync/start/')
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()['id'], job.pk)
+        self.mock_worker.assert_not_called()
+
+    def test_run_sync_worker_spawns_detached_subprocess(self):
+        # The worker runs `run_full_sync` as a detached subprocess (like
+        # sync_up_to_date_worker.ps1) so `cancel` can terminate it mid-phase.
+        # Uses the module-level real function: setUp patches views.run_sync_worker
+        # with a MagicMock, which a local import would capture.
+        with mock.patch('predictions.api.views.subprocess.Popen') as popen:
+            real_run_sync_worker(42)
+
+        popen.assert_called_once()
+        args = popen.call_args[0][0]
+        self.assertIn('run_full_sync', args)
+        self.assertIn('--job-id', args)
+        self.assertIn('42', args)
+        self.assertEqual(popen.call_args[1]['stdout'], subprocess.DEVNULL)
+
+    def test_default_seasons_include_current_year(self):
+        with mock.patch('predictions.api.views._default_sync_seasons') as m:
+            m.return_value = [2026]
+            response = self.client.post('/api/sync/start/')
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()['seasons'], '2026')
