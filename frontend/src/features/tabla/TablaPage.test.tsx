@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useParams } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -87,7 +87,7 @@ const standingsResponse: StandingRow[] = [
   makeRow(5, 'Newcastle United', 5),
 ]
 
-function makeMatch(id: number, matchday: number | null): MatchListItem {
+function makeMatch(id: number, matchday: number | null, overrides: Partial<MatchListItem> = {}): MatchListItem {
   return {
     id,
     competition_id: 1,
@@ -100,14 +100,39 @@ function makeMatch(id: number, matchday: number | null): MatchListItem {
     home_score: 2,
     away_score: 1,
     result: 'H',
+    ...overrides,
   }
 }
+
+// A couple of days around "now", so the page can derive the current jornada
+// from kickoff dates exactly as it does with live data.
+const daysFromNow = (days: number) =>
+  new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()
 
 const matchesResponse: Paginated<MatchListItem> = {
   count: 2,
   next: null,
   previous: null,
-  results: [makeMatch(1, 1), makeMatch(2, 2)],
+  results: [
+    // Jornada 1: already played two days ago.
+    makeMatch(1, 1, {
+      utc_date: daysFromNow(-2),
+      status: 'FINISHED',
+      home_score: 2,
+      away_score: 1,
+      result: 'H',
+    }),
+    // Jornada 2: still to be played in two days.
+    makeMatch(2, 2, {
+      utc_date: daysFromNow(2),
+      status: 'SCHEDULED',
+      home_score: null,
+      away_score: null,
+      result: null,
+      home_team: { id: 30, name: 'Tottenham', tla: 'TOT', crest_url: null },
+      away_team: { id: 40, name: 'West Ham', tla: 'WHU', crest_url: null },
+    }),
+  ],
 }
 
 function mockHappyPath() {
@@ -217,45 +242,146 @@ describe('TablaPage', () => {
     expect(await screen.findByText(/teamId=2/)).toBeInTheDocument()
   })
 
-  it('renders the fixtures list with jornada pills and navigates to the match on click', async () => {
+  it('renders the fixtures list with a jornada select and navigates to the match on click', async () => {
     mockHappyPath()
     const user = userEvent.setup()
 
     renderTablaPage()
 
-    const rows = await screen.findAllByRole('button', { name: /ver partido everton vs fulham/i })
-    expect(rows).toHaveLength(2)
+    const select = await screen.findByRole('combobox', { name: 'Jornada' })
+    expect(screen.getByRole('option', { name: 'Todas las jornadas' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'Jornada 1' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'Jornada 2' })).toBeInTheDocument()
 
-    expect(screen.getByRole('button', { name: 'Todas' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'J1' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'J2' })).toBeInTheDocument()
+    // Preselects the jornada that corresponds to today: the next match to be
+    // played belongs to jornada 2, so only that match is listed.
+    await waitFor(() => expect(select).toHaveValue('2'))
+    const upcoming = await screen.findByRole('button', {
+      name: /ver partido tottenham vs west ham/i,
+    })
+    expect(
+      screen.queryByRole('button', { name: /ver partido everton vs fulham/i }),
+    ).not.toBeInTheDocument()
 
-    await user.click(rows[0])
+    await user.click(upcoming)
 
-    expect(await screen.findByText(/matchId=1/)).toBeInTheDocument()
+    expect(await screen.findByText(/matchId=2/)).toBeInTheDocument()
   })
 
-  it('filters fixtures to a single jornada when it is selected', async () => {
-    mockedApiClient.mockImplementation((path: string, params?: Record<string, unknown>) => {
+  it('filters fixtures to a single jornada via the select', async () => {
+    mockHappyPath()
+    const user = userEvent.setup()
+
+    renderTablaPage()
+
+    const select = await screen.findByRole('combobox', { name: 'Jornada' })
+    await waitFor(() => expect(select).toHaveValue('2'))
+
+    await user.selectOptions(select, '1')
+
+    expect(
+      await screen.findByRole('button', { name: /ver partido everton vs fulham/i }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: /ver partido tottenham vs west ham/i }),
+    ).not.toBeInTheDocument()
+
+    // "Todas las jornadas" groups the fixtures under their jornada headers.
+    await user.selectOptions(select, '')
+    expect(await screen.findByRole('heading', { name: 'Jornada 1' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Jornada 2' })).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: /ver partido/i })).toHaveLength(2)
+  })
+
+  it('groups competitions by country in the filter and navigates on change', async () => {
+    const user = userEvent.setup()
+    mockedApiClient.mockImplementation((path: string) => {
+      if (path === '/leagues/') {
+        return Promise.resolve({
+          count: 2,
+          next: null,
+          previous: null,
+          results: [
+            {
+              id: 1,
+              name: 'Premier League',
+              code: 'PL',
+              country: 'England',
+              country_code: 'GB',
+              country_flag: null,
+              logo_url: null,
+              current_season: 2025,
+            },
+            {
+              id: 2,
+              name: 'LaLiga',
+              code: 'PD',
+              country: 'Spain',
+              country_code: 'ES',
+              country_flag: null,
+              logo_url: null,
+              current_season: 2025,
+            },
+          ],
+        })
+      }
+      if (path.includes('/seasons/')) return Promise.resolve([2025])
+      if (path.includes('/matchdays/')) return Promise.resolve([1, 2])
+      if (path.includes('/standings/')) return Promise.resolve(standingsResponse)
+      if (path === '/matches/') return Promise.resolve(matchesResponse)
+      return Promise.reject(new Error(`unexpected apiClient call: ${path}`))
+    })
+
+    renderTablaPage()
+
+    const select = await screen.findByRole('combobox', { name: 'Competición' })
+    // Grouped by country via <optgroup>
+    expect(screen.getByRole('group', { name: 'England' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Spain' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'Premier League' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'LaLiga' })).toBeInTheDocument()
+    expect(select).toHaveValue('1')
+
+    await user.selectOptions(select, '2')
+
+    // The select navigates to the selected competition's table.
+    expect(await screen.findByRole('heading', { name: 'LaLiga' })).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Competición' })).toHaveValue('2')
+  })
+
+  it('falls back to the last finished jornada when nothing is upcoming', async () => {
+    mockedApiClient.mockImplementation((path: string) => {
       if (path === '/leagues/') return Promise.resolve(leaguesResponse)
       if (path.includes('/seasons/')) return Promise.resolve([2025])
       if (path.includes('/matchdays/')) return Promise.resolve([1, 2])
       if (path.includes('/standings/')) return Promise.resolve(standingsResponse)
       if (path === '/matches/') {
-        if (params?.matchday === 1) {
-          return Promise.resolve({ ...matchesResponse, count: 1, results: [makeMatch(1, 1)] })
-        }
-        return Promise.resolve(matchesResponse)
+        return Promise.resolve({
+          ...matchesResponse,
+          results: [
+            makeMatch(1, 1, {
+              utc_date: daysFromNow(-3),
+              status: 'FINISHED',
+              home_score: 1,
+              away_score: 1,
+              result: 'D',
+            }),
+            makeMatch(2, 2, {
+              utc_date: daysFromNow(-1),
+              status: 'FINISHED',
+              home_score: 0,
+              away_score: 1,
+              result: 'A',
+            }),
+          ],
+        })
       }
       return Promise.reject(new Error(`unexpected apiClient call: ${path}`))
     })
-    const user = userEvent.setup()
 
     renderTablaPage()
 
-    await screen.findAllByRole('button', { name: /ver partido everton vs fulham/i })
-    await user.click(screen.getByRole('button', { name: 'J1' }))
-
-    expect(await screen.findAllByRole('button', { name: /ver partido everton vs fulham/i })).toHaveLength(1)
+    const select = await screen.findByRole('combobox', { name: 'Jornada' })
+    await waitFor(() => expect(select).toHaveValue('2'))
   })
 })

@@ -1,60 +1,37 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { useLeaguesQuery, useMatchdaysQuery, useSeasonsQuery } from '../../api/leagues'
 import { useStandingsQuery } from '../../api/standings'
 import { TeamCrest } from '../../components/TeamCrest'
 import { useMatchesQuery } from '../home/api'
-import { statusLabel } from '../home/selectors'
-import { isTopZone } from './selectors'
-import type { StandingRow } from '../../api/types'
+import { groupCompetitionsByCountry, statusLabel } from '../home/selectors'
+import { StandingsTable } from './StandingsTable'
 import type { MatchListItem } from '../home/types'
 
-const GRID_COLS = 'grid-cols-[36px_1fr_44px_36px_36px_36px_50px_50px_80px]'
+/** The jornada that corresponds to today: the matchday of the next match to
+ * be played (earliest kickoff still ahead). Falls back to the most recent
+ * finished match when the season is over, and to null when no match carries
+ * a matchday. */
+function findCurrentMatchday(matches: MatchListItem[], now: Date): number | null {
+  // "Current" = the jornada of the next match to be played; a match already
+  // in play (kickoff passed) also counts so a live jornada doesn't jump to
+  // the next one.
+  const upcoming = matches
+    .filter(
+      (m) =>
+        m.matchday !== null &&
+        m.status !== 'CANCELLED' &&
+        (m.status === 'IN_PLAY' || (m.status !== 'FINISHED' && new Date(m.utc_date) >= now)),
+    )
+    .sort((a, b) => +new Date(a.utc_date) - +new Date(b.utc_date))
+  if (upcoming.length > 0) return upcoming[0].matchday
 
-function formatGoalDifference(value: number): string {
-  return value > 0 ? `+${value}` : `${value}`
-}
+  const finished = matches
+    .filter((m) => m.matchday !== null && m.status === 'FINISHED')
+    .sort((a, b) => +new Date(b.utc_date) - +new Date(a.utc_date))
+  if (finished.length > 0) return finished[0].matchday
 
-function StandingsRow({ row }: { row: StandingRow }) {
-  const navigate = useNavigate()
-
-  return (
-    <button
-      type="button"
-      onClick={() => navigate(`/equipo/${row.team_id}`)}
-      aria-label={`Ver equipo ${row.team.name}`}
-      className={`grid ${GRID_COLS} items-center gap-2 border-t border-border-subtle bg-panel-alt px-5 py-3.5 text-left transition-colors hover:bg-row-hover ${
-        isTopZone(row.position) ? 'border-l-[3px] border-l-accent' : ''
-      }`}
-    >
-      <span className="text-sm font-bold text-text-muted">{row.position}</span>
-      <span className="flex min-w-0 items-center gap-2.5 text-sm font-semibold">
-        <TeamCrest
-          crestUrl={row.team.crest_url}
-          name={row.team.name}
-          className="h-5 w-5 shrink-0 bg-white text-[9px]"
-          textColor="text-bg"
-          decorative
-        />
-        <span className="truncate">{row.team.name}</span>
-      </span>
-      <span className="text-center text-sm text-text-secondary">{row.played}</span>
-      <span className="text-center text-sm text-text-secondary">{row.won}</span>
-      <span className="text-center text-sm text-text-secondary">{row.drawn}</span>
-      <span className="text-center text-sm text-text-secondary">{row.lost}</span>
-      <span className="text-center text-sm font-semibold">
-        {formatGoalDifference(row.goal_difference)}
-      </span>
-      <span className="text-center font-display text-[15px] font-bold text-accent">
-        {row.points}
-      </span>
-      {/* "Forma" has no data source in the standings response (only the
-          team-profile endpoint derives form, and Equipo isn't built yet) —
-          shown as "N/D" rather than fabricated, same precedent as Home's
-          Posesión/Tiros quick stats. */}
-      <span className="text-sm text-text-muted">N/D</span>
-    </button>
-  )
+  return null
 }
 
 /** "Partidos" row: same status/score/teams layout as Home's live strip. */
@@ -66,7 +43,7 @@ function FixtureRow({ match }: { match: MatchListItem }) {
       type="button"
       onClick={() => navigate(`/partido/${match.id}`)}
       aria-label={`Ver partido ${match.home_team.name} vs ${match.away_team.name}`}
-      className="grid grid-cols-[70px_1fr_auto] items-center gap-4 bg-panel-alt px-6 py-4 text-left transition-colors hover:bg-row-hover"
+      className="grid w-full grid-cols-[70px_1fr_auto] items-center gap-4 bg-panel-alt px-6 py-4 text-left transition-colors hover:bg-row-hover"
     >
       <span className={`text-xs font-bold uppercase tracking-[0.04em] ${statusLabel(match).className}`}>
         {statusLabel(match).text}
@@ -77,7 +54,7 @@ function FixtureRow({ match }: { match: MatchListItem }) {
             <TeamCrest
               crestUrl={match.home_team.crest_url}
               name={match.home_team.name}
-              className="h-5 w-5 shrink-0 bg-white text-[9px]"
+              className="h-7 w-7 "
               textColor="text-bg"
               decorative
             />
@@ -90,7 +67,7 @@ function FixtureRow({ match }: { match: MatchListItem }) {
             <TeamCrest
               crestUrl={match.away_team.crest_url}
               name={match.away_team.name}
-              className="h-5 w-5 shrink-0 bg-white text-[9px]"
+              className="h-7 w-7"
               textColor="text-bg"
               decorative
             />
@@ -106,24 +83,18 @@ function FixtureRow({ match }: { match: MatchListItem }) {
   )
 }
 
-/** Jornada filter pill, mirroring the Tabs/TrendFilter pill pattern. */
-function jornadaPillClasses(active: boolean): string {
-  return `shrink-0 whitespace-nowrap rounded-pill border px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.04em] transition-colors ${
-    active
-      ? 'border-accent bg-accent text-bg'
-      : 'border-border-subtle text-text-secondary hover:border-border-strong hover:text-text-primary'
-  }`
-}
-
 export function TablaPage() {
   const { leagueId: leagueIdParam } = useParams<{ leagueId: string }>()
   const leagueId = leagueIdParam ? Number(leagueIdParam) : null
   const [seasonOverride, setSeasonOverride] = useState<number | null>(null)
   const [matchday, setMatchday] = useState<number | null>(null)
+  const matchdayInitialized = useRef(false)
 
+  const navigate = useNavigate()
   const leaguesQuery = useLeaguesQuery()
   const leagues = useMemo(() => leaguesQuery.data?.results ?? [], [leaguesQuery.data])
   const league = leagues.find((l) => l.id === leagueId) ?? null
+  const competitionGroups = useMemo(() => groupCompetitionsByCountry(leagues), [leagues])
 
   const seasonsQuery = useSeasonsQuery(leagueId)
   const seasons = seasonsQuery.data ?? []
@@ -143,10 +114,69 @@ export function TablaPage() {
   const matchesQuery = useMatchesQuery({
     competition: leagueId ?? undefined,
     season: season ?? undefined,
-    matchday: matchday ?? undefined,
-    pageSize: 100,
+    pageSize: 1000,
     enabled: fixturesEnabled,
   })
+
+  // All season fixtures are fetched once so the jornada filter is applied
+  // client-side and the "current" jornada can be derived from kickoff dates.
+  const allFixtures = matchesQuery.data?.results ?? []
+
+  // Preselect the jornada that corresponds to today's date (the next jornada
+  // with matches still to be played) once the fixtures load, and re-derive it
+  // whenever the competition or season changes.
+  useEffect(() => {
+    matchdayInitialized.current = false
+    setMatchday(null)
+  }, [leagueId, season])
+
+  // Switching competition via the filter must not carry over a season picked
+  // for the previous league (that season may not exist for the new one).
+  useEffect(() => {
+    setSeasonOverride(null)
+  }, [leagueId])
+
+  useEffect(() => {
+    if (matchdayInitialized.current || matchesQuery.isLoading) return
+    const current = findCurrentMatchday(allFixtures, new Date())
+    if (current !== null && matchdays.includes(current)) {
+      setMatchday(current)
+    }
+    matchdayInitialized.current = true
+  }, [allFixtures, matchdays, matchesQuery.isLoading])
+
+  const filteredFixtures = useMemo(
+    () =>
+      allFixtures
+        .filter((m) => m.matchday === matchday)
+        .sort((a, b) => +new Date(a.utc_date) - +new Date(b.utc_date)),
+    [allFixtures, matchday],
+  )
+
+  // Grouping used for the "Todas las jornadas" view: one card per jornada,
+  // ascending, with matchday-less matches at the end.
+  const fixturesByMatchday = useMemo(() => {
+    const groups = new Map<number, MatchListItem[]>()
+    const orphans: MatchListItem[] = []
+    for (const m of allFixtures) {
+      if (m.matchday === null) {
+        orphans.push(m)
+        continue
+      }
+      const group = groups.get(m.matchday)
+      if (group) group.push(m)
+      else groups.set(m.matchday, [m])
+    }
+    const byDate = (a: MatchListItem, b: MatchListItem) =>
+      +new Date(a.utc_date) - +new Date(b.utc_date)
+    orphans.sort(byDate)
+    for (const group of groups.values()) group.sort(byDate)
+    const entries: Array<[number | null, MatchListItem[]]> = [...groups.entries()].sort(
+      ([a], [b]) => a - b,
+    )
+    if (orphans.length > 0) entries.push([null, orphans])
+    return entries
+  }, [allFixtures])
 
   const isLoading =
     leaguesQuery.isLoading || seasonsQuery.isLoading || (season !== null && standingsQuery.isLoading)
@@ -188,7 +218,6 @@ export function TablaPage() {
   }
 
   const rows = standingsQuery.data ?? []
-  const matches = matchesQuery.data?.results ?? []
 
   return (
     <div className="mx-auto w-full max-w-[90rem] px-6 py-10 sm:px-10 sm:py-14">
@@ -226,6 +255,25 @@ export function TablaPage() {
               </div>
             )}
 
+            {competitionGroups.length > 0 && (
+              <select
+                aria-label="Competición"
+                value={leagueId ?? ''}
+                onChange={(e) => navigate(`/tabla/${e.target.value}`)}
+                className="rounded-pill border border-border-strong bg-panel px-4 py-2.5 text-sm text-text-primary outline-none"
+              >
+                {competitionGroups.map((group) => (
+                  <optgroup key={group.country} label={group.country}>
+                    {group.competitions.map((competition) => (
+                      <option key={competition.id} value={competition.id}>
+                        {competition.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+            )}
+
             {seasons.length > 0 && (
               <select
                 aria-label="Temporada"
@@ -256,31 +304,7 @@ export function TablaPage() {
           {rows.length === 0 ? (
             <p className="text-sm text-text-secondary">Todavía no hay tabla de posiciones.</p>
           ) : (
-            <>
-              <div className="overflow-hidden rounded-card border border-border-subtle">
-                <div
-                  className={`grid ${GRID_COLS} gap-2 bg-panel px-5 py-3.5 text-[11px] font-bold uppercase tracking-[0.04em] text-text-muted`}
-                >
-                  <span>#</span>
-                  <span>Equipo</span>
-                  <span className="text-center">PJ</span>
-                  <span className="text-center">G</span>
-                  <span className="text-center">E</span>
-                  <span className="text-center">P</span>
-                  <span className="text-center">DG</span>
-                  <span className="text-center">Pts</span>
-                  <span>Forma</span>
-                </div>
-                {rows.map((row) => (
-                  <StandingsRow key={row.team_id} row={row} />
-                ))}
-              </div>
-
-              <div className="mt-5 flex items-center gap-2 text-[11px] text-text-muted">
-                <span className="h-2.5 w-2.5 rounded-sm bg-accent" />
-                Zona de Champions League
-              </div>
-            </>
+            <StandingsTable rows={rows} />
           )}
         </section>
 
@@ -295,45 +319,71 @@ export function TablaPage() {
           </div>
 
           {matchdays.length > 0 && (
-            <div
-              role="group"
-              aria-label="Jornada"
-              className="scrollbar-theme -mx-1 mb-5 flex gap-2 overflow-x-auto px-1 pb-1"
-            >
-              <button
-                type="button"
-                aria-pressed={matchday === null}
-                onClick={() => setMatchday(null)}
-                className={jornadaPillClasses(matchday === null)}
+            <div className="mb-5 flex items-center gap-3">
+              <label
+                htmlFor="jornada-select"
+                className="shrink-0 text-[11px] font-bold uppercase tracking-[0.04em] text-text-muted"
               >
-                Todas
-              </button>
-              {matchdays.map((md) => (
-                <button
-                  key={md}
-                  type="button"
-                  aria-pressed={matchday === md}
-                  onClick={() => setMatchday(md)}
-                  className={jornadaPillClasses(matchday === md)}
-                >
-                  J{md}
-                </button>
-              ))}
+                Jornada
+              </label>
+              <select
+                id="jornada-select"
+                aria-label="Jornada"
+                value={matchday ?? ''}
+                onChange={(e) =>
+                  setMatchday(e.target.value === '' ? null : Number(e.target.value))
+                }
+                className="w-full rounded-pill border border-border-strong bg-panel px-4 py-2.5 text-sm text-text-primary outline-none"
+              >
+                <option value="">Todas las jornadas</option>
+                {matchdays.map((md) => (
+                  <option key={md} value={md}>
+                    Jornada {md}
+                  </option>
+                ))}
+              </select>
             </div>
           )}
 
           {matchesQuery.isLoading && <p className="text-sm text-text-secondary">Cargando partidos…</p>}
           {matchesQuery.isError && <p className="text-sm text-loss">No se pudieron cargar los partidos.</p>}
-          {matchesQuery.isSuccess && matches.length === 0 && (
+          {matchesQuery.isSuccess && allFixtures.length === 0 && (
             <p className="text-sm text-text-secondary">No hay partidos para esta selección.</p>
           )}
-          {matchesQuery.isSuccess && matches.length > 0 && (
-            <div className="flex flex-col gap-px overflow-hidden rounded-card border border-border-subtle bg-border-subtle">
-              {matches.map((match) => (
-                <FixtureRow key={match.id} match={match} />
-              ))}
-            </div>
-          )}
+          {matchesQuery.isSuccess &&
+            allFixtures.length > 0 &&
+            (matchday !== null ? (
+              filteredFixtures.length === 0 ? (
+                <p className="text-sm text-text-secondary">
+                  No hay partidos en esta jornada.
+                </p>
+              ) : (
+                <div className="overflow-x-auto rounded-card border border-border-subtle">
+                  <div className="flex min-w-[380px] flex-col gap-px bg-border-subtle">
+                    {filteredFixtures.map((match) => (
+                      <FixtureRow key={match.id} match={match} />
+                    ))}
+                  </div>
+                </div>
+              )
+            ) : (
+              <div className="flex flex-col gap-5">
+                {fixturesByMatchday.map(([md, group]) => (
+                  <div key={md ?? 'sin-jornada'}>
+                    <h3 className="mb-2 px-1 text-[11px] font-bold uppercase tracking-[0.08em] text-text-muted">
+                      {md !== null ? `Jornada ${md}` : 'Sin jornada'}
+                    </h3>
+                    <div className="overflow-x-auto rounded-card border border-border-subtle">
+                      <div className="flex min-w-[380px] flex-col gap-px bg-border-subtle">
+                        {group.map((match) => (
+                          <FixtureRow key={match.id} match={match} />
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ))}
         </section>
       </div>
     </div>
