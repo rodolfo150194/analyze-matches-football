@@ -392,53 +392,59 @@ def calculate_standings(competition, season):
     """
     from predictions.models import TeamStats
 
-    # Get all finished matches for this competition and season
+    # All matches of this competition+season (any status): used both to
+    # collect every participating team and, once filtered to FINISHED with
+    # scores, to tally the standings.
     matches = Match.objects.filter(
         competition=competition,
         season=season,
-        status='FINISHED'
     ).select_related('home_team', 'away_team')
 
+    # TeamStats for the season, fetched once and reused both to collect any
+    # extra teams and to attach the per-team stats payload below.
+    team_stats_objs = {
+        ts.team_id: ts for ts in TeamStats.objects.filter(
+            competition=competition,
+            season=season,
+        ).select_related('team')
+    }
+
+    # Every team that belongs to the competition+season: participants of any
+    # scheduled/finished match plus TeamStats rows. Teams that haven't played
+    # a FINISHED match yet get a zeroed row, so the table shows the full
+    # field early in a season instead of only the teams that have points.
+    teams = {}
+    for match in matches:
+        teams.setdefault(match.home_team_id, match.home_team)
+        teams.setdefault(match.away_team_id, match.away_team)
+    for team_id, ts in team_stats_objs.items():
+        teams.setdefault(team_id, ts.team)
+
     # Dictionary to store team stats
-    teams_stats = {}
+    teams_stats = {
+        team_id: {
+            'team': team,
+            'team_id': team_id,
+            'played': 0,
+            'won': 0,
+            'drawn': 0,
+            'lost': 0,
+            'goals_for': 0,
+            'goals_against': 0,
+            'goal_difference': 0,
+            'points': 0,
+        }
+        for team_id, team in teams.items()
+    }
 
     for match in matches:
-        # Skip if scores are missing
-        if match.home_score is None or match.away_score is None:
+        # Only finished matches with scores count towards the table
+        if match.status != 'FINISHED' or match.home_score is None or match.away_score is None:
             continue
 
-        # Initialize teams if not exists
-        if match.home_team.id not in teams_stats:
-            teams_stats[match.home_team.id] = {
-                'team': match.home_team,
-                'team_id': match.home_team.id,
-                'played': 0,
-                'won': 0,
-                'drawn': 0,
-                'lost': 0,
-                'goals_for': 0,
-                'goals_against': 0,
-                'goal_difference': 0,
-                'points': 0,
-            }
-
-        if match.away_team.id not in teams_stats:
-            teams_stats[match.away_team.id] = {
-                'team': match.away_team,
-                'team_id': match.away_team.id,
-                'played': 0,
-                'won': 0,
-                'drawn': 0,
-                'lost': 0,
-                'goals_for': 0,
-                'goals_against': 0,
-                'goal_difference': 0,
-                'points': 0,
-            }
-
         # Update stats
-        home_stats = teams_stats[match.home_team.id]
-        away_stats = teams_stats[match.away_team.id]
+        home_stats = teams_stats[match.home_team_id]
+        away_stats = teams_stats[match.away_team_id]
 
         home_stats['played'] += 1
         away_stats['played'] += 1
@@ -466,14 +472,6 @@ def calculate_standings(competition, season):
         # Update goal difference
         home_stats['goal_difference'] = home_stats['goals_for'] - home_stats['goals_against']
         away_stats['goal_difference'] = away_stats['goals_for'] - away_stats['goals_against']
-
-    # Get TeamStats for additional info
-    team_stats_objs = {
-        ts.team_id: ts for ts in TeamStats.objects.filter(
-            competition=competition,
-            season=season
-        ).select_related('team')
-    }
 
     # Add TeamStats data to each team
     for team_id, stats in teams_stats.items():
@@ -504,11 +502,15 @@ def calculate_standings(competition, season):
         else:
             stats['team_stats'] = None
 
-    # Convert to list and sort by points, then goal difference, then goals scored
+    # Convert to list and sort by points, then goal difference, then goals
+    # scored, then name (deterministic tiebreak so unplayed teams -- all 0s --
+    # line up alphabetically instead of in dict/insertion order).
     standings_list = list(teams_stats.values())
     standings_list.sort(
-        key=lambda x: (x['points'], x['goal_difference'], x['goals_for']),
-        reverse=True
+        key=lambda x: (
+            -x['points'], -x['goal_difference'], -x['goals_for'],
+            x['team'].name.lower(),
+        ),
     )
 
     # Add position
