@@ -4747,3 +4747,24 @@ class RunFullSyncCommandTest(TestCase):
         self.assertEqual(job.status, 'completed')
         m.assert_called()
 
+
+class HealthCheckTests(TestCase):
+    """`/health/` must not leak DEBUG/ALLOWED_HOSTS config (secure-sync-endpoint)."""
+
+    def test_response_keys_are_exactly_status_and_host_header(self):
+        response = self.client.get('/health/')
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(set(data.keys()), {'status', 'host_header'})
+
+    def test_status_is_healthy(self):
+        response = self.client.get('/health/')
+
+        self.assertEqual(response.json()['status'], 'healthy')
+
+    def test_host_header_echoes_request_host(self):
+        response = self.client.get('/health/', HTTP_HOST='example-test-host.local')
+
+        self.assertEqual(response.json()['host_header'], 'example-test-host.local')
+
