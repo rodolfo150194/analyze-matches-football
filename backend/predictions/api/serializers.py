@@ -14,7 +14,7 @@ from rest_framework import serializers
 from predictions.api.services import _fixture_context, _result_letter
 from predictions.api_football import APIFootball
 from predictions.models import (
-    Competition, HeadToHead, ImportJob, Match, MatchIncident, MatchInjury, MatchOdds, MatchOddsApiFootball,
+    Competition, HeadToHead, Match, MatchIncident, MatchInjury, MatchOdds, MatchOddsApiFootball,
     MatchPlayerStats, Player, PlayerStats, Prediction, Team, TeamStats,
 )
 
@@ -691,20 +691,3 @@ class ValueBetSerializer(serializers.Serializer):
     # line is the bookmaker's actual offered line when it differs.
     line = serializers.FloatField(allow_null=True)
     model_line = serializers.FloatField(allow_null=True)
-
-class SyncJobSerializer(serializers.ModelSerializer):
-    """Public view of an `ImportJob` for the sync console (sdd/data-sync-button).
-
-    Read-only: jobs are created server-side by `POST /api/sync/start/` and
-    mutated by the `run_full_sync` command, never by the client. `logs` is the
-    full accumulated text; the frontend renders its tail with auto-scroll.
-    """
-
-    class Meta:
-        model = ImportJob
-        fields = (
-            'id', 'status', 'created_at', 'started_at', 'completed_at',
-            'competitions', 'seasons', 'progress_percentage', 'current_step',
-            'cancel_requested', 'error_message', 'logs',
-        )
-        read_only_fields = fields

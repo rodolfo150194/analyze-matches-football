@@ -8,7 +8,6 @@ endpoint is added in batch A5.
 
 import json
 from datetime import date, datetime, timedelta
-import subprocess
 from unittest import mock
 
 from django.db import connection
@@ -23,18 +22,30 @@ from predictions.api.services import (
     _stat_markets, _standing_context, _team_recent_pool, refresh_team_trends,
 )
 from predictions.models import (
-    Coach, Competition, HeadToHead, ImportJob, Match, MatchIncident, MatchInjury, MatchOdds,
+    Coach, Competition, HeadToHead, Match, MatchIncident, MatchInjury, MatchOdds,
     MatchOddsApiFootball, MatchPlayerStats, Player, PlayerStats, Prediction, Standing, Team,
     TeamStats, TeamTrend,
 )
 from predictions.views import calculate_standings
-from predictions.api.views import run_sync_worker as real_run_sync_worker
 
 
 class ApiRootTests(APITestCase):
     def test_api_root_is_reachable(self):
         response = self.client.get('/api/')
         self.assertEqual(response.status_code, 200)
+
+
+class SyncEndpointRemovedTests(APITestCase):
+    """The unauthenticated manual-sync trigger was removed (secure-sync-endpoint)."""
+
+    def test_start_endpoint_returns_404(self):
+        response = self.client.post('/api/sync/start/')
+        self.assertEqual(response.status_code, 404)
+
+    def test_sync_route_not_registered(self):
+        from django.urls import NoReverseMatch, reverse
+        with self.assertRaises(NoReverseMatch):
+            reverse('sync-start')
 
 
 class LeaguesListTests(APITestCase):
@@ -4108,222 +4119,3 @@ class TeamPlayerStatsTests(APITestCase):
 
         self.assertEqual(len(small_queries.captured_queries), len(large_queries.captured_queries))
 
-class SyncJobApiTests(APITestCase):
-    """Manual data-sync button endpoints (sdd/data-sync-button).
-
-    The worker thread is mocked so tests never hit the network; the command's
-    own behavior is covered in predictions/tests.py.
-    """
-
-    def setUp(self):
-        self.patcher = mock.patch('predictions.api.views.run_sync_worker')
-        self.mock_worker = self.patcher.start()
-        self.addCleanup(self.patcher.stop)
-
-    def test_start_creates_job_and_spawns_worker(self):
-        response = self.client.post('/api/sync/start/')
-
-        self.assertEqual(response.status_code, 201)
-        data = response.json()
-        self.assertEqual(data['status'], 'pending')
-        self.assertIn('seasons', data)
-        self.assertIn('progress_percentage', data)
-        self.assertIn('logs', data)
-        self.assertEqual(data['logs'], '')
-
-        job = ImportJob.objects.get(pk=data['id'])
-        self.assertEqual(job.seasons, data['seasons'])
-        self.mock_worker.assert_called_once_with(job.pk)
-
-    def test_retrieve_returns_job_payload(self):
-        job = ImportJob.objects.create(seasons='2024,2025', competitions='PL')
-        ImportJob.objects.filter(pk=job.pk).update(
-            status='running', progress_percentage=40, current_step='sync_scheduled --season 2024',
-            logs='line1\nline2',
-        )
-        job.refresh_from_db()
-
-        response = self.client.get(f'/api/sync/{job.pk}/')
-
-        self.assertEqual(response.status_code, 200)
-        data = response.json()
-        self.assertEqual(data['status'], 'running')
-        self.assertEqual(data['progress_percentage'], 40)
-        self.assertEqual(data['current_step'], 'sync_scheduled --season 2024')
-        self.assertEqual(data['logs'], 'line1\nline2')
-        self.assertEqual(data['seasons'], '2024,2025')
-
-    def test_retrieve_unknown_job_404(self):
-        response = self.client.get('/api/sync/999999/')
-        self.assertEqual(response.status_code, 404)
-
-    def test_cancel_sets_flag_on_running_job(self):
-        job = ImportJob.objects.create(seasons='2024', status='running')
-
-        response = self.client.post(f'/api/sync/{job.pk}/cancel/')
-
-        self.assertEqual(response.status_code, 200)
-        job.refresh_from_db()
-        self.assertTrue(job.cancel_requested)
-        self.assertEqual(response.json()['cancel_requested'], True)
-
-    def test_cancel_is_noop_on_completed_job(self):
-        job = ImportJob.objects.create(seasons='2024', status='completed')
-
-        response = self.client.post(f'/api/sync/{job.pk}/cancel/')
-
-        self.assertEqual(response.status_code, 200)
-        job.refresh_from_db()
-        self.assertFalse(job.cancel_requested)
-
-    def test_cancel_terminates_worker_and_finalizes_job(self):
-        # Regression: the flag alone is only honored between phases, so a long
-        # API-Football phase never stopped. Cancel must terminate the worker
-        # subprocess AND finalize the job (the killed process can't run its
-        # own cleanup after terminate()).
-        job = ImportJob.objects.create(seasons='2024', status='running')
-        fake_proc = mock.Mock()
-        fake_proc.poll.return_value = None
-        from predictions.api.views import _SYNC_PROCESSES
-        _SYNC_PROCESSES[job.pk] = fake_proc
-        try:
-            response = self.client.post(f'/api/sync/{job.pk}/cancel/')
-        finally:
-            _SYNC_PROCESSES.pop(job.pk, None)
-
-        self.assertEqual(response.status_code, 200)
-        fake_proc.terminate.assert_called_once()
-        job.refresh_from_db()
-        self.assertEqual(job.status, 'cancelled')
-        self.assertTrue(job.cancel_requested)
-        self.assertIsNotNone(job.completed_at)
-        self.assertIn('Cancelado por el usuario', job.logs)
-
-    def test_start_rejects_overlapping_job_with_409(self):
-        ImportJob.objects.create(seasons='2024', status='running')
-
-        response = self.client.post('/api/sync/start/')
-
-        self.assertEqual(response.status_code, 409)
-        self.assertEqual(response.json()['status'], 'running')
-        self.assertEqual(ImportJob.objects.filter(status='running').count(), 1)
-        self.mock_worker.assert_not_called()
-
-    def test_start_reclaims_stale_job_whose_worker_never_started(self):
-        # Regression: a dev-server reload killed the worker before it set
-        # started_at, leaving the job `running` forever and 409-blocking every
-        # new sync. start() must finalize it as failed and create a fresh job.
-        stale = ImportJob.objects.create(seasons='2024', status='running')
-        ImportJob.objects.filter(pk=stale.pk).update(
-            created_at=timezone.now() - timedelta(minutes=10),
-        )
-        stale.refresh_from_db()
-
-        response = self.client.post('/api/sync/start/')
-
-        self.assertEqual(response.status_code, 201)
-        data = response.json()
-        self.assertNotEqual(data['id'], stale.pk)
-        stale.refresh_from_db()
-        self.assertEqual(stale.status, 'failed')
-        self.assertIn('no llegó a iniciarse', stale.error_message)
-        self.assertIsNotNone(stale.completed_at)
-        self.assertEqual(ImportJob.objects.filter(status='running').count(), 0)
-        self.mock_worker.assert_called_once_with(data['id'])
-
-    def test_start_keeps_409_for_job_with_live_worker(self):
-        # A genuinely-running job (subprocess alive in _SYNC_PROCESSES) still
-        # 409s even if started_at is momentarily unset (worker still booting).
-        job = ImportJob.objects.create(seasons='2024', status='running')
-        fake_proc = mock.Mock()
-        fake_proc.poll.return_value = None
-        from predictions.api.views import _SYNC_PROCESSES
-        _SYNC_PROCESSES[job.pk] = fake_proc
-        try:
-            response = self.client.post('/api/sync/start/')
-        finally:
-            _SYNC_PROCESSES.pop(job.pk, None)
-
-        self.assertEqual(response.status_code, 409)
-        self.mock_worker.assert_not_called()
-
-    def test_start_keeps_409_for_recent_job_without_started_at(self):
-        # Within the grace period, a job whose worker hasn't set started_at yet
-        # (subprocess still booting Django) must NOT be reclaimed.
-        ImportJob.objects.create(seasons='2024', status='running')
-
-        response = self.client.post('/api/sync/start/')
-
-        self.assertEqual(response.status_code, 409)
-        self.assertEqual(ImportJob.objects.filter(status='running').count(), 1)
-        self.mock_worker.assert_not_called()
-
-    def test_retrieve_reclaims_stale_job(self):
-        # The dock polls GET /api/sync/{id}/; a zombie job must self-heal there
-        # so the dock shows the error and the start button re-enables.
-        stale = ImportJob.objects.create(seasons='2024', status='running')
-        ImportJob.objects.filter(pk=stale.pk).update(
-            created_at=timezone.now() - timedelta(minutes=10),
-        )
-        stale.refresh_from_db()
-
-        response = self.client.get(f'/api/sync/{stale.pk}/')
-
-        self.assertEqual(response.status_code, 200)
-        data = response.json()
-        self.assertEqual(data['status'], 'failed')
-        self.assertIn('no llegó a iniciarse', data['error_message'])
-        stale.refresh_from_db()
-        self.assertEqual(stale.status, 'failed')
-
-    def test_retrieve_keeps_recent_job_running(self):
-        # A fresh job (within grace) stays running on poll: no false reclaim
-        # while the worker is still booting.
-        job = ImportJob.objects.create(seasons='2024', status='running')
-
-        response = self.client.get(f'/api/sync/{job.pk}/')
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()['status'], 'running')
-        job.refresh_from_db()
-        self.assertEqual(job.status, 'running')
-
-    def test_start_keeps_409_for_booted_job_without_live_worker(self):
-        # Documented limitation (see _is_stale_active_job): a job whose worker
-        # DID set started_at is never auto-reclaimed, even if its process looks
-        # gone -- after a dev-server reload the in-process dict is wiped while
-        # a detached worker may still be alive. Locks in the conservative
-        # behavior so it can't silently regress into false reclaims.
-        job = ImportJob.objects.create(seasons='2024', status='running')
-        ImportJob.objects.filter(pk=job.pk).update(
-            started_at=timezone.now() - timedelta(minutes=10),
-        )
-        job.refresh_from_db()
-
-        response = self.client.post('/api/sync/start/')
-
-        self.assertEqual(response.status_code, 409)
-        self.assertEqual(response.json()['id'], job.pk)
-        self.mock_worker.assert_not_called()
-
-    def test_run_sync_worker_spawns_detached_subprocess(self):
-        # The worker runs `run_full_sync` as a detached subprocess (like
-        # sync_up_to_date_worker.ps1) so `cancel` can terminate it mid-phase.
-        # Uses the module-level real function: setUp patches views.run_sync_worker
-        # with a MagicMock, which a local import would capture.
-        with mock.patch('predictions.api.views.subprocess.Popen') as popen:
-            real_run_sync_worker(42)
-
-        popen.assert_called_once()
-        args = popen.call_args[0][0]
-        self.assertIn('run_full_sync', args)
-        self.assertIn('--job-id', args)
-        self.assertIn('42', args)
-        self.assertEqual(popen.call_args[1]['stdout'], subprocess.DEVNULL)
-
-    def test_default_seasons_include_current_year(self):
-        with mock.patch('predictions.api.views._default_sync_seasons') as m:
-            m.return_value = [2026]
-            response = self.client.post('/api/sync/start/')
-        self.assertEqual(response.status_code, 201)
-        self.assertEqual(response.json()['seasons'], '2026')

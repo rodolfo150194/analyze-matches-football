@@ -19,13 +19,16 @@ between phases only. A phase exception is logged and the flow continues; the
 command itself never raises (the job ends `failed` with `error_message` only on
 unexpected orchestration errors).
 
-DO NOT call directly with a real job id unless you intend to start the flow:
-create the ImportJob first via `POST /api/sync/start/` (or manage.py shell).
+Run manually on the server (e.g. via SSH) with no `--job-id` to update
+everything: the command creates its own `ImportJob` using the default
+sync seasons. Pass `--job-id` only to resume/track a job created elsewhere
+(e.g. manage.py shell).
 """
 
 import contextlib
 import traceback
 
+from django.conf import settings
 from django.core.management import call_command
 from django.core.management.base import BaseCommand
 from django.utils import timezone
@@ -34,11 +37,37 @@ from predictions.management.commands.run_import_job import LogCapturingStringIO
 from predictions.models import ImportJob
 
 
+def _default_sync_seasons():
+    """Seasons for a fresh full-sync job (secure-sync-endpoint, ADR-4).
+
+    Mirrors `sync_up_to_date_worker.ps1`: `settings.SYNC_SEASON` may be a
+    comma-separated list (e.g. "2025,2026"), and the current year is always
+    included when it differs, so "update everything" actually covers every
+    season the sync supports -- not just the configured one. Falls back to
+    the current year when SYNC_SEASON is unset/invalid.
+    """
+    now_year = timezone.now().year
+    seasons = []
+    configured = getattr(settings, 'SYNC_SEASON', None)
+    if configured:
+        for chunk in str(configured).split(','):
+            chunk = chunk.strip()
+            try:
+                season = int(chunk)
+            except (TypeError, ValueError):
+                continue
+            if season not in seasons:
+                seasons.append(season)
+    if now_year not in seasons:
+        seasons.append(now_year)
+    return sorted(seasons)
+
+
 class Command(BaseCommand):
     help = 'Internal: run the complete data-update flow for an ImportJob (sync_scheduled + complement_sofascore + calculate_stats)'
 
     def add_arguments(self, parser):
-        parser.add_argument('--job-id', type=int, required=True)
+        parser.add_argument('--job-id', type=int, required=False, default=None)
 
     def _resolve_seasons(self, job):
         """Seasons stored on the job as CSV, deduplicated, ascending."""
@@ -79,7 +108,14 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         job_id = options['job_id']
-        job = ImportJob.objects.get(pk=job_id)
+        if job_id is None:
+            seasons = _default_sync_seasons()
+            job = ImportJob.objects.create(
+                competitions='',
+                seasons=','.join(str(s) for s in seasons),
+            )
+        else:
+            job = ImportJob.objects.get(pk=job_id)
 
         job.status = 'running'
         job.started_at = timezone.now()

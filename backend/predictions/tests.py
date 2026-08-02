@@ -4729,3 +4729,21 @@ class RunFullSyncCommandTest(TestCase):
         finally:
             stream.running = False
             stream.close()
+
+    def test_omitting_job_id_creates_job_via_default_seasons(self):
+        # ADR-4 (secure-sync-endpoint): with the API trigger gone, an operator
+        # running this command by hand must not need a pre-existing job id.
+        from predictions.management.commands.run_full_sync import _default_sync_seasons
+
+        self.assertEqual(ImportJob.objects.count(), 0)
+
+        with mock.patch('predictions.management.commands.run_full_sync.call_command') as m:
+            call_command('run_full_sync')
+
+        self.assertEqual(ImportJob.objects.count(), 1)
+        job = ImportJob.objects.get()
+        expected_seasons = ','.join(str(s) for s in _default_sync_seasons())
+        self.assertEqual(job.seasons, expected_seasons)
+        self.assertEqual(job.status, 'completed')
+        m.assert_called()
+
