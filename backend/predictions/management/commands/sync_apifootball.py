@@ -79,6 +79,17 @@ from predictions.models import ApiFootballSyncState, Coach, Competition, HeadToH
 # sync lo alcanza a pedir dentro de esta ventana.
 ODDS_FINISHED_LOOKBACK_DAYS = 3
 
+# Bookmakers publican cuotas cerca del kickoff, no meses antes: el primer
+# intento de odds para un SCHEDULED lejano suele volver vacio (odds_data
+# None) y, sin retry, ese partido queda marcado "sincronizado" para siempre
+# sin cuotas reales (visto en produccion 2026-08-02: 3958/3960 SCHEDULED
+# con odds_synced_at pero solo 44 con odds_data). Mismo patron TTL que
+# INJURIES_LOOKAHEAD_DAYS/INJURIES_REFRESH_TTL_HOURS: reintentar solo
+# dentro de esta ventana antes del kickoff, para no quemar quota en
+# fixtures lejanos que todavia no tienen chance real de tener cuotas.
+ODDS_LOOKAHEAD_DAYS = 3
+ODDS_REFRESH_TTL_HOURS = 6
+
 # `injuries` (sdd/match-injuries-panel design D2): unlike `odds`, FINISHED
 # matches are already covered by `run_detail`'s per-match
 # get_fixture_injuries call, so this action is scoped to SCHEDULED fixtures
@@ -809,20 +820,41 @@ class Command(BaseCommand):
         return data; SCHEDULED/TIMED/IN_PLAY and recently-FINISHED matches
         are unaffected.
 
+        A never-synced match is always attempted regardless of distance to
+        kickoff (unchanged). But bookmakers only publish odds close to
+        kickoff, so that first attempt often comes back empty
+        (`odds_data=None`) while the match is still months out -- without a
+        retry, it stays marked "synced" forever with no real odds. So a
+        SCHEDULED/IN_PLAY match whose last attempt was empty is retried on
+        an `ODDS_REFRESH_TTL_HOURS` cadence, but only once it's within
+        `ODDS_LOOKAHEAD_DAYS` of kickoff (same bounded-retry shape as
+        `run_injuries`), so far-future fixtures aren't re-attempted every
+        tick for no chance of new data.
+
         DailyQuotaExhausted is caught per-match (one request per match, same
         risk profile as `team_stats`) and stops the whole run cleanly,
         leaving `odds_synced_at` set only on matches actually persisted --
         safe to re-run, already-synced matches are skipped via the same
-        sentinel filter.
+        sentinel/TTL filter.
         """
         for code, competition in self._iter_competitions(competitions):
             for season in seasons:
-                stale_cutoff = timezone.now() - timedelta(days=ODDS_FINISHED_LOOKBACK_DAYS)
+                now = timezone.now()
+                stale_cutoff = now - timedelta(days=ODDS_FINISHED_LOOKBACK_DAYS)
+                lookahead_cutoff = now + timedelta(days=ODDS_LOOKAHEAD_DAYS)
+                retry_cutoff = now - timedelta(hours=ODDS_REFRESH_TTL_HOURS)
                 pending = Match.objects.filter(
                     competition=competition, season=season,
-                    odds_synced_at__isnull=True,
                 ).exclude(
                     status='FINISHED', utc_date__lt=stale_cutoff,
+                ).filter(
+                    Q(odds_synced_at__isnull=True)
+                    | Q(
+                        odds_data__isnull=True,
+                        odds_synced_at__lt=retry_cutoff,
+                        status__in=['SCHEDULED', 'IN_PLAY'],
+                        utc_date__lte=lookahead_cutoff,
+                    )
                 ).order_by('api_id')
                 if matchday is not None:
                     pending = pending.filter(matchday=matchday)
