@@ -40,6 +40,10 @@ export interface TeamStats {
   xg_overperformance: number
   total_xg_for: number
   total_xg_against: number
+  total_corners_for: number
+  total_corners_against: number
+  avg_corners_for: number
+  avg_corners_against: number
   points: number
   goal_difference: number
 }
@@ -76,6 +80,17 @@ export interface TeamCoach {
   tenure_start_date: string | null
 }
 
+/**
+ * The team's competition (from its latest `TeamStats` row), exposed so the
+ * team page can link to its standings: `GET /api/teams/:id/` -> `competition`.
+ * `null` when the team has no stats row.
+ */
+export interface TeamProfileCompetition {
+  id: number
+  name: string
+  code: string
+}
+
 /** A match on the team profile, oriented to the team's own perspective:
  * `team_result` is 'W'/'D'/'L' for FINISHED matches and null for upcoming
  * ones; `is_home` tells the venue. Used by the unified, paginated fixtures
@@ -92,11 +107,11 @@ export interface TeamProfile {
   tla: string
   crest_url: string | null
   team_stats: TeamStats | null
+  competition: TeamProfileCompetition | null
   form: string
   xg_trend: XgTrendItem[]
   upcoming_fixtures: MatchListItem[]
   recent_fixtures: TeamFixtureRow[]
-  squad: SquadPlayer[]
   venue: TeamVenue | null
   coach: TeamCoach | null
 }

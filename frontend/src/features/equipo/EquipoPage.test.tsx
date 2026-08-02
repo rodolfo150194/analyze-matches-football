@@ -7,6 +7,7 @@ import { vi } from 'vitest'
 import { ApiError } from '../../api/client'
 import { apiClient } from '../../api/client'
 import { EquipoPage } from './EquipoPage'
+import type { StandingRow } from '../../api/types'
 import type { SeasonPlayerStats, SquadPlayer, TeamFixtureRow, TeamProfile, TeamStats } from './types'
 
 vi.mock('../../api/client', async () => {
@@ -87,6 +88,10 @@ function makeTeamStats(overrides: Partial<TeamStats> = {}): TeamStats {
     xg_overperformance: 0.12,
     total_xg_for: 55.5,
     total_xg_against: 27.6,
+    total_corners_for: 195,
+    total_corners_against: 110,
+    avg_corners_for: 6.5,
+    avg_corners_against: 3.7,
     points: 61,
     goal_difference: 27,
     ...overrides,
@@ -101,6 +106,7 @@ function makeTeam(overrides: Partial<TeamProfile> = {}): TeamProfile {
     tla: 'LIV',
     crest_url: null,
     team_stats: makeTeamStats(),
+    competition: null,
     form: 'WWDLW',
     xg_trend: [
       { match_id: 3, utc_date: '2026-01-15T00:00:00Z', xg_for: 2.1, xg_against: 0.8 },
@@ -123,7 +129,6 @@ function makeTeam(overrides: Partial<TeamProfile> = {}): TeamProfile {
       },
     ],
     recent_fixtures: [],
-    squad: [],
     venue: null,
     coach: null,
     ...overrides,
@@ -172,6 +177,10 @@ function mockHappyPath(team: TeamProfile, statsRows: SeasonPlayerStats[] = []) {
   mockedApiClient.mockImplementation((path: string) => {
     if (path === `/teams/${team.id}/`) return Promise.resolve(team)
     if (path === `/teams/${team.id}/player-stats/`) return Promise.resolve(statsRows)
+    if (path === `/teams/${team.id}/season-stats/`)
+      return Promise.resolve(team.team_stats ? [team.team_stats] : [])
+    if (team.competition && path === `/leagues/${team.competition.id}/standings/`)
+      return Promise.resolve([])
     return Promise.reject(new Error(`Unexpected path: ${path}`))
   })
 }
@@ -214,14 +223,14 @@ describe('EquipoPage', () => {
     expect(screen.getAllByText('N/D')).toHaveLength(6)
   })
 
-  it('shows N/D for all 4 stat cards when team_stats is null (no current_season configured)', async () => {
+  it('shows N/D for all stat cards when team_stats is null (no current_season configured)', async () => {
     mockHappyPath(makeTeam({ team_stats: null }))
 
     renderEquipoPage()
 
     await screen.findByRole('heading', { name: 'Liverpool' })
-    // 4 stat cards + 4 venue fields (venue: null)
-    expect(screen.getAllByText('N/D')).toHaveLength(8)
+    // 8 team-stats cards + 2 plantel cards + 4 venue fields (venue: null)
+    expect(screen.getAllByText('N/D')).toHaveLength(14)
   })
 
   it('shows real season goals/assists on the stat cards when player-stats resolve', async () => {
@@ -282,36 +291,20 @@ describe('EquipoPage', () => {
     expect(screen.getByText('3V · 1E · 1D')).toBeInTheDocument()
   })
 
-  it('renders one xG trend bar per entry, oldest to newest, with a legend', async () => {
+  it('renders corner averages on the stat cards and in the season panel', async () => {
     mockHappyPath(makeTeam())
 
     renderEquipoPage()
 
     await screen.findByRole('heading', { name: 'Liverpool' })
-    // Scope to the chart card: the season panel and the unified fixtures panel
-    // also render DD/MM-like values (e.g. "15/30" BTTS, "26/07" upcoming date),
-    // so a column-wide query would pick those up too.
-    const chartCard = screen.getByText('A favor').closest('.rounded-card')
-    expect(chartCard).not.toBeNull()
-    // oldest match (01/01) renders before the newest (15/01)
-    const labels = within(chartCard as HTMLElement).getAllByText(/^\d{2}\/\d{2}$/)
-    expect(labels.map((el) => el.textContent)).toEqual(['01/01', '08/01', '15/01'])
-    expect(screen.getByText('A favor')).toBeInTheDocument()
-    expect(screen.getByText('En contra')).toBeInTheDocument()
-  })
-
-  it('renders fewer than 6 xG trend bars without padding', async () => {
-    mockHappyPath(
-      makeTeam({
-        xg_trend: [{ match_id: 1, utc_date: '2026-01-01T00:00:00Z', xg_for: 1.0, xg_against: 0.5 }],
-      }),
-    )
-
-    renderEquipoPage()
-
-    const chartCard = (await screen.findByText('A favor')).closest('.rounded-card')
-    expect(chartCard).not.toBeNull()
-    expect(within(chartCard as HTMLElement).getAllByText(/^\d{2}\/\d{2}$/)).toHaveLength(1)
+    // stat card label + season panel Promedios row
+    expect(screen.getAllByText('Córners a favor').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Córners en contra').length).toBeGreaterThan(0)
+    // avg value appears on the card and in the panel
+    expect(screen.getAllByText('6.5').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('3.7').length).toBeGreaterThan(0)
+    // total row only lives in the Mercados panel
+    expect(screen.getByText('195-110')).toBeInTheDocument()
   })
 
   it('renders upcoming fixtures and navigates to the match page on click', async () => {
@@ -513,12 +506,87 @@ describe('EquipoPage', () => {
 
     expect(await screen.findByRole('heading', { name: 'Temporada 2025' })).toBeInTheDocument()
     expect(screen.getByText('18V / 7E / 5D')).toBeInTheDocument()
-    expect(screen.getByText('61')).toBeInTheDocument() // puntos
-    expect(screen.getByText('27')).toBeInTheDocument() // diferencia de gol
+    expect(screen.getAllByText('61').length).toBeGreaterThan(0) // puntos (card + panel)
+    expect(screen.getAllByText('27').length).toBeGreaterThan(0) // diferencia de gol
     expect(screen.getByText('15/30')).toBeInTheDocument() // ambos marcan
     expect(screen.getByText('Local: 10V-3E-2D')).toBeInTheDocument()
     expect(screen.getByText('Visitante: 8V-4E-3D')).toBeInTheDocument()
     expect(screen.getByText('stats de equipo')).toBeInTheDocument()
+  })
+
+  it('switches the season stats card when a different season is selected', async () => {
+    const stats2024 = makeTeamStats({
+      season: 2024,
+      wins: 10,
+      draws: 5,
+      losses: 5,
+      goals_for: 30,
+      goals_against: 25,
+      avg_xg_for: 1.2,
+      avg_xg_against: 1.1,
+      total_corners_for: 150,
+      total_corners_against: 90,
+      avg_corners_for: 5.0,
+      avg_corners_against: 3.0,
+    })
+    // Profile exposes the newest season (2025); season-stats lists both.
+    mockedApiClient.mockImplementation((path: string) => {
+      if (path === '/teams/7/') return Promise.resolve(makeTeam())
+      if (path === '/teams/7/player-stats/') return Promise.resolve([])
+      if (path === '/teams/7/season-stats/') return Promise.resolve([makeTeamStats(), stats2024])
+      return Promise.reject(new Error(`Unexpected path: ${path}`))
+    })
+    const user = userEvent.setup()
+
+    renderEquipoPage()
+
+    // default = the profile's team_stats season (2025)
+    expect(await screen.findByRole('heading', { name: 'Temporada 2025' })).toBeInTheDocument()
+    expect(screen.getByText('18V / 7E / 5D')).toBeInTheDocument()
+
+    await user.selectOptions(screen.getByRole('combobox', { name: /filtrar por temporada/i }), '2024')
+
+    expect(await screen.findByRole('heading', { name: 'Temporada 2024' })).toBeInTheDocument()
+    expect(screen.getByText('10V / 5E / 5D')).toBeInTheDocument()
+    expect(screen.getByText('150-90')).toBeInTheDocument() // corners total 2024
+  })
+
+  it('filters the season stats card by Local and Visitante', async () => {
+    mockHappyPath(makeTeam())
+    const user = userEvent.setup()
+
+    renderEquipoPage()
+
+    // default = General: season-wide blocks render
+    expect(await screen.findByRole('heading', { name: 'Temporada 2025' })).toBeInTheDocument()
+    expect(screen.getByText('18V / 7E / 5D')).toBeInTheDocument()
+    expect(screen.getByText('Ambos marcan')).toBeInTheDocument()
+    expect(screen.getByText('15/30')).toBeInTheDocument()
+
+    // Local: venue-specific balance replaces season-wide record; xG/corners
+    // blocks (season-only fields) are hidden, never fabricated
+    await user.click(screen.getByRole('button', { name: 'Local' }))
+    expect(screen.getByText('10V / 3E / 2D')).toBeInTheDocument()
+    expect(screen.getByText('32-12')).toBeInTheDocument() // goles local
+    expect(screen.queryByText('18V / 7E / 5D')).not.toBeInTheDocument()
+    expect(screen.queryByText('Ambos marcan')).not.toBeInTheDocument()
+    // "Puntos de forma" lives only in the Promedios block (the top stat cards
+    // keep "xG a favor" visible, so that label can't prove the block is gone)
+    expect(screen.queryByText('Puntos de forma')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Visitante' })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByRole('button', { name: 'Local' })).toHaveAttribute('aria-pressed', 'true')
+
+    // Visitante: away-specific values
+    await user.click(screen.getByRole('button', { name: 'Visitante' }))
+    expect(screen.getByText('8V / 4E / 3D')).toBeInTheDocument()
+    expect(screen.getByText('23-16')).toBeInTheDocument() // goles visita
+    expect(screen.queryByText('10V / 3E / 2D')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Visitante' })).toHaveAttribute('aria-pressed', 'true')
+
+    // back to General restores the season-wide blocks
+    await user.click(screen.getByRole('button', { name: 'General' }))
+    expect(screen.getByText('18V / 7E / 5D')).toBeInTheDocument()
+    expect(screen.getByText('Ambos marcan')).toBeInTheDocument()
   })
 
   it('hides the season performance panel when team_stats is null', async () => {
@@ -529,46 +597,6 @@ describe('EquipoPage', () => {
     await screen.findByRole('heading', { name: 'Liverpool' })
     expect(screen.queryByText('stats de equipo')).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: /Temporada/ })).not.toBeInTheDocument()
-  })
-
-  it('groups the squad by position and filters it via the pills', async () => {
-    mockHappyPath(
-      makeTeam({
-        squad: [
-          makePlayer({ id: 1, name: 'Alisson Becker', short_name: 'Alisson', position: 'GK' }),
-          makePlayer({ id: 2, name: 'Virgil van Dijk', short_name: 'Van Dijk', position: 'DF' }),
-          makePlayer({ id: 3, name: 'Andrew Robertson', short_name: 'Robertson', position: 'DF' }),
-          makePlayer({ id: 10 }),
-        ],
-      }),
-    )
-    const user = userEvent.setup()
-
-    renderEquipoPage()
-
-    expect(await screen.findByRole('heading', { name: /Arqueros/ })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: /Defensores/ })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: /Delanteros/ })).toBeInTheDocument()
-    // no Mediocampistas in the sample squad
-    expect(screen.queryByRole('heading', { name: /Mediocampistas/ })).not.toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: /delanteros · 1/i }))
-
-    expect(screen.queryByRole('heading', { name: /Arqueros/ })).not.toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: /Delanteros/ })).toBeInTheDocument()
-    expect(screen.getByText('Salah')).toBeInTheDocument()
-  })
-
-  it('shows each player season goals on the squad card when player-stats resolve', async () => {
-    mockHappyPath(
-      makeTeam({ squad: [makePlayer()] }),
-      [makeStatsRow({ player: makePlayer(), goals: 18, assists: 9 })],
-    )
-
-    renderEquipoPage()
-
-    // squad card renders the player's season goals with an accessible label
-    expect(await screen.findByLabelText('18 goles en temporada')).toBeInTheDocument()
   })
 
   it('renders SeasonStatsTable under Plantilla with a season label when rows are present', async () => {
@@ -599,6 +627,7 @@ describe('EquipoPage', () => {
     mockedApiClient.mockImplementation((path: string) => {
       if (path === '/teams/7/') return Promise.resolve(makeTeam())
       if (path === '/teams/7/player-stats/') return Promise.reject(new ApiError(500, 'Server Error'))
+      if (path === '/teams/7/season-stats/') return Promise.resolve([])
       return Promise.reject(new Error(`Unexpected path: ${path}`))
     })
 
@@ -639,5 +668,67 @@ describe('EquipoPage', () => {
     await screen.findByRole('heading', { name: 'Liverpool' })
     expect(screen.getByText('Entrenador')).toBeInTheDocument()
     expect(screen.getByText('Sin datos de entrenador')).toBeInTheDocument()
+  })
+
+  it('renders the league standings and highlights the team row', async () => {
+    const standings: StandingRow[] = [
+      {
+        position: 1,
+        team_id: 9,
+        team: { name: 'Arsenal', short_name: 'ARS', tla: 'ARS', crest_url: null },
+        played: 30, won: 20, drawn: 5, lost: 5,
+        goals_for: 60, goals_against: 25, goal_difference: 35, points: 65,
+        team_stats: null,
+      },
+      {
+        position: 2,
+        team_id: 7,
+        team: { name: 'Liverpool', short_name: 'LIV', tla: 'LIV', crest_url: null },
+        played: 30, won: 18, drawn: 7, lost: 5,
+        goals_for: 55, goals_against: 28, goal_difference: 27, points: 61,
+        team_stats: null,
+      },
+    ]
+    mockedApiClient.mockImplementation((path: string) => {
+      if (path === '/teams/7/') {
+        return Promise.resolve(
+          makeTeam({ competition: { id: 1, name: 'Premier League', code: 'PL' } }),
+        )
+      }
+      if (path === '/teams/7/player-stats/') return Promise.resolve([])
+      if (path === '/teams/7/season-stats/')
+        return Promise.resolve([makeTeamStats()])
+      if (path === '/leagues/1/standings/') return Promise.resolve(standings)
+      return Promise.reject(new Error(`Unexpected path: ${path}`))
+    })
+
+    renderEquipoPage()
+
+    expect(
+      await screen.findByRole('heading', { name: 'Clasificación · Premier League' }),
+    ).toBeInTheDocument()
+    // The team's own row is marked (aria-current + accent styling + chip)
+    const teamRow = screen.getByRole('button', { name: 'Ver equipo Liverpool' })
+    expect(teamRow).toHaveAttribute('aria-current', 'true')
+    expect(teamRow.className).toMatch(/bg-accent/)
+    expect(within(teamRow).getByText('Este equipo')).toBeInTheDocument()
+    // Other rows are not highlighted
+    const otherRow = screen.getByRole('button', { name: 'Ver equipo Arsenal' })
+    expect(otherRow).not.toHaveAttribute('aria-current')
+    // Link to the full table
+    expect(screen.getByRole('link', { name: /ver tabla completa/i })).toHaveAttribute(
+      'href',
+      '/tabla/1',
+    )
+  })
+
+  it('hides the standings block when the profile has no competition', async () => {
+    mockHappyPath(makeTeam())
+
+    renderEquipoPage()
+
+    await screen.findByRole('heading', { name: 'Liverpool' })
+    expect(screen.queryByText(/Clasificación/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /ver tabla completa/i })).not.toBeInTheDocument()
   })
 })

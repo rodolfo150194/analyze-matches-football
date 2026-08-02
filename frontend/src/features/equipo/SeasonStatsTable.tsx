@@ -47,7 +47,7 @@ export function SeasonStatsTable({ rows }: SeasonStatsTableProps) {
   if (rows.length === 0) return null
 
   return (
-    <div className="mt-14">
+    <div className="mt-10">
       <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
           Temporada {rows[0].season}

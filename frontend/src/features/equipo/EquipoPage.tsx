@@ -4,17 +4,12 @@ import { ApiError } from '../../api/client'
 import { Modal } from '../../components/Modal'
 import { getInitials } from '../../components/initials'
 import { TeamCrest } from '../../components/TeamCrest'
-import { useTeamPlayerStatsQuery, useTeamProfileQuery } from './api'
-import {
-  formSquares,
-  groupSquadByPosition,
-  POSITION_LABEL,
-  seasonTotals,
-  xgTrendBars,
-  type PositionGroup,
-} from './selectors'
+import { useTeamPlayerStatsQuery, useTeamProfileQuery, useTeamSeasonStatsQuery } from './api'
+import { useStandingsQuery } from '../../api/standings'
+import { StandingsTable } from '../tabla/StandingsTable'
+import { formSquares, seasonTotals } from './selectors'
 import { SeasonStatsTable } from './SeasonStatsTable'
-import type { SeasonPlayerStats, SquadPlayer, TeamCoach, TeamFixtureRow, TeamStats } from './types'
+import type { TeamCoach, TeamFixtureRow, TeamStats } from './types'
 
 function PlayerAvatar({
   photo,
@@ -46,43 +41,12 @@ function PlayerAvatar({
   )
 }
 
-function PlayerCard({
-  player,
-  seasonStats,
-}: {
-  player: SquadPlayer
-  seasonStats?: SeasonPlayerStats | undefined
-}) {
-  return (
-    <div className="group flex items-center gap-3 rounded-card border border-border-subtle bg-panel-alt p-3 transition-colors hover:border-border-strong hover:bg-row-hover">
-      <PlayerAvatar photo={player.photo} name={player.name} />
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-sm font-semibold">{player.short_name || player.name}</div>
-        <div className="text-[11px] text-text-muted">{POSITION_LABEL[player.position] ?? player.position}</div>
-      </div>
-      {seasonStats && (
-        <div className="shrink-0 text-right">
-          <div
-            aria-label={`${seasonStats.goals} goles en temporada`}
-            className="font-display text-sm font-bold text-accent"
-          >
-            {seasonStats.goals}
-          </div>
-          <div aria-hidden className="text-[10px] text-text-muted">
-            goles
-          </div>
-        </div>
-      )}
-    </div>
-  )
-}
-
 function StatCard({ label, value, hint }: { label: string; value: string; hint?: string }) {
   return (
-    <div className="rounded-card border border-border-subtle bg-panel p-4 sm:p-5">
-      <div className="mb-1.5 text-[11px] uppercase tracking-[0.05em] text-text-muted">{label}</div>
-      <div className="font-display text-2xl font-bold leading-none sm:text-[28px]">{value}</div>
-      {hint && <div className="mt-1.5 text-[11px] text-text-muted">{hint}</div>}
+    <div className="rounded-card border border-border-subtle bg-panel px-3 py-2.5">
+      <div className="mb-0.5 text-[10px] uppercase tracking-[0.05em] text-text-muted">{label}</div>
+      <div className="font-display text-lg font-bold leading-none sm:text-xl">{value}</div>
+      {hint && <div className="mt-1 text-[10px] text-text-muted">{hint}</div>}
     </div>
   )
 }
@@ -142,48 +106,6 @@ function SectionTitle({ children }: { children: ReactNode }) {
     <h2 className="mb-4 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
       {children}
     </h2>
-  )
-}
-
-function PositionFilter({
-  groups,
-  active,
-  onSelect,
-}: {
-  groups: PositionGroup[]
-  active: string | null
-  onSelect: (position: string | null) => void
-}) {
-  return (
-    <div className="flex flex-wrap gap-2" role="group" aria-label="Filtrar por posición">
-      <button
-        type="button"
-        onClick={() => onSelect(null)}
-        aria-pressed={active === null}
-        className={`rounded-pill border px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.04em] transition-colors ${
-          active === null
-            ? 'border-accent bg-accent text-bg'
-            : 'border-border-subtle text-text-secondary hover:border-border-strong hover:text-text-primary'
-        }`}
-      >
-        Todos
-      </button>
-      {groups.map((group) => (
-        <button
-          key={group.position}
-          type="button"
-          onClick={() => onSelect(group.position)}
-          aria-pressed={active === group.position}
-          className={`rounded-pill border px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.04em] transition-colors ${
-            active === group.position
-              ? 'border-accent bg-accent text-bg'
-              : 'border-border-subtle text-text-secondary hover:border-border-strong hover:text-text-primary'
-          }`}
-        >
-          {group.label} · {group.players.length}
-        </button>
-      ))}
-    </div>
   )
 }
 
@@ -253,7 +175,7 @@ function FixtureRow({ fixture }: { fixture: TeamFixtureRow }) {
       <TeamCrest
         crestUrl={opponent.crest_url}
         name={opponent.name}
-        className="h-8 w-8 shrink-0 bg-panel-alt text-[10px]"
+        className="h-8 w-8"
         decorative
       />
       <span className="min-w-0 flex-1 truncate text-sm font-semibold">{opponent.name}</span>
@@ -320,7 +242,7 @@ function FixtureCard({
           <TeamCrest
             crestUrl={opponent.crest_url}
             name={opponent.name}
-            className="h-10 w-10 shrink-0 bg-panel-alt text-sm"
+            className="h-10 w-10 shrink-0"
             decorative
           />
           <div className="min-w-0 flex-1">
@@ -370,13 +292,8 @@ function TeamFixtures({ fixtures }: { fixtures: TeamFixtureRow[] }) {
   const upcoming = fixtures.filter((fixture) => fixture.status !== 'FINISHED')
 
   return (
-    <div className="animate-rise-in mt-14" style={{ animationDelay: '240ms' }}>
-      <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
-        <SectionTitle>Partidos</SectionTitle>
-        <span className="text-[11px] text-text-muted">
-          {finished.length} finalizados · {upcoming.length} próximos
-        </span>
-      </div>
+    <div className="animate-rise-in my-3" style={{ animationDelay: '240ms' }}>
+      
       {fixtures.length === 0 ? (
         <p className="text-sm text-text-secondary">No hay partidos registrados todavía.</p>
       ) : (
@@ -437,59 +354,190 @@ function StatBlock({ title, children }: { title: string; children: ReactNode }) 
   )
 }
 
+/** Venue options for the season-stats card's Local/Visitante filter. */
+type VenueFilter = 'all' | 'home' | 'away'
+
+const VENUE_OPTIONS: { value: VenueFilter; label: string }[] = [
+  { value: 'all', label: 'General' },
+  { value: 'home', label: 'Local' },
+  { value: 'away', label: 'Visitante' },
+]
+
+/** The only `TeamStats` fields the model breaks down by home/away — xG,
+ * corners, and market stats are season-wide only, so the Promedios/Mercados
+ * blocks render solely in General mode. */
+function venueSlice(stats: TeamStats, venue: 'home' | 'away') {
+  const home = venue === 'home'
+  return {
+    matches: home ? stats.home_matches : stats.away_matches,
+    wins: home ? stats.home_wins : stats.away_wins,
+    draws: home ? stats.home_draws : stats.away_draws,
+    losses: home ? stats.home_losses : stats.away_losses,
+    goalsFor: home ? stats.home_goals_for : stats.away_goals_for,
+    goalsAgainst: home ? stats.home_goals_against : stats.away_goals_against,
+  }
+}
+
+function VenueFilterPills({
+  active,
+  onChange,
+}: {
+  active: VenueFilter
+  onChange: (venue: VenueFilter) => void
+}) {
+  return (
+    <div role="group" aria-label="Filtrar por local o visitante" className="flex flex-wrap gap-1.5">
+      {VENUE_OPTIONS.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          onClick={() => onChange(option.value)}
+          aria-pressed={active === option.value}
+          className={`rounded-pill border px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.04em] transition-colors ${
+            active === option.value
+              ? 'border-accent bg-accent text-bg'
+              : 'border-border-subtle text-text-secondary hover:border-border-strong hover:text-text-primary'
+          }`}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
 /** Full season breakdown from `TeamStats` — every value is a real backend
- * field, no fabrication. `Record` rows show "V / E / D" for the win/draw/loss
- * split and "–" placeholders only where data is genuinely absent. */
-function SeasonPerformance({ stats }: { stats: TeamStats }) {
+ * field, no fabrication. The General/Local/Visitante filter switches between
+ * season-wide blocks and the home/away breakdown: only the fields the model
+ * splits by venue (matches, W/D/L, goals) are shown in Local/Visitante mode,
+ * so the card never fabricates venue-specific averages that don't exist.
+ * `Puntos`/`Diferencia` in venue mode are computed from that split
+ * (`wins*3 + draws`, goals diff) — derivation, not fabrication. */
+function SeasonPerformance({
+  stats,
+  seasons,
+  selectedSeason,
+  onSeasonChange,
+  venueFilter,
+  onVenueChange,
+}: {
+  stats: TeamStats
+  seasons: number[]
+  selectedSeason: number
+  onSeasonChange: (season: number) => void
+  venueFilter: VenueFilter
+  onVenueChange: (venue: VenueFilter) => void
+}) {
   const record = `${stats.wins}V / ${stats.draws}E / ${stats.losses}D`
+  const venue = venueFilter === 'all' ? null : venueSlice(stats, venueFilter)
+
   return (
     <div className="rounded-card border border-border-subtle bg-panel p-5 sm:p-6">
-      <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
           Temporada {stats.season}
         </h2>
-        <span className="text-[11px] text-text-muted">stats de equipo</span>
+        <div className="flex flex-wrap items-center gap-3">
+          <VenueFilterPills active={venueFilter} onChange={onVenueChange} />
+          {seasons.length > 1 && (
+            <select
+              aria-label="Filtrar por temporada"
+              value={selectedSeason}
+              onChange={(event) => onSeasonChange(Number(event.target.value))}
+              className="rounded-pill border border-border-subtle bg-panel px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.04em] text-text-secondary transition-colors hover:border-border-strong"
+            >
+              {seasons.map((season) => (
+                <option key={season} value={season}>
+                  Temporada {season}
+                </option>
+              ))}
+            </select>
+          )}
+          <span className="text-[11px] text-text-muted">stats de equipo</span>
+        </div>
       </div>
 
-      <div className="grid gap-6 sm:grid-cols-2 xl:grid-cols-4">
-        <StatBlock title="Balance">
-          <StatRow label="Partidos" value={String(stats.matches_played)} />
-          <StatRow label="Récord" value={record} />
-          <StatRow label="Goles a favor" value={String(stats.goals_for)} />
-          <StatRow label="Goles en contra" value={String(stats.goals_against)} />
-          <StatRow label="Diferencia" value={String(stats.goal_difference)} />
-          <StatRow label="Puntos" value={String(stats.points)} />
-        </StatBlock>
+      {venue === null ? (
+        <div className="grid gap-6 sm:grid-cols-2 xl:grid-cols-4">
+          <StatBlock title="Balance">
+            <StatRow label="Partidos" value={String(stats.matches_played)} />
+            <StatRow label="Récord" value={record} />
+            <StatRow label="Goles a favor" value={String(stats.goals_for)} />
+            <StatRow label="Goles en contra" value={String(stats.goals_against)} />
+            <StatRow label="Diferencia" value={String(stats.goal_difference)} />
+            <StatRow label="Puntos" value={String(stats.points)} />
+          </StatBlock>
 
-        <StatBlock title="Promedios">
-          <StatRow label="Goles / partido" value={stats.avg_goals_for.toFixed(2)} />
-          <StatRow label="Recibidos / partido" value={stats.avg_goals_against.toFixed(2)} />
-          <StatRow label="xG a favor" value={stats.avg_xg_for.toFixed(2)} />
-          <StatRow label="xG en contra" value={stats.avg_xg_against.toFixed(2)} />
-          <StatRow label="xG overperformance" value={stats.xg_overperformance.toFixed(2)} />
-          <StatRow label="Puntos de forma" value={stats.form_points.toFixed(1)} />
-        </StatBlock>
+          <StatBlock title="Promedios">
+            <StatRow label="Goles / partido" value={stats.avg_goals_for.toFixed(2)} />
+            <StatRow label="Recibidos / partido" value={stats.avg_goals_against.toFixed(2)} />
+            <StatRow label="xG a favor" value={stats.avg_xg_for.toFixed(2)} />
+            <StatRow label="xG en contra" value={stats.avg_xg_against.toFixed(2)} />
+            <StatRow label="Córners a favor" value={stats.avg_corners_for.toFixed(1)} />
+            <StatRow label="Córners en contra" value={stats.avg_corners_against.toFixed(1)} />
+            <StatRow label="xG overperformance" value={stats.xg_overperformance.toFixed(2)} />
+            <StatRow label="Puntos de forma" value={stats.form_points.toFixed(1)} />
+          </StatBlock>
 
-        <StatBlock title="Mercados">
-          <StatRow label="Ambos marcan" value={`${stats.btts_count}/${stats.matches_played}`} />
-          <StatRow label="Más de 2.5" value={`${stats.over_25_count}/${stats.matches_played}`} />
-          <StatRow label="Valla invicta" value={String(stats.clean_sheets)} />
-          <StatRow label="Sin marcar" value={String(stats.failed_to_score)} />
-          <StatRow label="xG total a favor" value={stats.total_xg_for.toFixed(1)} />
-          <StatRow label="xG total en contra" value={stats.total_xg_against.toFixed(1)} />
-        </StatBlock>
+          <StatBlock title="Mercados">
+            <StatRow label="Ambos marcan" value={`${stats.btts_count}/${stats.matches_played}`} />
+            <StatRow label="Más de 2.5" value={`${stats.over_25_count}/${stats.matches_played}`} />
+            <StatRow label="Valla invicta" value={String(stats.clean_sheets)} />
+            <StatRow label="Sin marcar" value={String(stats.failed_to_score)} />
+            <StatRow label="Córners totales" value={`${stats.total_corners_for}-${stats.total_corners_against}`} />
+            <StatRow label="xG total a favor" value={stats.total_xg_for.toFixed(1)} />
+            <StatRow label="xG total en contra" value={stats.total_xg_against.toFixed(1)} />
+          </StatBlock>
 
-        <StatBlock title="Local / Visitante">
-          <div className="mb-1 text-[11px] text-text-muted">
-            Local: {stats.home_wins}V-{stats.home_draws}E-{stats.home_losses}D
-          </div>
-          <StatRow label="Goles local" value={`${stats.home_goals_for}-${stats.home_goals_against}`} />
-          <div className="mt-2 mb-1 text-[11px] text-text-muted">
-            Visitante: {stats.away_wins}V-{stats.away_draws}E-{stats.away_losses}D
-          </div>
-          <StatRow label="Goles visita" value={`${stats.away_goals_for}-${stats.away_goals_against}`} />
-        </StatBlock>
-      </div>
+          <StatBlock title="Local / Visitante">
+            <div className="mb-1 text-[11px] text-text-muted">
+              Local: {stats.home_wins}V-{stats.home_draws}E-{stats.home_losses}D
+            </div>
+            <StatRow label="Goles local" value={`${stats.home_goals_for}-${stats.home_goals_against}`} />
+            <div className="mt-2 mb-1 text-[11px] text-text-muted">
+              Visitante: {stats.away_wins}V-{stats.away_draws}E-{stats.away_losses}D
+            </div>
+            <StatRow label="Goles visita" value={`${stats.away_goals_for}-${stats.away_goals_against}`} />
+          </StatBlock>
+        </div>
+      ) : (
+        <div className="grid gap-6 sm:grid-cols-2 xl:grid-cols-4">
+          <StatBlock title={venueFilter === 'home' ? 'Balance local' : 'Balance visitante'}>
+            <StatRow label="Partidos" value={String(venue.matches)} />
+            <StatRow label="Récord" value={`${venue.wins}V / ${venue.draws}E / ${venue.losses}D`} />
+            <StatRow label="Goles a favor" value={String(venue.goalsFor)} />
+            <StatRow label="Goles en contra" value={String(venue.goalsAgainst)} />
+            <StatRow label="Diferencia" value={String(venue.goalsFor - venue.goalsAgainst)} />
+            <StatRow label="Puntos" value={String(venue.wins * 3 + venue.draws)} />
+          </StatBlock>
+
+          <StatBlock title="Promedios">
+            <StatRow
+              label="Goles / partido"
+              value={venue.matches > 0 ? (venue.goalsFor / venue.matches).toFixed(2) : '0.00'}
+            />
+            <StatRow
+              label="Recibidos / partido"
+              value={venue.matches > 0 ? (venue.goalsAgainst / venue.matches).toFixed(2) : '0.00'}
+            />
+          </StatBlock>
+
+          <StatBlock title="Local / Visitante">
+            <div
+              className={`mb-1 text-[11px] ${venueFilter === 'home' ? 'font-semibold text-text-primary' : 'text-text-muted'}`}
+            >
+              Local: {stats.home_wins}V-{stats.home_draws}E-{stats.home_losses}D
+            </div>
+            <StatRow label="Goles local" value={`${stats.home_goals_for}-${stats.home_goals_against}`} />
+            <div
+              className={`mt-2 mb-1 text-[11px] ${venueFilter === 'away' ? 'font-semibold text-text-primary' : 'text-text-muted'}`}
+            >
+              Visitante: {stats.away_wins}V-{stats.away_draws}E-{stats.away_losses}D
+            </div>
+            <StatRow label="Goles visita" value={`${stats.away_goals_for}-${stats.away_goals_against}`} />
+          </StatBlock>
+        </div>
+      )}
     </div>
   )
 }
@@ -501,23 +549,44 @@ export function EquipoPage() {
 
   const teamQuery = useTeamProfileQuery(teamId)
   const playerStatsQuery = useTeamPlayerStatsQuery(teamId)
+  const seasonStatsQuery = useTeamSeasonStatsQuery(teamId)
 
-  const [activePosition, setActivePosition] = useState<string | null>(null)
+  // Standings of the team's competition + season (resolved from the profile's
+  // latest `TeamStats` row), so the Clasificación block can highlight this
+  // team's row. Disabled until both are known; silently absent on failure.
+  const standingsQuery = useStandingsQuery(
+    teamQuery.data?.competition?.id ?? null,
+    teamQuery.data?.team_stats?.season ?? null,
+  )
+
+  const [selectedSeason, setSelectedSeason] = useState<number | null>(null)
+  const [venueFilter, setVenueFilter] = useState<VenueFilter>('all')
 
   // React Router reuses this component instance across :teamId changes, so
-  // reset the position filter whenever the team changes (avoids landing on
-  // another team with a stale, possibly empty filter).
+  // reset the season picker and the venue filter whenever the team changes
+  // (avoids landing on another team with stale filters).
   useEffect(() => {
-    setActivePosition(null)
+    setSelectedSeason(null)
+    setVenueFilter('all')
   }, [teamId])
 
   // All hooks above the early returns so the loading/error paths stay
   // consistent between renders (Rules of Hooks).
-  const statsByPlayer = useMemo(() => {
-    const map = new Map<number, SeasonPlayerStats>()
-    for (const row of playerStatsQuery.data ?? []) map.set(row.player.id, row)
+  //
+  // Season-stats rows (one per season+competition) collapsed to the row with
+  // the most matches played per season (domestic league over cup, mirroring
+  // `team_latest_team_stats`), so the season filter lists each season once.
+  const statsBySeason = useMemo(() => {
+    const map = new Map<number, TeamStats>()
+    for (const row of seasonStatsQuery.data ?? []) {
+      const existing = map.get(row.season)
+      if (!existing || row.matches_played > existing.matches_played) {
+        map.set(row.season, row)
+      }
+    }
     return map
-  }, [playerStatsQuery.data])
+  }, [seasonStatsQuery.data])
+  const seasons = useMemo(() => [...statsBySeason.keys()].sort((a, b) => b - a), [statsBySeason])
   const totals = seasonTotals(playerStatsQuery.data ?? [])
   const hasSeasonStats = (playerStatsQuery.data?.length ?? 0) > 0
   const formRecord = useMemo(() => {
@@ -546,7 +615,7 @@ export function EquipoPage() {
 
   if (teamQuery.isLoading) {
     return (
-      <div className="mx-auto max-w-6xl px-6 py-14 sm:px-10">
+      <div className="mx-auto w-full max-w-[90rem] px-6 py-8 sm:px-10">
         <p className="text-sm text-text-secondary">Cargando equipo…</p>
       </div>
     )
@@ -555,7 +624,7 @@ export function EquipoPage() {
   if (teamQuery.isError) {
     const notFound = teamQuery.error instanceof ApiError && teamQuery.error.status === 404
     return (
-      <div className="mx-auto max-w-6xl px-6 py-14 sm:px-10">
+      <div className="mx-auto w-full max-w-[90rem] px-6 py-8 sm:px-10">
         <p className="text-sm text-loss">
           {notFound ? 'Equipo no encontrado.' : 'No se pudo cargar el equipo.'}
         </p>
@@ -566,21 +635,19 @@ export function EquipoPage() {
   const team = teamQuery.data
   if (!team) return null
 
-  const stats = team.team_stats
-  const bars = xgTrendBars(team.xg_trend)
+  // Season resolution: the explicit picker, else the profile's team_stats
+  // season, else the newest season with stats. Falls back to the profile
+  // `team_stats` row while season-stats is loading or empty.
+  const resolvedSeason = selectedSeason ?? team.team_stats?.season ?? seasons[0] ?? null
+  const stats = resolvedSeason !== null ? (statsBySeason.get(resolvedSeason) ?? team.team_stats ?? null) : null
   const squares = formSquares(team.form)
-  const positionGroups = groupSquadByPosition(team.squad)
-  const visibleGroups =
-    activePosition === null
-      ? positionGroups
-      : positionGroups.filter((group) => group.position === activePosition)
 
   return (
-    <div className="mx-auto max-w-6xl px-6 py-10 sm:px-10 sm:py-14">
+    <div className="mx-auto w-full max-w-[90rem] px-6 py-5 sm:px-10 sm:py-8">
       <button
         type="button"
         onClick={() => navigate(-1)}
-        className="mb-8 inline-block text-sm text-text-secondary transition-colors hover:text-text-primary"
+        className="mb-5 inline-block text-sm text-text-secondary transition-colors hover:text-text-primary"
       >
         &larr; Volver
       </button>
@@ -590,13 +657,13 @@ export function EquipoPage() {
           `/api/teams/:id/` (only id/name/short_name/tla/crest_url/team_stats/
           form/xg_trend/upcoming_fixtures — see TeamProfileSerializer), so the
           design's "League · Posición N · Pts pts" line can't be built honestly. */}
-      <div className="mb-10 overflow-hidden rounded-card border border-border-subtle bg-panel">
+      <div className="overflow-hidden rounded-card border border-border-subtle bg-panel">
         <div className="flex flex-col gap-6 p-6 sm:flex-row sm:items-center sm:justify-between sm:p-8">
           <div className="flex items-center gap-5">
             <TeamCrest
               crestUrl={team.crest_url}
               name={team.name}
-              className="h-[76px] w-[76px] shrink-0 bg-panel-alt text-2xl"
+              className="h-[76px] w-[76px] "
             />
             <div>
               <h1 className="font-display text-[32px] font-bold tracking-tight sm:text-[38px]">
@@ -631,129 +698,106 @@ export function EquipoPage() {
         </div>
       </div>
       </div>
-
-      {/* Real stats only. xG + season goals/assists come from the API; a
-          missing team_stats row renders N/D rather than fabricating. */}
-      <div className="animate-rise-in" style={{ animationDelay: '80ms' }}>
-      <div className="mb-12 grid grid-cols-2 gap-4 sm:grid-cols-4">
-        <StatCard
-          label="xG a favor"
-          value={stats ? stats.avg_xg_for.toFixed(2) : 'N/D'}
-          hint="media por partido"
-        />
-        <StatCard
-          label="xG en contra"
-          value={stats ? stats.avg_xg_against.toFixed(2) : 'N/D'}
-          hint="media por partido"
-        />
-        <StatCard
-          label="Goles en temporada"
-          value={hasSeasonStats ? String(totals.goals) : 'N/D'}
-          hint={hasSeasonStats ? 'suma del plantel' : undefined}
-        />
-        <StatCard
-          label="Asistencias"
-          value={hasSeasonStats ? String(totals.assists) : 'N/D'}
-          hint={hasSeasonStats ? 'suma del plantel' : undefined}
-        />
-      </div>
-      </div>
-
-      <div className="grid animate-rise-in items-start gap-10 lg:grid-cols-[1.4fr_1fr]" style={{ animationDelay: '160ms' }}>
-        <div>
-          <SectionTitle>Tendencia xG · últimos 6</SectionTitle>
-          {bars.length === 0 ? (
-            <p className="text-sm text-text-secondary">Todavía no jugó partidos.</p>
-          ) : (
-            <div className="rounded-card border border-border-subtle bg-panel p-5">
-              <div className="flex h-[150px] items-end gap-2.5 sm:gap-4">
-                {bars.map((bar) => (
-                  <div
-                    key={bar.matchId}
-                    className="flex h-full flex-1 flex-col items-center justify-end gap-1.5"
-                  >
-                    <div className="flex w-full flex-1 items-end justify-center gap-1">
-                      <div
-                        className="w-full max-w-[14px] rounded-t-sm bg-accent"
-                        style={{ height: `${bar.forHeightPct}%` }}
-                        title={`A favor: ${bar.forValue.toFixed(2)}`}
-                      />
-                      <div
-                        className="w-full max-w-[14px] rounded-t-sm bg-loss/70"
-                        style={{ height: `${bar.againstHeightPct}%` }}
-                        title={`En contra: ${bar.againstValue.toFixed(2)}`}
-                      />
-                    </div>
-                    <span className="whitespace-nowrap text-[10px] text-text-muted">{bar.label}</span>
-                  </div>
-                ))}
-              </div>
-              <div className="mt-4 flex items-center gap-4 border-t border-border-subtle pt-3 text-[11px] text-text-muted">
-                <span className="flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-sm bg-accent" /> A favor
-                </span>
-                <span className="flex items-center gap-1.5">
-                  <span className="h-2 w-2 rounded-sm bg-loss/70" /> En contra
-                </span>
-              </div>
-            </div>
-          )}
-        </div>
-
-        <div>{stats && <SeasonPerformance stats={stats} />}</div>
-      </div>
-
       {/* Last/next match cards, each opening a modal with the full list. */}
       <TeamFixtures key={team.id} fixtures={fixtures} />
-
-      {/* Plantilla: grouped by position with a filter; each card shows the
-          player's season goals when player-stats resolved (real data). */}
-      <div className="animate-rise-in mt-14" style={{ animationDelay: '320ms' }}>
-        <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <SectionTitle>Plantilla</SectionTitle>
-          {positionGroups.length > 0 && (
-            <PositionFilter
-              groups={positionGroups}
-              active={activePosition}
-              onSelect={setActivePosition}
-            />
-          )}
+      {/* Real stats only. Season-level values come from the selected
+          `TeamStats` row (corners included); plantel goals/assists from the
+          player-stats query. A missing row renders N/D, never fabricated. */}
+      <div className="animate-rise-in" style={{ animationDelay: '80ms' }}>
+        <div className="mb-8 grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-5">
+          <StatCard
+            label="Goles a favor"
+            value={stats ? String(stats.goals_for) : 'N/D'}
+            hint={stats ? 'total temporada' : undefined}
+          />
+          <StatCard
+            label="Goles en contra"
+            value={stats ? String(stats.goals_against) : 'N/D'}
+            hint={stats ? 'total temporada' : undefined}
+          />
+          <StatCard
+            label="xG a favor"
+            value={stats ? stats.avg_xg_for.toFixed(2) : 'N/D'}
+            hint="media por partido"
+          />
+          <StatCard
+            label="xG en contra"
+            value={stats ? stats.avg_xg_against.toFixed(2) : 'N/D'}
+            hint="media por partido"
+          />
+          <StatCard
+            label="Córners a favor"
+            value={stats ? stats.avg_corners_for.toFixed(1) : 'N/D'}
+            hint="media por partido"
+          />
+          <StatCard
+            label="Córners en contra"
+            value={stats ? stats.avg_corners_against.toFixed(1) : 'N/D'}
+            hint="media por partido"
+          />
+          <StatCard
+            label="Puntos"
+            value={stats ? String(stats.points) : 'N/D'}
+            hint={stats ? 'en temporada' : undefined}
+          />
+          <StatCard
+            label="Diferencia de gol"
+            value={stats ? String(stats.goal_difference) : 'N/D'}
+            hint={stats ? 'goles' : undefined}
+          />
+          <StatCard
+            label="Goles en temporada"
+            value={hasSeasonStats ? String(totals.goals) : 'N/D'}
+            hint={hasSeasonStats ? 'suma del plantel' : undefined}
+          />
+          <StatCard
+            label="Asistencias"
+            value={hasSeasonStats ? String(totals.assists) : 'N/D'}
+            hint={hasSeasonStats ? 'suma del plantel' : undefined}
+          />
         </div>
-        {team.squad.length === 0 ? (
-          <p className="text-sm text-text-secondary">No hay jugadores cargados para este equipo.</p>
-        ) : visibleGroups.length === 0 ? (
-          <p className="text-sm text-text-secondary">No hay jugadores en esta posición.</p>
-        ) : (
-          <div className="flex flex-col gap-8">
-            {visibleGroups.map((group) => (
-              <div key={group.position}>
-                <h3 className="mb-3 font-display text-sm font-semibold text-text-primary">
-                  {group.label}
-                  <span className="ml-2 text-xs font-normal text-text-muted">
-                    {group.players.length}
-                  </span>
-                </h3>
-                <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                  {group.players.map((player) => (
-                    <PlayerCard
-                      key={player.id}
-                      player={player}
-                      seasonStats={statsByPlayer.get(player.id)}
-                    />
-                  ))}
-                </div>
-              </div>
-            ))}
+      </div>
+
+      {stats && (
+        <div className="animate-rise-in" style={{ animationDelay: '160ms' }}>
+          <SeasonPerformance
+            stats={stats}
+            seasons={seasons}
+            selectedSeason={resolvedSeason ?? stats.season}
+            onSeasonChange={setSelectedSeason}
+            venueFilter={venueFilter}
+            onVenueChange={setVenueFilter}
+          />
+        </div>
+      )}
+
+      {/* Clasificación: the team's league table with its own row highlighted
+          (reusable StandingsTable). Hidden when the profile has no
+          competition/stats row or the standings request fails/returns empty —
+          never a fabricated table. */}
+      {team.competition !== null &&
+        standingsQuery.isSuccess &&
+        standingsQuery.data.length > 0 && (
+          <div className="animate-rise-in mt-10" style={{ animationDelay: '200ms' }}>
+            <div className="mb-4 flex items-baseline justify-between">
+              <SectionTitle>Clasificación · {team.competition.name}</SectionTitle>
+              <Link
+                to={`/tabla/${team.competition.id}`}
+                className="text-[11px] font-bold text-accent transition-colors hover:text-text-primary"
+              >
+                Ver tabla completa &rarr;
+              </Link>
+            </div>
+            <StandingsTable rows={standingsQuery.data} highlightTeamId={team.id} />
           </div>
         )}
-      </div>
 
       {/* Silent absence (design): no error/placeholder when the request
           fails or the team has no rows for the season — SeasonStatsTable
           itself returns null for an empty array. */}
       <SeasonStatsTable rows={playerStatsQuery.data ?? []} />
 
-      <div className="animate-rise-in mt-14 grid gap-10 lg:grid-cols-[1fr_1fr]" style={{ animationDelay: '400ms' }}>
+      <div className="animate-rise-in mt-10 grid gap-8 lg:grid-cols-[1fr_1fr]" style={{ animationDelay: '400ms' }}>
         <div>
           <SectionTitle>Entrenador</SectionTitle>
           <CoachBlock coach={team.coach} />
