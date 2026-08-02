@@ -4,7 +4,6 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { apiClient } from '../api/client'
-import { SyncJobProvider } from '../features/sync/SyncJobContext'
 import { AppHeader } from './AppHeader'
 import type { Competition, Paginated } from '../api/types'
 
@@ -53,15 +52,13 @@ function renderHeader() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={queryClient}>
-      <SyncJobProvider>
-        <MemoryRouter initialEntries={['/']}>
-          <AppHeader />
-          <Routes>
-            <Route path="/" element={<LocationEcho />} />
-            <Route path="/value-bets" element={<LocationEcho />} />
-          </Routes>
-        </MemoryRouter>
-      </SyncJobProvider>
+      <MemoryRouter initialEntries={['/']}>
+        <AppHeader />
+        <Routes>
+          <Route path="/" element={<LocationEcho />} />
+          <Route path="/value-bets" element={<LocationEcho />} />
+        </Routes>
+      </MemoryRouter>
     </QueryClientProvider>,
   )
 }
@@ -122,10 +119,10 @@ describe('AppHeader', () => {
     expect(buttons.indexOf(toggleButton)).toBeLessThan(buttons.indexOf(loginButton))
   })
 
-  it('renders the Sincronizar button enabled', () => {
+  it('does not render a sync trigger button', () => {
     renderHeader()
 
-    expect(screen.getByRole('button', { name: /sincronizar/i })).toBeEnabled()
+    expect(screen.queryByRole('button', { name: /sincronizar/i })).not.toBeInTheDocument()
   })
 
   it('renders the team search box', async () => {
