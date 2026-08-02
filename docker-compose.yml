@@ -12,8 +12,8 @@ services:
       - "8000:8000"
     environment:
       - DEBUG=False
-      - SECRET_KEY=${SECRET_KEY:-your-secret-key-here}
-      - ALLOWED_HOSTS=${ALLOWED_HOSTS:-localhost,127.0.0.1}
+      - SECRET_KEY=${SECRET_KEY:?SECRET_KEY must be set to a unique random value of at least 50 characters (see DEPLOYMENT.md)}
+      - ALLOWED_HOSTS=${ALLOWED_HOSTS:?ALLOWED_HOSTS must be set to a comma-separated list of this deployment's domains}
       - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS}
       - DATABASE_URL=postgresql://${POSTGRES_USER:-futbol_db}:${POSTGRES_PASSWORD:-futbol_db}@db:5432/${POSTGRES_DB:-futbol_db}
       - API_KEY_FOOTBALL_DATA=${API_KEY_FOOTBALL_DATA}
@@ -30,8 +30,8 @@ services:
       - models_volume:/app/ml_models
     environment:
       - DEBUG=False
-      - SECRET_KEY=${SECRET_KEY:-your-secret-key-here}
-      - ALLOWED_HOSTS=${ALLOWED_HOSTS:-localhost,127.0.0.1}
+      - SECRET_KEY=${SECRET_KEY:?SECRET_KEY must be set to a unique random value of at least 50 characters (see DEPLOYMENT.md)}
+      - ALLOWED_HOSTS=${ALLOWED_HOSTS:?ALLOWED_HOSTS must be set to a comma-separated list of this deployment's domains}
       - DATABASE_URL=postgresql://${POSTGRES_USER:-futbol_db}:${POSTGRES_PASSWORD:-futbol_db}@db:5432/${POSTGRES_DB:-futbol_db}
       - API_KEY_FOOTBALL=${API_KEY_FOOTBALL}
       - SYNC_SEASON=${SYNC_SEASON:-2025}

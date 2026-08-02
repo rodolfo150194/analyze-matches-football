@@ -233,9 +233,9 @@ Playwright is installed in the Dockerfile for SofaScore scraping. If you encount
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `SECRET_KEY` | ✅ Yes | - | Django secret key (generate new one) |
+| `SECRET_KEY` | ✅ Yes | - | Django secret key (generate new one). With `DEBUG=False`, a missing/insecure/short (<50 char) key hard-fails at boot (Django `ImproperlyConfigured`) and `docker-compose up` refuses to start the container if unset. |
 | `DEBUG` | No | `False` | Enable debug mode (use False in production) |
-| `ALLOWED_HOSTS` | ✅ Yes | `*` | Comma-separated domains |
+| `ALLOWED_HOSTS` | ✅ Yes | - | Comma-separated domains. With `DEBUG=False`, a wildcard/missing value hard-fails at boot and `docker-compose up` refuses to start the container if unset — there is no longer a `*` fallback in production. |
 | `API_KEY_FOOTBALL_DATA` | No | - | Football-Data.org API key |
 | `API_KEY_ODDS` | No | - | The Odds API key |
 | `API_KEY_FOOTBALL` | No | - | Football API key |
@@ -266,7 +266,9 @@ docker run -p 8000:8000 \
   -e ALLOWED_HOSTS=localhost \
   football-django
 
-# Or use docker-compose
+# Or use docker-compose (SECRET_KEY and ALLOWED_HOSTS must be set in
+# your .env — docker-compose.yml uses required-variable interpolation and
+# refuses to start the container if either is missing)
 docker-compose up
 ```
 

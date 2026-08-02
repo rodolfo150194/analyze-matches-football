@@ -13,6 +13,7 @@ https://docs.djangoproject.com/en/6.0/ref/settings/
 from pathlib import Path
 import os
 from dotenv import load_dotenv
+from django.core.exceptions import ImproperlyConfigured
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -40,6 +41,26 @@ else:
 # Fallback to wildcard if empty
 if not ALLOWED_HOSTS:
     ALLOWED_HOSTS = ['*']
+
+
+def check_production_config(*, debug, secret_key, allowed_hosts):
+    """Refuse to boot prod with an insecure SECRET_KEY / wildcard ALLOWED_HOSTS."""
+    if debug:
+        return
+    if not secret_key or secret_key.startswith('django-insecure-') or len(secret_key) < 50:
+        raise ImproperlyConfigured(
+            "SECRET_KEY is missing or insecure while DEBUG=False. Set the SECRET_KEY "
+            "environment variable to a unique random value of at least 50 characters "
+            "(see DEPLOYMENT.md, 'Generating SECRET_KEY'). Refusing to start."
+        )
+    if '*' in allowed_hosts:
+        raise ImproperlyConfigured(
+            "ALLOWED_HOSTS resolves to '*' while DEBUG=False. Set ALLOWED_HOSTS to a "
+            "comma-separated list of the domains this deployment serves. Refusing to start."
+        )
+
+
+check_production_config(debug=DEBUG, secret_key=SECRET_KEY, allowed_hosts=ALLOWED_HOSTS)
 
 # Trust proxy headers (required for Dokploy/reverse proxies)
 USE_X_FORWARDED_HOST = True

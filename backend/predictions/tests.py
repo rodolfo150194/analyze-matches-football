@@ -4768,3 +4768,42 @@ class HealthCheckTests(TestCase):
 
         self.assertEqual(response.json()['host_header'], 'example-test-host.local')
 
+
+class ProductionConfigGuardTests(TestCase):
+    """`check_production_config` refuses to boot prod with an insecure
+    SECRET_KEY or wildcard ALLOWED_HOSTS (secure-sync-endpoint)."""
+
+    VALID_KEY = 'x' * 60
+
+    def _check(self, **overrides):
+        from onesitestats.settings import check_production_config
+
+        kwargs = {'debug': False, 'secret_key': self.VALID_KEY, 'allowed_hosts': ['example.com']}
+        kwargs.update(overrides)
+        check_production_config(**kwargs)
+
+    def test_debug_true_never_raises(self):
+        self._check(debug=True, secret_key='', allowed_hosts=['*'])  # no exception
+
+    def test_debug_false_with_insecure_default_key_raises(self):
+        from django.core.exceptions import ImproperlyConfigured
+        with self.assertRaises(ImproperlyConfigured):
+            self._check(secret_key='django-insecure-abc123')
+
+    def test_debug_false_with_short_key_raises(self):
+        from django.core.exceptions import ImproperlyConfigured
+        with self.assertRaises(ImproperlyConfigured):
+            self._check(secret_key='short-key-20-chars--')
+
+    def test_debug_false_with_empty_key_raises(self):
+        from django.core.exceptions import ImproperlyConfigured
+        with self.assertRaises(ImproperlyConfigured):
+            self._check(secret_key='')
+
+    def test_debug_false_with_wildcard_allowed_hosts_raises(self):
+        from django.core.exceptions import ImproperlyConfigured
+        with self.assertRaises(ImproperlyConfigured):
+            self._check(allowed_hosts=['*'])
+
+    def test_debug_false_with_valid_config_passes(self):
+        self._check()  # no exception
