@@ -1,0 +1,32 @@
+schema: spec-driven
+
+context: |
+  Stack: Django 6 + DRF backend (backend/predictions) + React 19/Vite/TS/Tailwind frontend (frontend/src).
+  Sync flow: sync_scheduled (fixtures/detail/standings/odds/injuries + normalizers + trends),
+  complement_sofascore (player stats), calculate_stats (TeamStats). Canonical "full flow" lives in
+  backend/sync_up_to_date_worker.ps1 (runs sync_scheduled for each season + complement_sofascore).
+  An existing ImportJob model (predictions/models.py) tracks status/logs/progress/cancel; the
+  LogCapturingStringIO + run_import_job command pattern (predictions/management/commands/run_import_job.py)
+  captures command stdout into the job's logs every 2s. The public read-only API lives in
+  predictions/api/ (DRF router, /api/ prefix).
+
+rules:
+  proposal:
+    - Include rollback plan for risky changes
+  specs:
+    - Use Given/When/Then for scenarios
+    - Use RFC 2119 keywords (MUST, SHALL, SHOULD, MAY)
+  design:
+    - Document architecture decisions with rationale
+  tasks:
+    - Group by phase, use hierarchical numbering
+    - Keep tasks completable in one session
+  apply:
+    guidelines:
+      - Follow existing code patterns
+      - Reuse LogCapturingStringIO / ImportJob rather than re-implementing
+      - Match existing UI tokens (Tailwind + CSS vars) in frontend
+    tdd: false
+  verify:
+    test_command: "python manage.py test predictions"
+    build_command: "cd frontend && npm run build"
