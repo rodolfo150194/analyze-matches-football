@@ -456,6 +456,12 @@ class TeamStats(models.Model):
     total_xg_for = models.FloatField(default=0, help_text='Total xG a favor en la temporada')
     total_xg_against = models.FloatField(default=0, help_text='Total xG en contra en la temporada')
 
+    # Corners - Métricas
+    avg_corners_for = models.FloatField(default=0, help_text='Promedio córners a favor por partido')
+    avg_corners_against = models.FloatField(default=0, help_text='Promedio córners en contra por partido')
+    total_corners_for = models.IntegerField(default=0, help_text='Total córners a favor en la temporada')
+    total_corners_against = models.IntegerField(default=0, help_text='Total córners en contra en la temporada')
+
     class Meta:
         db_table = 'team_stats'
         verbose_name = 'Team Statistics'

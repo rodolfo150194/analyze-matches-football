@@ -142,6 +142,22 @@ class Command(BaseCommand):
         btts_count = 0
         over_25_count = 0
 
+        # xG (expected goals): derived locally from Match.xg_home/xg_away --
+        # /teams/statistics doesn't report xG (see parse_team_statistics,
+        # which delegates these fields to this command). Averages divide
+        # by matches WITH xG data so a match missing xG doesn't dilute
+        # the per-match average.
+        xg_for = 0.0
+        xg_against = 0.0
+        xg_goals_for = 0
+        xg_matches = 0
+
+        # Corners: derived locally from Match.corners_home/corners_away (same
+        # coverage rule as xG -- averages divide by matches WITH corner data).
+        corners_for = 0
+        corners_against = 0
+        corners_matches = 0
+
         # Procesar partidos de local
         for match in home_matches:
             gf = match.home_score or 0
@@ -172,6 +188,17 @@ class Command(BaseCommand):
                 btts_count += 1
             if (gf + ga) > 2.5:
                 over_25_count += 1
+
+            if match.xg_home is not None and match.xg_away is not None:
+                xg_for += match.xg_home
+                xg_against += match.xg_away
+                xg_goals_for += gf
+                xg_matches += 1
+
+            if match.corners_home is not None and match.corners_away is not None:
+                corners_for += match.corners_home
+                corners_against += match.corners_away
+                corners_matches += 1
 
         # Procesar partidos de visitante
         for match in away_matches:
@@ -204,6 +231,17 @@ class Command(BaseCommand):
             if (gf + ga) > 2.5:
                 over_25_count += 1
 
+            if match.xg_home is not None and match.xg_away is not None:
+                xg_for += match.xg_away
+                xg_against += match.xg_home
+                xg_goals_for += gf
+                xg_matches += 1
+
+            if match.corners_home is not None and match.corners_away is not None:
+                corners_for += match.corners_away
+                corners_against += match.corners_home
+                corners_matches += 1
+
         # Guardar estadísticas generales
         stats.wins = wins
         stats.draws = draws
@@ -232,6 +270,19 @@ class Command(BaseCommand):
         stats.failed_to_score = failed_to_score
         stats.btts_count = btts_count
         stats.over_25_count = over_25_count
+
+        # xG (expected goals)
+        stats.total_xg_for = round(xg_for, 2)
+        stats.total_xg_against = round(xg_against, 2)
+        stats.avg_xg_for = round(xg_for / xg_matches, 2) if xg_matches else 0
+        stats.avg_xg_against = round(xg_against / xg_matches, 2) if xg_matches else 0
+        stats.xg_overperformance = round((xg_goals_for - xg_for) / xg_matches, 2) if xg_matches else 0
+
+        # Corners
+        stats.total_corners_for = corners_for
+        stats.total_corners_against = corners_against
+        stats.avg_corners_for = round(corners_for / corners_matches, 2) if corners_matches else 0
+        stats.avg_corners_against = round(corners_against / corners_matches, 2) if corners_matches else 0
 
         # Forma reciente (últimos 5 partidos)
         recent_matches = list(home_matches.order_by('-utc_date')[:5]) + \
