@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, apiClient } from './client'
+import { ApiError, apiClient, apiPost } from './client'
 
 describe('apiClient', () => {
   beforeEach(() => {
@@ -59,5 +59,61 @@ describe('apiClient', () => {
 
     await expect(apiClient('/matches/999/')).rejects.toBeInstanceOf(ApiError)
     await expect(apiClient('/matches/999/')).rejects.toMatchObject({ status: 404 })
+  })
+})
+
+describe('apiPost', () => {
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn())
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('POSTs with a JSON body and content-type header', async () => {
+    vi.mocked(fetch).mockResolvedValue({
+      ok: true,
+      status: 201,
+      statusText: 'Created',
+      json: vi.fn().mockResolvedValue({ id: 7, status: 'pending' }),
+    } as unknown as Response)
+
+    await apiPost('/sync/start/', { seasons: '2026' })
+
+    expect(fetch).toHaveBeenCalledWith('/api/sync/start/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ seasons: '2026' }),
+    })
+  })
+
+  it('POSTs without a body and without content-type', async () => {
+    vi.mocked(fetch).mockResolvedValue({
+      ok: true,
+      status: 201,
+      statusText: 'Created',
+      json: vi.fn().mockResolvedValue({ id: 8 }),
+    } as unknown as Response)
+
+    await apiPost('/sync/start/')
+
+    expect(fetch).toHaveBeenCalledWith('/api/sync/start/', {
+      method: 'POST',
+      headers: undefined,
+      body: undefined,
+    })
+  })
+
+  it('throws an ApiError on a non-2xx response', async () => {
+    vi.mocked(fetch).mockResolvedValue({
+      ok: false,
+      status: 500,
+      statusText: 'Server Error',
+      json: vi.fn(),
+    } as unknown as Response)
+
+    await expect(apiPost('/sync/start/')).rejects.toBeInstanceOf(ApiError)
+    await expect(apiPost('/sync/start/')).rejects.toMatchObject({ status: 500 })
   })
 })

@@ -11,6 +11,7 @@ import App from './App'
 // data-fetching behavior (covered in features/home/HomePage.test.tsx).
 vi.mock('./api/client', () => ({
   apiClient: vi.fn().mockResolvedValue({ count: 0, next: null, previous: null, results: [] }),
+  apiPost: vi.fn(),
 }))
 
 function renderApp(path: string) {

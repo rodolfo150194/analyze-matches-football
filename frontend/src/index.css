@@ -81,6 +81,33 @@ html {
   scrollbar-color: rgb(var(--color-border-strong)) transparent;
 }
 
+/* Sync console (features/sync/SyncDock): animated diagonal stripes on the
+   progress bar while a job is running, like a broadcast timing screen. */
+.sync-progress-active {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgb(var(--color-bg) / 0.28) 0 6px,
+    transparent 6px 12px
+  );
+  background-size: 17px 17px;
+  animation: sync-progress-stripes 0.8s linear infinite;
+}
+
+@keyframes sync-progress-stripes {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: 17px 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sync-progress-active {
+    animation: none;
+  }
+}
+
 .scrollbar-theme::-webkit-scrollbar {
   width: 6px;
 }
