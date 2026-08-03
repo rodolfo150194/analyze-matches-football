@@ -1,4 +1,7 @@
 import { Route, Routes } from 'react-router-dom'
+import { LoginPage } from '../features/auth/LoginPage'
+import { RegisterPage } from '../features/auth/RegisterPage'
+import { VerifyEmailPage } from '../features/auth/VerifyEmailPage'
 import { EquipoPage } from '../features/equipo/EquipoPage'
 import { HomePage } from '../features/home/HomePage'
 import { PartidoPage } from '../features/partido/PartidoPage'
@@ -13,6 +16,9 @@ export function AppRoutes() {
       <Route path="/equipo/:teamId" element={<EquipoPage />} />
       <Route path="/partido/:matchId" element={<PartidoPage />} />
       <Route path="/value-bets" element={<ValueBetsPage />} />
+      <Route path="/login" element={<LoginPage />} />
+      <Route path="/register" element={<RegisterPage />} />
+      <Route path="/verify-email/:key" element={<VerifyEmailPage />} />
     </Routes>
   )
 }

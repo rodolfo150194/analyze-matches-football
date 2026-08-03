@@ -1,10 +1,14 @@
 import { Link, useNavigate } from 'react-router-dom'
+import { useLogoutMutation, useSessionQuery } from '../api/auth/queries'
 import { SearchBox } from './SearchBox'
 import { SportSelector } from './SportSelector'
 import { ThemeToggle } from './ThemeToggle'
 
 export function AppHeader() {
   const navigate = useNavigate()
+  const sessionQuery = useSessionQuery()
+  const logoutMutation = useLogoutMutation()
+  const user = sessionQuery.data?.meta?.is_authenticated ? sessionQuery.data.data?.user : undefined
 
   return (
     <header className="sticky top-0 z-50 border-b border-border-subtle bg-bg/90 backdrop-blur">
@@ -29,14 +33,25 @@ export function AppHeader() {
             Value Bets
           </button>
           <ThemeToggle />
-          <button
-            type="button"
-            disabled
-            title="Próximamente"
-            className="whitespace-nowrap rounded-pill border border-border-strong bg-transparent px-[18px] py-2.5 text-xs font-bold uppercase tracking-[0.03em] text-text-muted disabled:opacity-50"
-          >
-            Login
-          </button>
+          {user ? (
+            <button
+              type="button"
+              title="Cerrar sesión"
+              onClick={() => logoutMutation.mutate()}
+              disabled={logoutMutation.isPending}
+              className="whitespace-nowrap rounded-pill border border-border-strong bg-transparent px-[18px] py-2.5 text-xs font-bold uppercase tracking-[0.03em] text-text-primary disabled:opacity-50"
+            >
+              {user.email}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => navigate('/login')}
+              className="whitespace-nowrap rounded-pill border border-border-strong bg-transparent px-[18px] py-2.5 text-xs font-bold uppercase tracking-[0.03em] text-text-primary"
+            >
+              Login
+            </button>
+          )}
         </div>
       </div>
     </header>

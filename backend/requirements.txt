@@ -6,6 +6,9 @@ asgiref>=3.7.0
 djangorestframework>=3.14.0
 django-cors-headers>=4.3.0
 
+# Authentication — email/password + Google (headless API, no server templates)
+django-allauth[socialaccount]>=65.0
+
 # Production Server
 gunicorn>=21.2.0
 whitenoise>=6.6.0

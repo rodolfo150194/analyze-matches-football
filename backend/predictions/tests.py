@@ -4,11 +4,16 @@ fields on Match/Team, ApiFootballSyncState checkpoint model) and the
 pre-wipe backup mechanism in reset_database.py.
 """
 
+import json
 import os
+import re
 import tempfile
 from datetime import datetime, timedelta
 from unittest import mock
+from urllib.parse import unquote
 
+from django.contrib.auth.models import User
+from django.core import mail
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import IntegrityError, transaction
@@ -4807,3 +4812,158 @@ class ProductionConfigGuardTests(TestCase):
 
     def test_debug_false_with_valid_config_passes(self):
         self._check()  # no exception
+
+
+# ============================================================================
+# Auth: email/password signup + mandatory email verification, login, and
+# Google sign-in via allauth headless (app client, /api/auth/app/). These hit
+# the allauth headless JSON API directly (not DRF), so requests are posted as
+# application/json and asserted against allauth's response shape:
+# `{"status": <http status>, "data": {...}, "meta": {...}}`.
+# ============================================================================
+
+AUTH_BASE = '/api/auth/app/v1/auth/'
+
+
+class AuthTestCase(TestCase):
+    def post(self, path, payload):
+        return self.client.post(
+            AUTH_BASE + path,
+            data=json.dumps(payload),
+            content_type='application/json',
+        )
+
+    def get(self, path):
+        return self.client.get(AUTH_BASE + path)
+
+
+class SignupTests(AuthTestCase):
+    def test_signup_creates_unverified_user_and_sends_verification_email(self):
+        response = self.post('signup', {'email': 'new@example.com', 'password': 'a-strong-password-1'})
+        body = response.json()
+
+        # Mandatory verification: not fully authenticated yet, pending flow returned.
+        self.assertEqual(response.status_code, 401)
+        flow_ids = [f['id'] for f in body['data']['flows']]
+        self.assertIn('verify_email', flow_ids)
+
+        self.assertTrue(User.objects.filter(email='new@example.com').exists())
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn('new@example.com', mail.outbox[0].to)
+
+    def test_signup_with_already_registered_email_does_not_leak_or_duplicate(self):
+        # allauth deliberately responds the same way as a fresh signup here
+        # (anti user-enumeration) instead of a distinguishable error — it
+        # must not create a second User for the same email either.
+        self.post('signup', {'email': 'dup@example.com', 'password': 'first-password-1'})
+        response = self.post('signup', {'email': 'dup@example.com', 'password': 'second-password-1'})
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(User.objects.filter(email='dup@example.com').count(), 1)
+
+
+class LoginTests(AuthTestCase):
+    def _signup(self, email='verify@example.com', password='a-strong-password-1'):
+        self.post('signup', {'email': email, 'password': password})
+        return email, password
+
+    def _extract_verification_key(self):
+        # The link embeds the key URL-encoded (e.g. ':' as '%3A'); a real
+        # frontend router decodes the path param before this reaches the app,
+        # so we do the same here.
+        match = re.search(r'/verify-email/([^\s/]+)', mail.outbox[-1].body)
+        self.assertIsNotNone(match, 'verification link not found in email body')
+        return unquote(match.group(1))
+
+    def test_login_blocked_before_email_verified(self):
+        email, password = self._signup()
+        response = self.post('login', {'email': email, 'password': password})
+        body = response.json()
+
+        self.assertEqual(response.status_code, 401)
+        flow_ids = [f['id'] for f in body['data']['flows']]
+        self.assertIn('verify_email', flow_ids)
+
+    def test_login_after_email_verified_succeeds(self):
+        email, password = self._signup()
+        key = self._extract_verification_key()
+
+        # Verifying does not log the user in by itself — it just clears the
+        # `verify_email` pending flow so a subsequent login can succeed.
+        verify_response = self.post('email/verify', {'key': key})
+        verify_flow_ids = [f['id'] for f in verify_response.json()['data']['flows']]
+        self.assertNotIn('verify_email', verify_flow_ids)
+
+        login_response = self.post('login', {'email': email, 'password': password})
+        body = login_response.json()
+
+        self.assertEqual(login_response.status_code, 200)
+        self.assertEqual(body['data']['user']['email'], email)
+        self.assertIn('session_token', body['meta'])
+
+
+@override_settings(SOCIALACCOUNT_PROVIDERS={
+    'google': {'APPS': [{'client_id': 'test-client-id', 'secret': '', 'key': ''}]},
+})
+class GoogleProviderTokenTests(AuthTestCase):
+    @mock.patch('allauth.socialaccount.providers.google.views._verify_and_decode')
+    def test_google_token_login_creates_verified_user(self, mock_verify):
+        mock_verify.return_value = {
+            'sub': '1234567890',
+            'email': 'googleuser@example.com',
+            'email_verified': True,
+            'given_name': 'Google',
+            'family_name': 'User',
+        }
+
+        response = self.post('provider/token', {
+            'provider': 'google',
+            'process': 'login',
+            'token': {'client_id': 'test-client-id', 'id_token': 'fake-id-token'},
+        })
+        body = response.json()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(body['data']['user']['email'], 'googleuser@example.com')
+        self.assertIn('session_token', body['meta'])
+
+        user = User.objects.get(email='googleuser@example.com')
+        self.assertTrue(user.emailaddress_set.get(email='googleuser@example.com').verified)
+
+    @mock.patch('allauth.socialaccount.providers.google.views._verify_and_decode')
+    def test_google_token_wrong_client_id_rejected(self, mock_verify):
+        response = self.post('provider/token', {
+            'provider': 'google',
+            'process': 'login',
+            'token': {'client_id': 'someone-elses-client-id', 'id_token': 'fake-id-token'},
+        })
+        self.assertEqual(response.status_code, 400)
+        mock_verify.assert_not_called()
+
+
+class SessionEndpointTests(AuthTestCase):
+    def test_session_unauthenticated_returns_401(self):
+        response = self.get('session')
+        self.assertEqual(response.status_code, 401)
+
+    def test_session_with_valid_token_returns_user(self):
+        _, password = 'signup@example.com', 'a-strong-password-1'
+        user = User.objects.create_user(username='sess', email='signup@example.com', password=password)
+        user.emailaddress_set.create(email='signup@example.com', verified=True, primary=True)
+
+        login_response = self.post('login', {'email': 'signup@example.com', 'password': password})
+        token = login_response.json()['meta']['session_token']
+
+        response = self.client.get(AUTH_BASE + 'session', HTTP_X_SESSION_TOKEN=token)
+        body = response.json()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(body['data']['user']['email'], 'signup@example.com')
+
+
+class PublicApiUnaffectedTests(TestCase):
+    """Sanity check: adding allauth's auth class must not touch the public,
+    AllowAny read API (predictions.api)."""
+
+    def test_matches_endpoint_still_public(self):
+        response = self.client.get('/api/matches/')
+        self.assertEqual(response.status_code, 200)

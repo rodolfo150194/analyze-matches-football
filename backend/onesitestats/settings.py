@@ -76,10 +76,23 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
+    'django.contrib.sites',
     'rest_framework',
     'corsheaders',
+    'allauth',
+    'allauth.account',
+    'allauth.headless',
+    'allauth.socialaccount',
+    'allauth.socialaccount.providers.google',
     'predictions',
     'import_export'
+]
+
+SITE_ID = 1
+
+AUTHENTICATION_BACKENDS = [
+    'django.contrib.auth.backends.ModelBackend',
+    'allauth.account.auth_backends.AuthenticationBackend',
 ]
 
 MIDDLEWARE = [
@@ -89,6 +102,7 @@ MIDDLEWARE = [
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'allauth.account.middleware.AccountMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
@@ -100,8 +114,13 @@ try:
 except ImportError:
     pass
 
-# Django REST Framework — public, read-only API under /api/
+# Django REST Framework — public, read-only API under /api/, plus allauth
+# headless X-Session-Token auth for the endpoints that do require a user
+# (auth itself, and any future protected view).
 REST_FRAMEWORK = {
+    'DEFAULT_AUTHENTICATION_CLASSES': [
+        'allauth.headless.contrib.rest_framework.authentication.XSessionTokenAuthentication',
+    ],
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.AllowAny',
     ],
@@ -120,6 +139,12 @@ if cors_allowed_origins_env:
     CORS_ALLOWED_ORIGINS = [origin.strip() for origin in cors_allowed_origins_env.split(',') if origin.strip()]
 else:
     CORS_ALLOWED_ORIGINS = ['http://localhost:5173']
+
+# allauth headless auth uses a custom X-Session-Token header (app client,
+# no cookies) instead of Django's session cookie — needed since frontend
+# and backend live on different domains in production.
+from corsheaders.defaults import default_headers as _cors_default_headers  # noqa: E402
+CORS_ALLOW_HEADERS = list(_cors_default_headers) + ['x-session-token']
 
 ROOT_URLCONF = 'onesitestats.urls'
 
@@ -225,10 +250,53 @@ MEDIA_ROOT = BASE_DIR / 'media'
 # Default primary key field type
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
-# Authentication settings
-LOGIN_URL = '/login/'
-LOGIN_REDIRECT_URL = '/matches/'
-LOGOUT_REDIRECT_URL = '/login/'
+# Frontend base URL — allauth headless uses this to build the links it
+# emails out (email confirmation, password reset).
+FRONTEND_URL = os.getenv('FRONTEND_URL', 'http://localhost:5173')
+
+# django-allauth — email/password signup with mandatory email verification,
+# plus Google sign-in via the headless "provider token" flow (frontend gets
+# an id_token from Google Identity Services, backend verifies it — no
+# server-side OAuth redirect needed, so allauth.urls is not mounted).
+ACCOUNT_LOGIN_METHODS = {'email'}
+ACCOUNT_SIGNUP_FIELDS = ['email*', 'password1*', 'password2*']
+ACCOUNT_EMAIL_VERIFICATION = 'mandatory'
+ACCOUNT_EMAIL_SUBJECT_PREFIX = '[OnSide Stats] '
+
+HEADLESS_ONLY = True
+HEADLESS_FRONTEND_URLS = {
+    'account_confirm_email': f'{FRONTEND_URL}/verify-email/{{key}}',
+    'account_reset_password': f'{FRONTEND_URL}/reset-password',
+    'account_reset_password_from_key': f'{FRONTEND_URL}/reset-password/{{key}}',
+    'account_signup': f'{FRONTEND_URL}/register',
+    'socialaccount_login_error': f'{FRONTEND_URL}/login?error=google',
+}
+
+SOCIALACCOUNT_PROVIDERS = {
+    'google': {
+        'APPS': [
+            {
+                'client_id': os.getenv('GOOGLE_OAUTH_CLIENT_ID', ''),
+                'secret': os.getenv('GOOGLE_OAUTH_CLIENT_SECRET', ''),
+                'key': '',
+            },
+        ],
+    },
+}
+
+# Email — console backend in dev (prints to runserver stdout), real SMTP in
+# prod via env vars. Verification and password-reset emails go through this.
+EMAIL_BACKEND = os.getenv(
+    'EMAIL_BACKEND',
+    'django.core.mail.backends.console.EmailBackend' if DEBUG
+    else 'django.core.mail.backends.smtp.EmailBackend',
+)
+EMAIL_HOST = os.getenv('EMAIL_HOST', '')
+EMAIL_PORT = int(os.getenv('EMAIL_PORT', '587'))
+EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER', '')
+EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '')
+EMAIL_USE_TLS = os.getenv('EMAIL_USE_TLS', 'True') == 'True'
+DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'no-reply@onsidestats.local')
 
 # Season sync_scheduled resolves ApiFootballSyncState rows against (design
 # ADR-1, sdd/live-match-sync). `--season` on the command overrides this per

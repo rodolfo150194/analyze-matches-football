@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { apiClient } from '../api/client'
+import { useLogoutMutation, useSessionQuery } from '../api/auth/queries'
 import { AppHeader } from './AppHeader'
 import type { Competition, Paginated } from '../api/types'
 
@@ -12,7 +13,14 @@ vi.mock('../api/client', () => ({
   apiPost: vi.fn(),
 }))
 
+vi.mock('../api/auth/queries', () => ({
+  useSessionQuery: vi.fn(),
+  useLogoutMutation: vi.fn(),
+}))
+
 const mockedApiClient = vi.mocked(apiClient)
+const mockedUseSessionQuery = vi.mocked(useSessionQuery)
+const mockedUseLogoutMutation = vi.mocked(useLogoutMutation)
 
 const leaguesResponse: Paginated<Competition> = {
   count: 2,
@@ -49,6 +57,10 @@ function LocationEcho() {
 
 function renderHeader() {
   mockedApiClient.mockResolvedValue(leaguesResponse)
+  mockedUseSessionQuery.mockReturnValue({ data: undefined } as ReturnType<typeof useSessionQuery>)
+  mockedUseLogoutMutation.mockReturnValue(
+    { mutate: vi.fn(), isPending: false } as unknown as ReturnType<typeof useLogoutMutation>,
+  )
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={queryClient}>
@@ -57,6 +69,7 @@ function renderHeader() {
         <Routes>
           <Route path="/" element={<LocationEcho />} />
           <Route path="/value-bets" element={<LocationEcho />} />
+          <Route path="/login" element={<LocationEcho />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -100,11 +113,13 @@ describe('AppHeader', () => {
     expect(await screen.findByText('Location: /value-bets')).toBeInTheDocument()
   })
 
-  it('renders a disabled Login button with no destination', () => {
+  it('navigates to /login when Login is clicked while logged out', async () => {
+    const user = userEvent.setup()
     renderHeader()
 
-    const loginButton = screen.getByRole('button', { name: /login/i })
-    expect(loginButton).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: /login/i }))
+
+    expect(await screen.findByText('Location: /login')).toBeInTheDocument()
   })
 
   it('renders the theme toggle between Value Bets and Login', () => {
