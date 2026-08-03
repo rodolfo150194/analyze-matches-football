@@ -7,7 +7,10 @@ endpoint is added in batch A5.
 """
 
 import json
+import shutil
+import tempfile
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from unittest import mock
 
 from django.db import connection
@@ -23,9 +26,9 @@ from predictions.api.services import (
     refresh_team_trends,
 )
 from predictions.models import (
-    Coach, Competition, HeadToHead, Match, MatchIncident, MatchInjury, MatchOdds,
-    MatchOddsApiFootball, MatchPlayerStats, Player, PlayerStats, Prediction, Standing, Team,
-    TeamStats, TeamTrend,
+    Coach, Competition, HeadToHead, Match, MarketDistributionParams, MatchIncident, MatchInjury,
+    MatchOdds, MatchOddsApiFootball, MatchPlayerStats, Player, PlayerStats, Prediction, Standing,
+    Team, TeamStats, TeamTrend,
 )
 from predictions.views import calculate_standings
 
@@ -4251,4 +4254,208 @@ class TeamPlayerStatsTests(APITestCase):
         self.assertEqual(response.status_code, 200)
 
         self.assertEqual(len(small_queries.captured_queries), len(large_queries.captured_queries))
+
+
+class GaussianPredictionAPITest(APITestCase):
+    """Phase 5 (gaussian-per-market-predictions): `GET /api/gaussian-predictions/`
+    -- read-only, computed at request time from PR3's `gaussian_params.
+    params_for_match` + PR2's `gaussian_markets.*` pure functions. NEVER
+    persists (spec: "Read-only computed-at-request-time API"). This class
+    only exercises the viewset/serializer/filtering wiring on top of the
+    already-tested PR2/PR3 math and assembly layers.
+    """
+
+    def setUp(self):
+        self.competition = Competition.objects.create(
+            code='GQ', name='Gaussian API League', country='Testland', current_season=2024,
+        )
+
+    def _team(self, name):
+        return Team.objects.create(name=name, short_name=name[:3].upper(), tla=name[:3].upper())
+
+    def _match(self, home_name, away_name, competition=None, days_ahead=1):
+        return Match.objects.create(
+            competition=competition or self.competition, season=2024,
+            home_team=self._team(home_name), away_team=self._team(away_name),
+            utc_date=timezone.now() + timedelta(days=days_ahead),
+            status='SCHEDULED',
+        )
+
+    def test_gaussian_predictions_shape_has_match_and_all_six_markets(self):
+        match = self._match('GA', 'GB')
+
+        response = self.client.get('/api/gaussian-predictions/', {'match': match.id})
+
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data['count'], 1)
+        row = data['results'][0]
+        self.assertIn('match', row)
+        self.assertEqual(row['match']['id'], match.id)
+        self.assertIn('markets', row)
+        for key in (
+            '1x2', 'handicap', 'over_under_goals', 'over_under_corners',
+            'over_under_shots', 'btts',
+        ):
+            self.assertIn(key, row['markets'])
+
+    def test_1x2_probabilities_sum_to_one(self):
+        match = self._match('GC', 'GD')
+
+        response = self.client.get('/api/gaussian-predictions/', {'match': match.id})
+
+        probs = response.json()['results'][0]['markets']['1x2']['probabilities']
+        self.assertAlmostEqual(probs['home'] + probs['draw'] + probs['away'], 1.0, places=6)
+
+    def test_nonexistent_match_returns_empty_not_500(self):
+        response = self.client.get('/api/gaussian-predictions/', {'match': 999999})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['count'], 0)
+        self.assertEqual(response.json()['results'], [])
+
+    def test_endpoint_never_writes_to_db(self):
+        match = self._match('GE', 'GF')
+        params_before = MarketDistributionParams.objects.count()
+        predictions_before = Prediction.objects.count()
+
+        response = self.client.get('/api/gaussian-predictions/', {'match': match.id})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(MarketDistributionParams.objects.count(), params_before)
+        self.assertEqual(Prediction.objects.count(), predictions_before)
+
+    def test_no_promoted_pickle_still_returns_200(self):
+        """D2 regression (design's hard decoupling rule): with an EMPTY
+        `ML_MODELS_DIR` (no promoted pointer -- `model_store.live_model_path()`
+        would raise `ModelNotPromoted`), the endpoint must still return 200
+        with real probabilities. Proves `gaussian_params.params_for_match`
+        never reaches the promoted-pickle path end-to-end, not just at the
+        unit level (PR3's `test_no_pickle_modules_imported` already covers
+        the unit level)."""
+        match = self._match('GG', 'GH')
+        tmpdir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmpdir, ignore_errors=True)
+
+        with override_settings(ML_MODELS_DIR=tmpdir):
+            response = self.client.get('/api/gaussian-predictions/', {'match': match.id})
+
+        self.assertEqual(response.status_code, 200)
+        probs = response.json()['results'][0]['markets']['1x2']['probabilities']
+        self.assertAlmostEqual(probs['home'] + probs['draw'] + probs['away'], 1.0, places=6)
+
+    def test_params_scope_and_mu_source_default_with_no_calibration(self):
+        match = self._match('GI', 'GJ')
+
+        response = self.client.get('/api/gaussian-predictions/', {'match': match.id})
+
+        market = response.json()['results'][0]['markets']['1x2']
+        self.assertEqual(market['params_scope'], 'default')
+        self.assertEqual(market['mu_source'], 'baseline')
+        self.assertIsNone(market['sample_size'])
+
+    def test_handicap_default_lines_home_away_sum_to_one(self):
+        match = self._match('GK', 'GL')
+
+        response = self.client.get('/api/gaussian-predictions/', {'match': match.id})
+
+        handicap = response.json()['results'][0]['markets']['handicap']
+        self.assertIn('-0.5', handicap['lines'])
+        self.assertIn('0.5', handicap['lines'])
+        for line_probs in handicap['lines'].values():
+            self.assertAlmostEqual(line_probs['home'] + line_probs['away'], 1.0, places=6)
+
+    def test_handicap_arbitrary_line_query_param_included(self):
+        match = self._match('GM', 'GN')
+
+        response = self.client.get(
+            '/api/gaussian-predictions/', {'match': match.id, 'handicap_line': '-1.25'},
+        )
+
+        handicap = response.json()['results'][0]['markets']['handicap']
+        self.assertIn('-1.25', handicap['lines'])
+
+    def test_over_under_goals_default_lines_and_arbitrary_line(self):
+        match = self._match('GO', 'GP')
+
+        response = self.client.get(
+            '/api/gaussian-predictions/', {'match': match.id, 'goals_line': '2.75'},
+        )
+
+        goals = response.json()['results'][0]['markets']['over_under_goals']
+        self.assertIn('2.5', goals['lines'])
+        self.assertIn('2.75', goals['lines'])
+        for line_probs in goals['lines'].values():
+            self.assertAlmostEqual(line_probs['over'] + line_probs['under'], 1.0, places=6)
+
+    def test_over_under_corners_and_shots_arbitrary_lines(self):
+        match = self._match('GQ2', 'GR')
+
+        response = self.client.get(
+            '/api/gaussian-predictions/',
+            {'match': match.id, 'corners_line': '11.0', 'shots_line': '23.5'},
+        )
+
+        markets = response.json()['results'][0]['markets']
+        self.assertIn('11.0', markets['over_under_corners']['lines'])
+        self.assertIn('23.5', markets['over_under_shots']['lines'])
+
+    def test_btts_probability_is_valid_probability(self):
+        match = self._match('GS', 'GT')
+
+        response = self.client.get('/api/gaussian-predictions/', {'match': match.id})
+
+        btts = response.json()['results'][0]['markets']['btts']
+        self.assertGreater(btts['probability'], 0.0)
+        self.assertLess(btts['probability'], 1.0)
+        self.assertEqual(btts['params_scope'], 'default')
+
+    def test_filter_by_competition_excludes_other_competitions(self):
+        match = self._match('GU', 'GV')
+        other_competition = Competition.objects.create(
+            code='GX', name='Other League', country='Otherland',
+        )
+        other_match = self._match('GW', 'GY', competition=other_competition)
+
+        response = self.client.get('/api/gaussian-predictions/', {'competition': self.competition.id})
+
+        ids = {row['match']['id'] for row in response.json()['results']}
+        self.assertIn(match.id, ids)
+        self.assertNotIn(other_match.id, ids)
+
+    def test_invalid_competition_param_returns_400(self):
+        response = self.client.get('/api/gaussian-predictions/', {'competition': 'abc'})
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_nonfinite_line_param_returns_400_not_500(self):
+        """Review fix: `float('nan')`/`float('inf')` parse successfully but
+        are not JSON-encodable (STRICT_JSON=True) once they flow through
+        `norm.cdf` into a probability -- must be rejected at the query-param
+        boundary instead of crashing at response-rendering time."""
+        match = self._match('GZ', 'HA')
+
+        for bad_value in ('nan', 'inf', '-inf'):
+            response = self.client.get(
+                '/api/gaussian-predictions/', {'match': match.id, 'handicap_line': bad_value},
+            )
+            self.assertEqual(response.status_code, 400, msg=f'handicap_line={bad_value}')
+
+    def test_unfiltered_request_excludes_non_scheduled_matches(self):
+        """Review fix: without an explicit `match` id, the queryset must be
+        bounded to SCHEDULED matches (mirrors `ValueBetViewSet`), not scan
+        every historical `Match` row on every request."""
+        scheduled = self._match('HB', 'HC')
+        finished = Match.objects.create(
+            competition=self.competition, season=2024,
+            home_team=self._team('HD'), away_team=self._team('HE'),
+            utc_date=timezone.now() - timedelta(days=1),
+            status='FINISHED', home_score=1, away_score=0,
+        )
+
+        response = self.client.get('/api/gaussian-predictions/')
+
+        ids = {row['match']['id'] for row in response.json()['results']}
+        self.assertIn(scheduled.id, ids)
+        self.assertNotIn(finished.id, ids)
 

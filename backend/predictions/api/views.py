@@ -7,6 +7,7 @@ value-bets ViewSet.
 """
 
 import logging
+import math
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -18,6 +19,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet, ReadOnlyModelViewSet
 
+from predictions.ml import gaussian_markets, gaussian_params
 from predictions.ml.value_bets import GRADE_TABLE, MARKETS, value_bets_for_matches
 from predictions.models import (
     Competition, Match, MatchIncident, PlayerStats, Prediction, Team, TeamStats,
@@ -26,9 +28,9 @@ from predictions.views import calculate_standings
 
 from .pagination import StandardPagination
 from .serializers import (
-    CompetitionSerializer, MatchDetailSerializer, MatchListSerializer,
-    PlayerSeasonStatsSerializer, PredictionListSerializer, StandingRowSerializer,
-    TeamProfileSerializer, TeamSearchSerializer, TeamStatsSerializer,
+    CompetitionSerializer, GaussianPredictionSerializer, MatchDetailSerializer,
+    MatchListSerializer, PlayerSeasonStatsSerializer, PredictionListSerializer,
+    StandingRowSerializer, TeamProfileSerializer, TeamSearchSerializer, TeamStatsSerializer,
     ValueBetSerializer,
 )
 from .services import (
@@ -485,3 +487,194 @@ class ValueBetViewSet(GenericViewSet):
         response = self.get_paginated_response(serializer.data)
         response.data['disclaimer'] = self.DISCLAIMER
         return response
+
+
+class GaussianPredictionViewSet(GenericViewSet):
+    """Per-market latent-Gaussian probabilities, `GET /api/gaussian-predictions/`
+    only (no detail route). Computed at request time via
+    `gaussian_params.params_for_match` (PR3) + `gaussian_markets.*` (PR2) --
+    NEVER writes to `Prediction`/`MarketDistributionParams` (design layer 3
+    "delivery"; spec's "Read-only computed-at-request-time API"
+    requirement). Mirrors `ValueBetViewSet`'s shape: explicit `list()` over
+    a plain Python list of computed rows + `StandardPagination.
+    paginate_queryset(rows)`.
+    """
+
+    serializer_class = GaussianPredictionSerializer
+    pagination_class = StandardPagination
+
+    # Default line sets (spec's arbitrary-line scenarios for handicap/O-U
+    # goals/corners/shots); the matching `*_line` query param adds one more
+    # arbitrary line on top of these, it never replaces the defaults.
+    DEFAULT_HANDICAP_LINES = (-1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5)
+    DEFAULT_GOALS_LINES = (1.5, 2.5, 3.5)
+    DEFAULT_CORNERS_LINES = (8.5, 9.5, 10.5)
+    DEFAULT_SHOTS_LINES = (22.5, 24.5)
+
+    def get_queryset(self):
+        queryset = Match.objects.select_related('competition', 'home_team', 'away_team')
+
+        params = self.request.query_params
+
+        match_param = params.get('match')
+        if match_param is not None:
+            try:
+                queryset = queryset.filter(id=int(match_param))
+            except (TypeError, ValueError):
+                raise ValidationError({'match': 'Must be an integer.'})
+        else:
+            # No explicit match id: bound the scan to scheduled matches, same
+            # as ValueBetViewSet (views.py:412-419) -- an unfiltered query
+            # over every historical Match would run params_for_match's ~12
+            # DB queries per row for the whole table.
+            queryset = queryset.filter(status='SCHEDULED')
+
+        competition = params.get('competition')
+        if competition is not None:
+            try:
+                queryset = queryset.filter(competition_id=int(competition))
+            except (TypeError, ValueError):
+                raise ValidationError({'competition': 'Must be an integer.'})
+
+        date_from = params.get('date_from')
+        if date_from is not None:
+            try:
+                parsed_from = datetime.strptime(date_from, '%Y-%m-%d').date()
+            except ValueError:
+                raise ValidationError({'date_from': 'Must be in YYYY-MM-DD format.'})
+            queryset = queryset.filter(utc_date__date__gte=parsed_from)
+
+        date_to = params.get('date_to')
+        if date_to is not None:
+            try:
+                parsed_to = datetime.strptime(date_to, '%Y-%m-%d').date()
+            except ValueError:
+                raise ValidationError({'date_to': 'Must be in YYYY-MM-DD format.'})
+            queryset = queryset.filter(utc_date__date__lte=parsed_to)
+
+        return queryset
+
+    @staticmethod
+    def _optional_line(params, key):
+        value = params.get(key)
+        if value is None:
+            return None
+        try:
+            parsed = float(value)
+        except (TypeError, ValueError):
+            raise ValidationError({key: 'Must be a number.'})
+        if not math.isfinite(parsed):
+            raise ValidationError({key: 'Must be a finite number.'})
+        return parsed
+
+    @staticmethod
+    def _lines_with_optional(defaults, extra_line):
+        lines = list(defaults)
+        if extra_line is not None and extra_line not in lines:
+            lines.append(extra_line)
+        return lines
+
+    @staticmethod
+    def _over_under(line, mu, sigma):
+        over = gaussian_markets.over_probability(line, mu, sigma)
+        return {'over': over, 'under': 1.0 - over}
+
+    def _build_row(self, match, handicap_lines, goals_lines, corners_lines, shots_lines):
+        params = gaussian_params.params_for_match(match)
+        goal_diff = params['goal_diff']
+        goal_total = params['goal_total']
+        corners = params['corners_total']
+        shots = params['shots_total']
+        btts = params['btts']
+
+        return {
+            'match': match,
+            'markets': {
+                '1x2': {
+                    'mu': goal_diff['mu'], 'sigma': goal_diff['sigma'],
+                    'params_scope': goal_diff['params_scope'],
+                    'mu_source': goal_diff['mu_source'], 'sample_size': goal_diff['sample_size'],
+                    'probabilities': gaussian_markets.three_way_probabilities(
+                        goal_diff['mu'], goal_diff['sigma'],
+                    ),
+                },
+                'handicap': {
+                    'mu': goal_diff['mu'], 'sigma': goal_diff['sigma'],
+                    'params_scope': goal_diff['params_scope'],
+                    'mu_source': goal_diff['mu_source'], 'sample_size': goal_diff['sample_size'],
+                    'lines': {
+                        line: gaussian_markets.handicap_probabilities(
+                            line, goal_diff['mu'], goal_diff['sigma'],
+                        )
+                        for line in handicap_lines
+                    },
+                },
+                'over_under_goals': {
+                    'mu': goal_total['mu'], 'sigma': goal_total['sigma'],
+                    'params_scope': goal_total['params_scope'],
+                    'mu_source': goal_total['mu_source'], 'sample_size': goal_total['sample_size'],
+                    'lines': {
+                        line: self._over_under(line, goal_total['mu'], goal_total['sigma'])
+                        for line in goals_lines
+                    },
+                },
+                'over_under_corners': {
+                    'mu': corners['mu'], 'sigma': corners['sigma'],
+                    'params_scope': corners['params_scope'],
+                    'mu_source': corners['mu_source'], 'sample_size': corners['sample_size'],
+                    'lines': {
+                        line: self._over_under(line, corners['mu'], corners['sigma'])
+                        for line in corners_lines
+                    },
+                },
+                'over_under_shots': {
+                    'mu': shots['mu'], 'sigma': shots['sigma'],
+                    'params_scope': shots['params_scope'],
+                    'mu_source': shots['mu_source'], 'sample_size': shots['sample_size'],
+                    'lines': {
+                        line: self._over_under(line, shots['mu'], shots['sigma'])
+                        for line in shots_lines
+                    },
+                },
+                'btts': {
+                    'probability': gaussian_markets.btts_probability(
+                        goal_total['mu'], goal_diff['mu'],
+                        goal_total['sigma'], goal_diff['sigma'], goal_diff['rho'],
+                    ),
+                    'params_scope': btts['params_scope'],
+                },
+            },
+        }
+
+    def list(self, request, *args, **kwargs):
+        params = request.query_params
+
+        handicap_lines = self._lines_with_optional(
+            self.DEFAULT_HANDICAP_LINES, self._optional_line(params, 'handicap_line'),
+        )
+        goals_lines = self._lines_with_optional(
+            self.DEFAULT_GOALS_LINES, self._optional_line(params, 'goals_line'),
+        )
+        corners_lines = self._lines_with_optional(
+            self.DEFAULT_CORNERS_LINES, self._optional_line(params, 'corners_line'),
+        )
+        shots_lines = self._lines_with_optional(
+            self.DEFAULT_SHOTS_LINES, self._optional_line(params, 'shots_line'),
+        )
+
+        # Paginate the queryset BEFORE computing rows: params_for_match runs
+        # ~12 DB queries per match, so building rows for the full queryset
+        # first (then slicing) would do unbounded work regardless of page
+        # size. Page slicing happens at the DB level via LIMIT/OFFSET.
+        page = self.paginate_queryset(self.get_queryset())
+        matches = page if page is not None else self.get_queryset()
+        rows = [
+            self._build_row(match, handicap_lines, goals_lines, corners_lines, shots_lines)
+            for match in matches
+        ]
+
+        if page is not None:
+            serializer = self.get_serializer(rows, many=True)
+            return self.get_paginated_response(serializer.data)
+        serializer = self.get_serializer(rows, many=True)
+        return Response(serializer.data)

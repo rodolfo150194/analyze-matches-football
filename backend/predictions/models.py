@@ -750,6 +750,63 @@ class PoissonParams(models.Model):
         return self.defense_strength * 100
 
 
+class MarketDistributionParams(models.Model):
+    """
+    Sigma/mu_baseline calibrados por competición/temporada para el modelo
+    gaussiano por mercado (predictions/ml/gaussian_markets.py). Estilo
+    análogo a PoissonParams, pero la clave es el latente
+    (goal_diff/goal_total/corners_total/shots_total), no el equipo: sigma es
+    una propiedad del mercado, no de un equipo en particular.
+    """
+    MARKET_KEY_CHOICES = [
+        ('goal_diff', 'Goal Difference'),
+        ('goal_total', 'Total Goals'),
+        ('corners_total', 'Total Corners'),
+        ('shots_total', 'Total Shots'),
+    ]
+
+    competition = models.ForeignKey(
+        Competition,
+        on_delete=models.CASCADE,
+        related_name='market_distribution_params'
+    )
+    season = models.IntegerField(
+        null=True, blank=True, db_index=True,
+        help_text='NULL = fila competition-wide (tier 2 del fallback chain)'
+    )
+    market_key = models.CharField(max_length=32, choices=MARKET_KEY_CHOICES)
+
+    mu_baseline = models.FloatField(
+        help_text='Media del latente observado; fallback de mu cuando no hay PoissonParams'
+    )
+    sigma = models.FloatField(
+        help_text='Desvío estándar RESIDUAL (actual - mu predicho), nunca el sd crudo de la liga'
+    )
+    correlation = models.FloatField(
+        null=True, blank=True,
+        help_text='rho empírico home/away goals; solo se calibra en la fila goal_diff (BTTS, design D4)'
+    )
+    sample_size = models.IntegerField()
+
+    # Metadata
+    calculated_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'market_distribution_params'
+        verbose_name = 'Market Distribution Params'
+        verbose_name_plural = 'Market Distribution Params'
+        unique_together = [['competition', 'season', 'market_key']]
+        indexes = [
+            models.Index(fields=['competition', 'season', 'market_key']),
+            models.Index(fields=['competition', 'market_key']),
+        ]
+
+    def __str__(self):
+        season_str = f"Season {self.season}" if self.season else "All seasons"
+        return f"{self.competition.code} {self.market_key} ({season_str}): sigma={self.sigma:.2f}"
+
+
 class Prediction(models.Model):
     """Predicciones realizadas"""
     match = models.ForeignKey(

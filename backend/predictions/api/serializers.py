@@ -691,3 +691,32 @@ class ValueBetSerializer(serializers.Serializer):
     # line is the bookmaker's actual offered line when it differs.
     line = serializers.FloatField(allow_null=True)
     model_line = serializers.FloatField(allow_null=True)
+
+
+class GaussianMarketSerializer(serializers.Serializer):
+    """One entry of `GaussianPredictionSerializer.markets` (Phase 5,
+    gaussian-per-market-predictions). Shape differs per market key -- 1x2
+    carries `probabilities`, handicap/over-under carry `lines`, btts carries
+    only `probability` -- so every field is optional; the view only ever
+    populates the fields relevant to the market it is building.
+    """
+
+    mu = serializers.FloatField(required=False)
+    sigma = serializers.FloatField(required=False)
+    params_scope = serializers.CharField(required=False)
+    mu_source = serializers.CharField(required=False)
+    sample_size = serializers.IntegerField(required=False, allow_null=True)
+    probabilities = serializers.DictField(required=False)
+    lines = serializers.DictField(required=False)
+    probability = serializers.FloatField(required=False)
+
+
+class GaussianPredictionSerializer(serializers.Serializer):
+    """Adapts one row dict built by `GaussianPredictionViewSet.list()` --
+    plain `Serializer` over a computed (non-ORM) dict, same precedent as
+    `ValueBetSerializer` above. Never backed by a persisted model instance
+    (spec: "Read-only computed-at-request-time API").
+    """
+
+    match = ValueBetMatchSerializer()
+    markets = serializers.DictField(child=GaussianMarketSerializer())
