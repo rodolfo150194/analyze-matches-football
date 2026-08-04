@@ -15,19 +15,19 @@ if ($migrate.ExitCode -ne 0) {
 
 # Cada servidor abre su propia ventana de consola con los logs en vivo:
 # - Backend:  "manage.py runserver"  -> http://127.0.0.1:8000/
-# - Frontend: "npm run dev -- --host" -> http://localhost:5173/
+# - Frontend: "pnpm run dev -- --host" -> http://localhost:5173/
 $backend = Start-Process -FilePath $venvPython `
   -ArgumentList 'manage.py', 'runserver' `
   -WorkingDirectory "$root\backend" `
   -PassThru
 $backend.Id | Out-File "$root\backend\_dev_backend.pid"
 
-$frontend = Start-Process -FilePath 'npm.cmd' `
+$frontend = Start-Process -FilePath 'pnpm.cmd' `
   -ArgumentList 'run', 'dev', '--', '--host' `
   -WorkingDirectory "$root\frontend" `
   -PassThru
 $frontend.Id | Out-File "$root\frontend\_dev_frontend.pid"
 
 Write-Output "Backend  (PID $($backend.Id))  -> http://127.0.0.1:8000/  (logs en su ventana 'manage.py runserver')"
-Write-Output "Frontend (PID $($frontend.Id)) -> http://localhost:5173/  (logs en su ventana 'npm run dev')"
+Write-Output "Frontend (PID $($frontend.Id)) -> http://localhost:5173/  (logs en su ventana 'pnpm run dev')"
 Write-Output "Cierra cada ventana de servidor para detenerlo."
