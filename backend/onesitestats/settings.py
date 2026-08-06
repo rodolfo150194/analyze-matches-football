@@ -284,11 +284,14 @@ SOCIALACCOUNT_PROVIDERS = {
     },
 }
 
-# Email — console backend in dev (prints to runserver stdout), real SMTP in
-# prod via env vars. Verification and password-reset emails go through this.
+# Email — console backend in dev (prints to runserver stdout), Resend API in
+# prod when RESEND_API_KEY is set. Verification and password-reset emails go
+# through this.
+RESEND_API_KEY = os.getenv('RESEND_API_KEY', '')
 EMAIL_BACKEND = os.getenv(
     'EMAIL_BACKEND',
     'django.core.mail.backends.console.EmailBackend' if DEBUG
+    else 'onesitestats.email_backend.ResendEmailBackend' if RESEND_API_KEY
     else 'django.core.mail.backends.smtp.EmailBackend',
 )
 EMAIL_HOST = os.getenv('EMAIL_HOST', '')
