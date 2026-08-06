@@ -7,7 +7,8 @@ from import_export.widgets import ForeignKeyWidget
 from .models import (
     Coach, Competition, Team, Match, TeamStats, HeadToHead, Prediction,
     Player, PlayerStats, MatchPlayerStats, ShotEvent, TeamMarketValue, PlayerInjury,
-    MatchIncident, MatchInjury, Injury, LLMAnalysis, LLMValueBet
+    MatchIncident, MatchInjury, Injury, LLMAnalysis, LLMValueBet,
+    ForecastSnapshot, ForecastProbability, ForecastScoreRun,
 )
 
 
@@ -1324,6 +1325,61 @@ class InjuryAdmin(admin.ModelAdmin):
     )
 
     readonly_fields = ('created_at', 'updated_at')
+
+@admin.register(ForecastSnapshot)
+class ForecastSnapshotAdmin(admin.ModelAdmin):
+    """Read-only view of frozen pre-kickoff forecasts (change A). The admin
+    IS the day-one UI for accuracy tracking -- without accumulated data,
+    an endpoint+frontend would be premature (plan change A)."""
+    list_display = ('match', 'engine', 'computed_at', 'minutes_to_kickoff', 'provenance', 'engine_version')
+    list_filter = ('engine', 'provenance', ('computed_at', admin.DateFieldListFilter))
+    search_fields = ('match__home_team__name', 'match__away_team__name')
+    ordering = ('-computed_at',)
+    list_select_related = ('match__home_team', 'match__away_team')
+    readonly_fields = (
+        'match', 'engine', 'computed_at', 'minutes_to_kickoff', 'provenance',
+        'engine_version', 'source_prediction', 'context',
+    )
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(ForecastProbability)
+class ForecastProbabilityAdmin(admin.ModelAdmin):
+    list_display = ('snapshot', 'market_key', 'line', 'selection', 'probability', 'outcome', 'resolution_status')
+    list_filter = ('market_key', 'resolution_status')
+    readonly_fields = ('snapshot', 'market_key', 'line', 'selection', 'probability', 'outcome', 'resolution_status', 'resolved_at')
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(ForecastScoreRun)
+class ForecastScoreRunAdmin(admin.ModelAdmin):
+    list_display = ('competition', 'engine', 'market_key', 'line', 'window_start', 'window_end', 'sample_size', 'brier', 'logloss', 'coverage_pct', 'calculated_at')
+    list_filter = ('engine', 'market_key', ('calculated_at', admin.DateFieldListFilter))
+    readonly_fields = (
+        'competition', 'engine', 'market_key', 'line', 'window_start', 'window_end',
+        'sample_size', 'brier', 'logloss', 'accuracy', 'mean_probability',
+        'mean_outcome', 'coverage_pct', 'calculated_at',
+    )
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
 
 '''
 PARKED: Betting/Bankroll/LLM Analysis admin — decoupled from the active

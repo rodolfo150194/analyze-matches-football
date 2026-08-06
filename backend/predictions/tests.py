@@ -1495,6 +1495,7 @@ class SyncScheduledNormalizerChainTest(TestCase):
         self.assertEqual(names, [
             'normalize_match_odds', 'normalize_match_injuries', 'normalize_match_events',
             'normalize_match_lineups', 'normalize_match_players', 'sync_pre_match_lineups',
+            'snapshot_forecasts', 'score_forecasts',
         ])
 
     @override_settings(SYNC_SEASON='2024', NORMALIZE_PLAYERS_LOOKBACK_DAYS=3)
@@ -1527,17 +1528,25 @@ class SyncScheduledNormalizerChainTest(TestCase):
         self.assertEqual(names, [
             'normalize_match_odds', 'normalize_match_injuries', 'normalize_match_events',
             'normalize_match_lineups', 'normalize_match_players', 'sync_pre_match_lineups',
+            'snapshot_forecasts', 'score_forecasts',
         ])
         self.mock_cmd._refresh_trends.assert_called_once()
 
     @override_settings(SYNC_SEASON='2024')
-    def test_dry_run_forwarded_to_all_six_normalizers_and_skips_trend_refresh(self):
+    def test_dry_run_forwarded_to_all_normalizers_and_skips_forecast_tick(self):
+        """snapshot/score run inside the `if not dry_run` block, so a
+        --dry-run tick must NOT invoke them (nor _refresh_trends) -- but
+        every invoked call still carries `dry_run=True`."""
         call_command('sync_scheduled', '--dry-run')
 
         self.assertEqual(len(self.mock_call_command.call_args_list), 6)
         for call in self.mock_call_command.call_args_list:
             self.assertEqual(call.kwargs['dry_run'], True)
         self.mock_cmd._refresh_trends.assert_not_called()
+        self.assertFalse(any(
+            c.args[0] in ('snapshot_forecasts', 'score_forecasts')
+            for c in self.mock_call_command.call_args_list
+        ))
 
 
 # ============================================================================

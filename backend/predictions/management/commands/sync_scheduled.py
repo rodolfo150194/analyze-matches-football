@@ -22,6 +22,16 @@ partidos SCHEDULED proximos a arrancar reciben la alineacion confirmada de
 API-Football (ver ese comando para la ventana de tiempo usada) antes del
 kickoff, sin depender de una corrida manual.
 
+Por ultimo corren snapshot_forecasts + score_forecasts (forecast-accuracy-
+tracking, change A): congelar las probabilidades pre-kickoff de los
+partidos proximos a arrancar y resolver el outcome de los ya terminados.
+NO son acciones del allowlist `SCHEDULED_ACTIONS` (linea 49) a proposito:
+esa lista gobierna acciones consumidoras de cuota de API-Football, mientras
+que el snapshot/scoring es DB+CPU puro (params_for_match ~12 queries por
+partido + get_advanced_stats que escanea historia). Van aca, junto a
+sync_pre_match_lineups y _refresh_trends, aislados por try/except via
+`_run_normalizer`, para que una excepcion no aborte el tick.
+
 Uso:
     python manage.py sync_scheduled
     python manage.py sync_scheduled --season 2024
@@ -136,6 +146,19 @@ class Command(BaseCommand):
 
         if not dry_run:
             cmd._refresh_trends(competitions, seasons)
+            # DB+CPU pure (no API-Football quota): freeze pre-kickoff forecasts
+            # and resolve finished outcomes every tick (change A). They run
+            # inside the `if not dry_run` block on purpose -- dry-run must
+            # not write snapshots, and the chain kwargs invariant holds
+            # (every call receives dry_run, see SyncScheduledNormalizerChainTest).
+            self._run_normalizer(
+                'snapshot_forecasts', competitions=','.join(competitions),
+                season=season, dry_run=dry_run,
+            )
+            self._run_normalizer(
+                'score_forecasts', competitions=','.join(competitions),
+                season=season, dry_run=dry_run,
+            )
 
     def _run_normalizer(self, name, **kwargs):
         """call_command aislado: una excepcion no aborta el tick."""

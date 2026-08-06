@@ -909,6 +909,175 @@ class MarketCalibrationRun(models.Model):
         return f"{self.competition.code} {self.market_key} ({season_str}) @ {self.calculated_at:%Y-%m-%d %H:%M}"
 
 
+class ForecastSnapshot(models.Model):
+    """
+    Frozen pre-kickoff forecast (forecast-accuracy-tracking, change A): one
+    row per (match, engine), the wide header of a hybrid wide-header + long-
+    detail design. `probabilities` (related name) hold the per-selection
+    rows. `context` captures the mu/sigma/rho/params_scope that produced the
+    rows plus any frozen odds -- provenance is fixed per snapshot, so it
+    lives here instead of repeating ~47 times in the detail rows.
+
+    Semantics: freeze once, first tick inside the lookahead window. The
+    `(match, engine)` unique constraint IS the idempotency -- a re-run
+    simply skips rows that already exist. `probability` in the detail rows
+    is IMMUTABLE; the scorer resolves `outcome` from match facts and never
+    touches it (tested).
+    """
+    ENGINE_CHOICES = [
+        ('gaussian', 'Gaussian'),
+        ('ensemble', 'Ensemble'),
+        ('market', 'Market (de-vigged odds)'),
+    ]
+    PROVENANCE_CHOICES = [
+        ('live', 'Live'),
+        ('backfill', 'Backfill'),
+    ]
+
+    match = models.ForeignKey(
+        Match, on_delete=models.CASCADE, related_name='forecast_snapshots',
+    )
+    engine = models.CharField(max_length=16, choices=ENGINE_CHOICES)
+    computed_at = models.DateTimeField(default=timezone.now)
+    minutes_to_kickoff = models.IntegerField(
+        help_text='Minutes between this snapshot and kickoff (0..lookahead)',
+    )
+    provenance = models.CharField(
+        max_length=8, choices=PROVENANCE_CHOICES, default='live',
+        help_text='live = frozen by the scheduler pre-kickoff; backfill = created by --force/manual runs',
+    )
+    engine_version = models.CharField(max_length=50, null=True, blank=True)
+    source_prediction = models.ForeignKey(
+        'Prediction', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='forecast_snapshots',
+        help_text='Ensemble provenance: the Prediction row this snapshot copies values from',
+    )
+    context = models.JSONField(default=dict)
+
+    class Meta:
+        db_table = 'forecast_snapshots'
+        verbose_name = 'Forecast Snapshot'
+        verbose_name_plural = 'Forecast Snapshots'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['match', 'engine'],
+                name='uniq_forecast_snapshot_match_engine',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['engine', 'computed_at']),
+            models.Index(fields=['match']),
+        ]
+
+    def __str__(self):
+        return f"{self.engine} snapshot for {self.match} @ {self.computed_at:%Y-%m-%d %H:%M}"
+
+
+class ForecastProbability(models.Model):
+    """
+    One frozen probability row (forecast-accuracy-tracking, change A): the
+    long detail under a `ForecastSnapshot` header. Long (not wide) because
+    the gaussian emits an unbounded cartesian of lines per market -- adding
+    a new market or line costs ZERO migrations (the project already paid the
+    cost of the wide `Prediction` schema and its corners-line approximations).
+
+    `probability` is INMUTABLE -- the scorer resolves `outcome` from match
+    facts and never writes it (spec requirement, tested). `outcome` is
+    derived (0/1/None), so recomputing it after a data correction is
+    correcting, not falsifying. `resolution_status` distinguishes scored
+    from voided (no result / missing stat) rows.
+    """
+    RESOLUTION_CHOICES = [
+        ('pending', 'Pending'),
+        ('scored', 'Scored'),
+        ('void_no_result', 'Void (no result)'),
+        ('void_missing_stat', 'Void (missing stat)'),
+    ]
+
+    snapshot = models.ForeignKey(
+        ForecastSnapshot, on_delete=models.CASCADE, related_name='probabilities',
+    )
+    market_key = models.CharField(max_length=32)  # 1x2 | over_under_goals | btts | ...
+    line = models.FloatField(null=True, blank=True)  # NULL en 1x2 y btts
+    selection = models.CharField(max_length=16)  # home|draw|away|over|under|yes|no
+    probability = models.FloatField(help_text='INMUTABLE -- el scorer nunca la toca (testeado)')
+    outcome = models.SmallIntegerField(null=True, blank=True)  # 1 hit, 0 miss, NULL void
+    resolution_status = models.CharField(
+        max_length=20, choices=RESOLUTION_CHOICES, default='pending', db_index=True,
+    )
+    resolved_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'forecast_probabilities'
+        verbose_name = 'Forecast Probability'
+        verbose_name_plural = 'Forecast Probabilities'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['snapshot', 'market_key', 'line', 'selection'],
+                name='uniq_forecast_probability_selection',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['resolution_status']),
+            models.Index(fields=['market_key', 'resolution_status']),
+        ]
+
+    def __str__(self):
+        line_str = '' if self.line is None else f' @{self.line}'
+        return f"{self.market_key}{line_str} {self.selection}={self.probability:.3f}"
+
+
+class ForecastScoreRun(models.Model):
+    """
+    Append-only weekly score summary (forecast-accuracy-tracking, change A).
+    Structural clone of `MarketCalibrationRun` (models.py:865-910) -- NEVER
+    upserts: every run writes a NEW row so the Brier/log-loss trajectory is
+    queryable and auditable over time (design D-4 precedent, reused). One
+    row per (run, engine, market_key, competition, window); `competition`
+    NULL = cross-competition aggregate. `coverage_pct` is REQUIRED so a
+    score built on half the matches (scheduler downtime) is visibly
+    suspect -- runs under 0.8 are flagged by consumers, never silently
+    trusted (coverage-bias risk).
+    """
+    competition = models.ForeignKey(
+        Competition, on_delete=models.CASCADE, null=True, blank=True,
+        related_name='forecast_score_runs',
+        help_text='NULL = cross-competition aggregate',
+    )
+    engine = models.CharField(max_length=16)
+    market_key = models.CharField(max_length=32)
+    line = models.FloatField(null=True, blank=True)
+
+    window_start = models.DateField()
+    window_end = models.DateField()
+
+    sample_size = models.IntegerField(help_text='n de selecciones resueltas usadas')
+    brier = models.FloatField(null=True, blank=True)
+    logloss = models.FloatField(null=True, blank=True)
+    accuracy = models.FloatField(null=True, blank=True)
+    mean_probability = models.FloatField(null=True, blank=True)
+    mean_outcome = models.FloatField(null=True, blank=True)
+    coverage_pct = models.FloatField(
+        help_text='Fracción (0-1) de partidos del window con snapshot del motor (riesgo de sesgo de cobertura)',
+    )
+
+    calculated_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = 'forecast_score_run'
+        verbose_name = 'Forecast Score Run'
+        verbose_name_plural = 'Forecast Score Runs'
+        indexes = [
+            models.Index(fields=['engine', 'calculated_at']),
+            models.Index(fields=['competition', 'market_key']),
+        ]
+
+    def __str__(self):
+        comp = self.competition.code if self.competition else 'ALL'
+        line_str = '' if self.line is None else f'@{self.line} '
+        return f"{comp} {self.engine} {self.market_key}{line_str} {self.window_start}..{self.window_end} brier={self.brier:.4f}"
+
+
 class Prediction(models.Model):
     """Predicciones realizadas"""
     match = models.ForeignKey(
