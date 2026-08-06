@@ -16,17 +16,20 @@ import shutil
 import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 
+from predictions.ml import gaussian_markets, gaussian_params
 from predictions.ml.enhanced_features import EnhancedFeatureEngineer
 from predictions.ml.features import FeatureEngineer
 from predictions.ml.predictor import EnhancedPredictor
 from predictions.models import (
-    Competition, EloRating, Match, MarketDistributionParams, PoissonParams, Team,
+    Competition, EloRating, Match, MarketCalibrationRun, MarketDistributionParams,
+    MatchOddsApiFootball, PoissonParams, Prediction, Team, TrendCalibrationParams,
 )
 
 
@@ -1729,3 +1732,1061 @@ class CalibrateMarketParamsTest(TestCase):
         self.assertIn('Brier score (Poisson)', output)
         self.assertIn('Log-loss (Gaussian)', output)
         self.assertIn('Log-loss (Poisson)', output)
+
+    def test_persists_calibration_run_matching_stdout(self):
+        """E: a single run MUST write exactly one `MarketCalibrationRun` row
+        whose Brier/log-loss values match what was just printed to stdout
+        (parsed back out of the same summary asserted by
+        `test_prints_brier_and_logloss_summary_to_stdout`)."""
+        import re
+        from io import StringIO
+
+        PoissonParams.objects.create(
+            team=self.team_a, competition=self.competition, season=self.season,
+            attack_strength=1.1, defense_strength=0.9,
+        )
+        PoissonParams.objects.create(
+            team=self.team_b, competition=self.competition, season=self.season,
+            attack_strength=0.9, defense_strength=1.1,
+        )
+        base_date = timezone.make_aware(datetime(2024, 3, 1))
+        scores = [(2, 1), (3, 1), (1, 1), (3, 2), (2, 1)]
+        for i, (home_score, away_score) in enumerate(scores):
+            make_match(
+                self.competition, self.team_a, self.team_b,
+                base_date + timedelta(days=i), season=self.season,
+                home_score=home_score, away_score=away_score,
+            )
+
+        out = StringIO()
+        call_command(
+            'calibrate_market_params', competition='CM', season=self.season,
+            min_sample=len(scores), stdout=out,
+        )
+        output = out.getvalue()
+
+        line_match = re.search(r'at line ([\d.]+), n=(\d+)\)', output)
+        expected_line = float(line_match.group(1))
+        expected_n = int(line_match.group(2))
+        expected_brier_gaussian = float(
+            re.search(r'Brier score \(Gaussian\): ([\d.]+)', output).group(1)
+        )
+        expected_brier_poisson = float(
+            re.search(r'Brier score \(Poisson\):\s*([\d.]+)', output).group(1)
+        )
+        expected_logloss_gaussian = float(
+            re.search(r'Log-loss \(Gaussian\): ([\d.]+)', output).group(1)
+        )
+        expected_logloss_poisson = float(
+            re.search(r'Log-loss \(Poisson\):\s*([\d.]+)', output).group(1)
+        )
+
+        self.assertEqual(MarketCalibrationRun.objects.count(), 1)
+        row = MarketCalibrationRun.objects.get()
+        self.assertEqual(row.competition, self.competition)
+        self.assertEqual(row.season, self.season)
+        self.assertEqual(row.market_key, 'goal_total')
+        self.assertEqual(row.sample_size, expected_n)
+        self.assertAlmostEqual(row.line, expected_line, places=6)
+        self.assertAlmostEqual(row.brier_gaussian, expected_brier_gaussian, places=4)
+        self.assertAlmostEqual(row.brier_poisson, expected_brier_poisson, places=4)
+        self.assertAlmostEqual(row.logloss_gaussian, expected_logloss_gaussian, places=4)
+        self.assertAlmostEqual(row.logloss_poisson, expected_logloss_poisson, places=4)
+
+    def test_second_run_appends_without_upserting_first_row(self):
+        """E: `MarketCalibrationRun` is append-only history, unlike
+        `TrendCalibrationParams`/`MarketDistributionParams` (serving tables
+        that upsert). Two identical runs MUST leave two rows, with the first
+        row's values untouched by the second run."""
+        from io import StringIO
+
+        PoissonParams.objects.create(
+            team=self.team_a, competition=self.competition, season=self.season,
+            attack_strength=1.1, defense_strength=0.9,
+        )
+        PoissonParams.objects.create(
+            team=self.team_b, competition=self.competition, season=self.season,
+            attack_strength=0.9, defense_strength=1.1,
+        )
+        base_date = timezone.make_aware(datetime(2024, 3, 1))
+        scores = [(2, 1), (3, 1), (1, 1), (3, 2), (2, 1)]
+        for i, (home_score, away_score) in enumerate(scores):
+            make_match(
+                self.competition, self.team_a, self.team_b,
+                base_date + timedelta(days=i), season=self.season,
+                home_score=home_score, away_score=away_score,
+            )
+
+        call_command(
+            'calibrate_market_params', competition='CM', season=self.season,
+            min_sample=len(scores), stdout=StringIO(),
+        )
+        self.assertEqual(MarketCalibrationRun.objects.count(), 1)
+        first_row = MarketCalibrationRun.objects.get()
+        first_row_brier_gaussian = first_row.brier_gaussian
+
+        call_command(
+            'calibrate_market_params', competition='CM', season=self.season,
+            min_sample=len(scores), stdout=StringIO(),
+        )
+
+        self.assertEqual(MarketCalibrationRun.objects.count(), 2)
+        first_row.refresh_from_db()
+        self.assertEqual(first_row.brier_gaussian, first_row_brier_gaussian)
+
+
+class WilsonIntervalTests(SimpleTestCase):
+    """Golden vectors for `predictions.ml.stats.wilson_interval` (z=1.96, hand-verified)."""
+
+    def test_five_of_five_upper_bound_clamped_to_one(self):
+        from predictions.ml.stats import wilson_interval
+
+        lower, upper = wilson_interval(5, 5, 1.96)
+
+        self.assertAlmostEqual(lower, 0.5655, places=4)
+        self.assertEqual(upper, 1.0)
+
+    def test_four_of_five(self):
+        from predictions.ml.stats import wilson_interval
+
+        lower, upper = wilson_interval(4, 5, 1.96)
+
+        self.assertAlmostEqual(lower, 0.3755, places=4)
+        self.assertAlmostEqual(upper, 0.9638, places=4)
+
+    def test_eight_of_ten(self):
+        from predictions.ml.stats import wilson_interval
+
+        lower, upper = wilson_interval(8, 10, 1.96)
+
+        self.assertAlmostEqual(lower, 0.4902, places=4)
+        self.assertAlmostEqual(upper, 0.9433, places=4)
+
+    def test_zero_of_five_lower_bound_clamped_to_zero(self):
+        from predictions.ml.stats import wilson_interval
+
+        lower, upper = wilson_interval(0, 5, 1.96)
+
+        self.assertEqual(lower, 0.0)
+        self.assertAlmostEqual(upper, 0.4345, places=4)
+
+    def test_zero_sample_returns_none_bounds(self):
+        from predictions.ml.stats import wilson_interval
+
+        self.assertEqual(wilson_interval(0, 0, 1.96), (None, None))
+
+
+class ZForConfidenceTests(SimpleTestCase):
+    """Golden vectors for `predictions.ml.stats.z_for_confidence` (two-sided normal quantile)."""
+
+    def test_70_percent(self):
+        from predictions.ml.stats import z_for_confidence
+
+        self.assertAlmostEqual(z_for_confidence(0.70), 1.0364, places=4)
+
+    def test_80_percent(self):
+        from predictions.ml.stats import z_for_confidence
+
+        self.assertAlmostEqual(z_for_confidence(0.80), 1.2816, places=4)
+
+    def test_90_percent(self):
+        from predictions.ml.stats import z_for_confidence
+
+        self.assertAlmostEqual(z_for_confidence(0.90), 1.6449, places=4)
+
+    def test_95_percent(self):
+        from predictions.ml.stats import z_for_confidence
+
+        self.assertAlmostEqual(z_for_confidence(0.95), 1.9600, places=4)
+
+
+class AggregateLiftTests(SimpleTestCase):
+    """Task 3.1: `predictions.ml.trend_backtest.aggregate_lift` -- pure, no
+    DB. Hand-built `collect_trend_observations`-shaped dicts -> known
+    lift/precision/baseline, plus the zero-baseline edge case."""
+
+    def test_lift_precision_baseline_from_hand_built_observations(self):
+        from predictions.ml.trend_backtest import aggregate_lift
+
+        observations = [
+            {'competition_id': 1, 'market': 'over_25', 'fired': True, 'hit': True},
+            {'competition_id': 1, 'market': 'over_25', 'fired': True, 'hit': True},
+            {'competition_id': 1, 'market': 'over_25', 'fired': True, 'hit': False},
+            {'competition_id': 1, 'market': 'over_25', 'fired': False, 'hit': True},
+            {'competition_id': 1, 'market': 'over_25', 'fired': False, 'hit': False},
+        ]
+
+        report = aggregate_lift(observations)
+
+        entry = report['over_25']
+        self.assertEqual(entry['events'], 5)
+        self.assertEqual(entry['fired_events'], 3)
+        self.assertAlmostEqual(entry['baseline'], 3 / 5)
+        self.assertAlmostEqual(entry['precision'], 2 / 3)
+        self.assertAlmostEqual(entry['lift'], 2 / 3 - 3 / 5)
+
+    def test_zero_baseline_when_no_observation_ever_hits(self):
+        from predictions.ml.trend_backtest import aggregate_lift
+
+        observations = [
+            {'competition_id': 1, 'market': 'cards', 'fired': True, 'hit': False},
+            {'competition_id': 1, 'market': 'cards', 'fired': False, 'hit': False},
+        ]
+
+        report = aggregate_lift(observations)
+
+        entry = report['cards']
+        self.assertEqual(entry['baseline'], 0.0)
+        self.assertEqual(entry['precision'], 0.0)
+        self.assertEqual(entry['lift'], 0.0)
+
+    def test_no_fired_observations_reports_none_precision_and_lift(self):
+        from predictions.ml.trend_backtest import aggregate_lift
+
+        observations = [
+            {'competition_id': 1, 'market': 'btts', 'fired': False, 'hit': True},
+            {'competition_id': 1, 'market': 'btts', 'fired': False, 'hit': False},
+        ]
+
+        report = aggregate_lift(observations)
+
+        entry = report['btts']
+        self.assertEqual(entry['baseline'], 0.5)
+        self.assertIsNone(entry['precision'])
+        self.assertIsNone(entry['lift'])
+
+    def test_by_competition_groups_separately_per_competition(self):
+        from predictions.ml.trend_backtest import aggregate_lift
+
+        observations = [
+            {'competition_id': 1, 'market': 'over_25', 'fired': True, 'hit': True},
+            {'competition_id': 2, 'market': 'over_25', 'fired': True, 'hit': False},
+        ]
+
+        report = aggregate_lift(observations, by_competition=True)
+
+        self.assertEqual(report['over_25'][1]['precision'], 1.0)
+        self.assertEqual(report['over_25'][2]['precision'], 0.0)
+
+
+class ScoreConfidenceLevelTests(SimpleTestCase):
+    """Phase 2: `predictions.ml.trend_backtest.score_confidence_level` --
+    the standalone per-candidate-level scorer extracted from
+    `sweep_confidence_levels`' inner loop (design D-8 interface #1). Reuses
+    the same fixture shape as `SweepConfidenceLevelsTests` so both suites
+    stay golden-vector consistent.
+    """
+
+    @staticmethod
+    def _pair(match_id, market, home_hits, away_hits, home_forward, away_forward, n=10):
+        return [
+            {'match_id': match_id, 'market': market, 'side': 'home',
+             'hits': home_hits, 'n': n, 'forward_rate': home_forward},
+            {'match_id': match_id, 'market': market, 'side': 'away',
+             'hits': away_hits, 'n': n, 'forward_rate': away_forward},
+        ]
+
+    def test_returns_dict_for_qualifying_level(self):
+        """3 "strong" pairs (9/10 vs 1/10) all fire and hit at 0.80 (same
+        fixture as `SweepConfidenceLevelsTests.test_argmax_...`'s strong
+        group) -> the exact 7-key result dict `sweep_confidence_levels`
+        computes internally for that level."""
+        from predictions.ml.stats import z_for_confidence
+        from predictions.ml.trend_backtest import score_confidence_level
+
+        observations = []
+        for i in range(3):
+            observations += self._pair(i, 'over_25', 9, 1, 0.9, 0.1)
+
+        result = score_confidence_level(observations, 0.80, min_events=3)
+
+        self.assertEqual(result, {
+            'confidence_level': 0.80, 'z': z_for_confidence(0.80),
+            'precision': 1.0, 'baseline_precision': 0.0, 'lift': 1.0,
+            'events': 3, 'matches_evaluated': 3,
+        })
+
+    def test_returns_none_below_min_events(self):
+        from predictions.ml.trend_backtest import score_confidence_level
+
+        observations = self._pair(1, 'over_25', 9, 1, 0.9, 0.1)
+
+        result = score_confidence_level(observations, 0.80, min_events=5)
+
+        self.assertIsNone(result)
+
+    def test_returns_none_with_zero_decidable_fires_regardless_of_min_events(self):
+        """Overlapping CIs at every pair -> zero decidable fires. With
+        `min_events<=0` the `decidable_fires < min_events` gate alone never
+        trips (0 < 0 is False), so `precision = hits / decidable_fires`
+        would raise ZeroDivisionError without the explicit `== 0` guard."""
+        from predictions.ml.trend_backtest import score_confidence_level
+
+        observations = self._pair(1, 'over_25', 5, 5, 0.5, 0.5)
+
+        result = score_confidence_level(observations, 0.80, min_events=0)
+
+        self.assertIsNone(result)
+
+
+class SeasonalLeakageTests(SimpleTestCase):
+    """Phase 3: `predictions.ml.trend_backtest.compare_seasonal_leakage` --
+    report-only in-sample (season N) vs out-of-sample (season N+1) leakage
+    measurement (spec's trend-calibration-leakage domain, design D5-D7).
+    Pure, no DB. Sorted-adjacent-season pairing means match ids only need
+    to be unique WITHIN a season's own observation subset.
+    """
+
+    @staticmethod
+    def _pair(match_id, market, home_hits, away_hits, home_forward, away_forward,
+              season, competition_id=1, n=10):
+        return [
+            {'match_id': match_id, 'market': market, 'side': 'home', 'season': season,
+             'competition_id': competition_id, 'hits': home_hits, 'n': n,
+             'forward_rate': home_forward},
+            {'match_id': match_id, 'market': market, 'side': 'away', 'season': season,
+             'competition_id': competition_id, 'hits': away_hits, 'n': n,
+             'forward_rate': away_forward},
+        ]
+
+    def test_conclusive_positive_gap(self):
+        """Season 2023: 15 strong pairs (9/10 vs 1/10), all fire and hit ->
+        in-sample lift 1.0. Season 2024: same pairs, but 5 of 15 have their
+        forward outcome flipped -> out-of-sample precision 10/15, a
+        measurable positive gap (in-sample lift inflated vs out-of-sample,
+        the leakage signal). Both sides clear the 10-event threshold."""
+        from predictions.ml.trend_backtest import compare_seasonal_leakage
+
+        observations = []
+        for i in range(15):
+            observations += self._pair(i, 'over_25', 9, 1, 0.9, 0.1, season=2023)
+        for i in range(10):
+            observations += self._pair(i, 'over_25', 9, 1, 0.9, 0.1, season=2024)
+        for i in range(10, 15):
+            observations += self._pair(i, 'over_25', 9, 1, 0.1, 0.9, season=2024)
+
+        entries = compare_seasonal_leakage(observations, levels=[0.80], min_events=10, min_matches=10)
+
+        self.assertEqual(len(entries), 1)
+        entry = entries[0]
+        self.assertEqual(entry['status'], 'ok')
+        self.assertIsNone(entry['reason'])
+        self.assertEqual(entry['in_sample_season'], 2023)
+        self.assertEqual(entry['out_of_sample_season'], 2024)
+        self.assertEqual(entry['confidence_level'], 0.80)
+        self.assertAlmostEqual(entry['in_sample_lift'], 1.0)
+        self.assertAlmostEqual(entry['out_of_sample_lift'], 10 / 15)
+        self.assertAlmostEqual(entry['gap'], 1.0 - 10 / 15)
+        self.assertEqual(entry['in_sample_events'], 15)
+        self.assertEqual(entry['out_of_sample_events'], 15)
+
+    def test_single_season_excluded(self):
+        from predictions.ml.trend_backtest import compare_seasonal_leakage
+
+        observations = []
+        for i in range(15):
+            observations += self._pair(i, 'over_25', 9, 1, 0.9, 0.1, season=2023)
+
+        entries = compare_seasonal_leakage(observations, levels=[0.80], min_events=10, min_matches=10)
+
+        self.assertEqual(len(entries), 1)
+        entry = entries[0]
+        self.assertEqual(entry['status'], 'inconclusive')
+        self.assertEqual(entry['reason'], 'single_season')
+        self.assertEqual(entry['in_sample_season'], 2023)
+        self.assertIsNone(entry['out_of_sample_season'])
+
+    def test_no_out_of_sample_fires(self):
+        """Out-of-sample season's pairs still fire (9/10 vs 1/10) but both
+        sides' `forward_rate` is `None` (forward window undersampled) ->
+        `score_confidence_level(..., min_events=1)` returns `None`."""
+        from predictions.ml.trend_backtest import compare_seasonal_leakage
+
+        observations = []
+        for i in range(15):
+            observations += self._pair(i, 'over_25', 9, 1, 0.9, 0.1, season=2023)
+        for i in range(15):
+            observations += self._pair(i, 'over_25', 9, 1, None, None, season=2024)
+
+        entries = compare_seasonal_leakage(observations, levels=[0.80], min_events=10, min_matches=10)
+
+        self.assertEqual(len(entries), 1)
+        entry = entries[0]
+        self.assertEqual(entry['status'], 'inconclusive')
+        self.assertEqual(entry['reason'], 'no_out_of_sample_fires')
+        self.assertEqual(entry['out_of_sample_events'], 0)
+        self.assertEqual(entry['confidence_level'], 0.80)
+        self.assertAlmostEqual(entry['in_sample_lift'], 1.0)
+
+    def test_below_out_of_sample_threshold_still_reports_numbers(self):
+        """Only 5 out-of-sample decidable fires -- below the default
+        `LEAKAGE_MIN_OUT_OF_SAMPLE_EVENTS=10` reporting-legibility floor --
+        still surfaces the real numbers/gap instead of hiding them."""
+        from predictions.ml.trend_backtest import compare_seasonal_leakage
+
+        observations = []
+        for i in range(15):
+            observations += self._pair(i, 'over_25', 9, 1, 0.9, 0.1, season=2023)
+        for i in range(5):
+            observations += self._pair(i, 'over_25', 9, 1, 0.9, 0.1, season=2024)
+
+        entries = compare_seasonal_leakage(observations, levels=[0.80], min_events=10, min_matches=10)
+
+        self.assertEqual(len(entries), 1)
+        entry = entries[0]
+        self.assertEqual(entry['status'], 'inconclusive')
+        self.assertEqual(entry['reason'], 'out_of_sample_events_below_threshold')
+        self.assertEqual(entry['out_of_sample_events'], 5)
+        self.assertIsNotNone(entry['gap'])
+        self.assertAlmostEqual(entry['out_of_sample_lift'], 1.0)
+
+
+class SweepConfidenceLevelsTests(SimpleTestCase):
+    """Task 4.1: `predictions.ml.trend_backtest.sweep_confidence_levels` --
+    pure, no DB. Consumes the extended (`hits`/`n`/`forward_rate`)
+    observation shape (design D-8); pairs home/away per `(match_id,
+    market)`. Wilson bound goldens for 9/10-vs-1/10 and 8/10-vs-2/10 at
+    z=1.2816/1.6449/1.9600 are hand-verified against design D-2's table and
+    `WilsonIntervalTests`' own goldens (8/10 @ z=1.96 -> (0.4902, 0.9433)).
+    """
+
+    @staticmethod
+    def _pair(match_id, market, home_hits, away_hits, home_forward, away_forward, n=10):
+        return [
+            {'match_id': match_id, 'market': market, 'side': 'home',
+             'hits': home_hits, 'n': n, 'forward_rate': home_forward},
+            {'match_id': match_id, 'market': market, 'side': 'away',
+             'hits': away_hits, 'n': n, 'forward_rate': away_forward},
+        ]
+
+    def test_argmax_picks_the_max_lift_level_even_if_not_the_lowest(self):
+        """3 "strong" pairs (9/10 vs 1/10) fire at BOTH 0.80 and 0.95 and are
+        always hits. 2 "weak" pairs (8/10 vs 2/10) fire at 0.80 ONLY (design
+        D-2: overlap at 95%) and are deliberately flipped to MISSES when
+        they fire -- dragging 0.80's precision down to 0.6 while 0.95 stays
+        at a clean 1.0, so the higher level wins on lift, not merely on
+        being the lowest (that's the separate tie-break test below)."""
+        from predictions.ml.trend_backtest import sweep_confidence_levels
+
+        observations = []
+        for i in range(3):
+            observations += self._pair(i, 'over_25', 9, 1, 0.9, 0.1)
+        for i in range(2):
+            observations += self._pair(100 + i, 'over_25', 8, 2, 0.1, 0.9)
+
+        result = sweep_confidence_levels(observations, levels=[0.80, 0.95], min_events=3)
+
+        self.assertEqual(result['confidence_level'], 0.95)
+        self.assertEqual(result['events'], 3)
+        self.assertAlmostEqual(result['precision'], 1.0)
+        self.assertAlmostEqual(result['baseline_precision'], 0.0)
+        self.assertAlmostEqual(result['lift'], 1.0)
+
+    def test_tie_in_lift_picks_the_lower_confidence_level(self):
+        """4 pairs that fire identically (9/10 vs 1/10, always hit) at both
+        0.80 and 0.90 -> identical precision/lift at both levels -> the tie
+        resolves to the lower (less conservative) confidence level."""
+        from predictions.ml.trend_backtest import sweep_confidence_levels
+
+        observations = []
+        for i in range(4):
+            observations += self._pair(i, 'over_25', 9, 1, 0.9, 0.1)
+
+        result = sweep_confidence_levels(observations, levels=[0.90, 0.80], min_events=3)
+
+        self.assertEqual(result['confidence_level'], 0.80)
+        self.assertAlmostEqual(result['lift'], 1.0)
+
+    def test_all_levels_below_min_events_returns_none(self):
+        from predictions.ml.trend_backtest import sweep_confidence_levels
+
+        observations = self._pair(1, 'over_25', 9, 1, 0.9, 0.1)
+
+        result = sweep_confidence_levels(observations, levels=[0.80, 0.90, 0.95], min_events=5)
+
+        self.assertIsNone(result)
+
+    def test_undecidable_events_excluded_from_precision_numerator_and_denominator(self):
+        """A 4th fired pair (9/10 vs 1/10) whose high side's forward window
+        is undersampled (`forward_rate=None`) must NOT count as a fire, a
+        hit, or a miss -- `events`/`precision` stay exactly what the 3
+        decidable pairs alone would produce."""
+        from predictions.ml.trend_backtest import sweep_confidence_levels
+
+        observations = []
+        for i in range(3):
+            observations += self._pair(i, 'over_25', 9, 1, 0.9, 0.1)
+        observations += self._pair(200, 'over_25', 9, 1, None, 0.1)
+
+        result = sweep_confidence_levels(observations, levels=[0.80], min_events=3)
+
+        self.assertEqual(result['events'], 3)
+        self.assertAlmostEqual(result['precision'], 1.0)
+
+
+class TrendBacktestNoLeakageTestCase(TestCase):
+    """Task 3.2: `collect_trend_observations`'s two leak-proofing invariants
+    (spec's No leakage scenario). Distinct from the existing
+    `NoLeakageTestCase` above (that one covers `EnhancedFeatureEngineer`'s
+    `before_date`-fenced methods) -- this covers `ml/trend_backtest.py`'s
+    own, intentionally-duplicated pool/rate logic (see that module's
+    docstring for why it doesn't import `api/services.py`).
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.competition = Competition.objects.create(
+            code='TB', name='Test Backtest', country='Testland'
+        )
+        cls.team_a = Team.objects.create(
+            api_id=9401, name='Backtest Team A', short_name='BTA', tla='BTA'
+        )
+        cls.team_b = Team.objects.create(
+            api_id=9402, name='Backtest Team B', short_name='BTB', tla='BTB'
+        )
+
+    def test_pool_excludes_leak_matches_at_and_after_cutoff(self):
+        """4 hits + 1 miss before CUTOFF -> pool rate 4/5 = 0.8, `>=
+        TREND_THRESHOLD` (0.7) -> fired=True for both sides of the evaluated
+        match. Two "leak" matches (extreme misses, 0-0) are added: one AT
+        the evaluated match's own `utc_date` (proves the pool query is
+        strictly `<`, not `<=`), one strictly AFTER it. If either leaked
+        into the pool, the rate would drop to 4/6 = 0.667 < 0.7 and flip
+        `fired` to False -- the assertion below proves neither does.
+        """
+        from predictions.ml.trend_backtest import collect_trend_observations
+
+        cutoff = timezone.make_aware(datetime(2024, 2, 1))
+        pool_scores = [(2, 1), (1, 2), (2, 0), (3, 1), (1, 3)]  # 4 hits (>=3), 1 miss (<3)
+        for i, (home_score, away_score) in enumerate(pool_scores):
+            make_match(
+                self.competition, self.team_a, self.team_b,
+                cutoff - timedelta(days=(len(pool_scores) - i) * 5),
+                home_score=home_score, away_score=away_score,
+            )
+
+        evaluated_match = make_match(
+            self.competition, self.team_a, self.team_b, cutoff,
+            home_score=0, away_score=1,  # total=1 -> over_25 miss (ground truth)
+        )
+
+        # Leak at the exact same instant as the evaluated match (different match).
+        make_match(
+            self.competition, self.team_b, self.team_a, cutoff,
+            home_score=0, away_score=0,
+        )
+        # Leak strictly after the evaluated match.
+        make_match(
+            self.competition, self.team_a, self.team_b, cutoff + timedelta(days=1),
+            home_score=0, away_score=0,
+        )
+
+        observations = collect_trend_observations(
+            cutoff - timedelta(days=40), cutoff + timedelta(days=2),
+            competitions=['TB'], markets=['over_25'],
+        )
+        own = [o for o in observations if o['match_id'] == evaluated_match.id]
+
+        self.assertEqual(len(own), 2)  # home + away side
+        for obs in own:
+            self.assertTrue(obs['fired'], obs)  # unaffected by either leak match
+            self.assertFalse(obs['hit'])  # evaluated match's own result: total_goals=1
+
+    def test_ground_truth_uses_the_evaluated_matchs_own_result_not_a_later_match(self):
+        """Evaluated match itself is a HIT (total_goals=3). A later match
+        (strictly after it) is an extreme MISS (0-0) -- proving `hit` is
+        never read from a forward window/later match, only from the
+        evaluated match's own result."""
+        from predictions.ml.trend_backtest import collect_trend_observations
+
+        cutoff = timezone.make_aware(datetime(2024, 3, 1))
+        for i in range(5):  # enough pool for a decidable `fired` state
+            make_match(
+                self.competition, self.team_a, self.team_b,
+                cutoff - timedelta(days=(5 - i) * 5),
+                home_score=2, away_score=1,
+            )
+
+        evaluated_match = make_match(
+            self.competition, self.team_a, self.team_b, cutoff,
+            home_score=2, away_score=1,  # total=3 -> over_25 hit (ground truth)
+        )
+        make_match(  # later match: opposite outcome, must not leak into `hit`
+            self.competition, self.team_a, self.team_b, cutoff + timedelta(days=3),
+            home_score=0, away_score=0,
+        )
+
+        observations = collect_trend_observations(
+            cutoff - timedelta(days=40), cutoff + timedelta(days=4),
+            competitions=['TB'], markets=['over_25'],
+        )
+        own = [o for o in observations if o['match_id'] == evaluated_match.id]
+
+        self.assertEqual(len(own), 2)
+        for obs in own:
+            self.assertTrue(obs['hit'])
+
+
+class BacktestTrendsCommandTests(TestCase):
+    """Tasks 3.4/3.5: `backtest_trends` command wiring -- JSON output shape
+    for sufficient data, and the `--min-events` gate excluding under-sampled
+    (market, competition) pairs without raising (spec's Insufficient data
+    gate scenario)."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.competition = Competition.objects.create(
+            code='T1', name='Test One', country='Testland'
+        )
+        cls.team_a = Team.objects.create(
+            api_id=9501, name='Cmd Team A', short_name='CTA1', tla='CT1'
+        )
+        cls.team_b = Team.objects.create(
+            api_id=9502, name='Cmd Team B', short_name='CTB1', tla='CT2'
+        )
+
+        pool_dates = [datetime(2024, 1, d) for d in (1, 3, 5, 7, 9)]
+        for date in pool_dates:
+            make_match(
+                cls.competition, cls.team_a, cls.team_b, timezone.make_aware(date),
+                home_score=3, away_score=1,  # total=4 -> over_25/over_15/btts all hit
+            )
+        cls.evaluated_match = make_match(
+            cls.competition, cls.team_a, cls.team_b,
+            timezone.make_aware(datetime(2024, 1, 11)),
+            home_score=1, away_score=0,  # total=1 -> all three markets miss
+        )
+
+    def _run(self, **extra_options):
+        from io import StringIO
+        import json
+
+        out = StringIO()
+        call_command(
+            'backtest_trends', start_date='2024-01-01', end_date='2024-01-11',
+            json=True, stdout=out, **extra_options,
+        )
+        return json.loads(out.getvalue())
+
+    def test_sufficient_data_reports_lift_precision_baseline(self):
+        report = self._run(min_events=2)
+
+        entry = report['over_25'][str(self.competition.id)]
+        self.assertEqual(entry['events'], 2)
+        self.assertEqual(entry['fired_events'], 2)
+        self.assertEqual(entry['baseline'], 0.0)
+        self.assertEqual(entry['precision'], 0.0)
+        self.assertEqual(entry['lift'], 0.0)
+
+    def test_insufficient_events_excluded_without_error(self):
+        report = self._run(min_events=20)
+
+        # Task 4.7 additive change: `confidence_calibration` (G) is now always
+        # present in JSON output, even empty -- this fixture's single evaluated
+        # match never reaches the default `--min-matches` gate (1 < 30).
+        self.assertEqual(report, {'confidence_calibration': {}})
+
+
+class ResolveTrendConfidenceTests(TestCase):
+    """Task 4.3: `predictions.ml.trend_confidence.resolve_trend_confidence` --
+    3-tier fallback mirroring `ml/gaussian_params.py::_resolve_tier`'s shape."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.competition = Competition.objects.create(
+            code='RC', name='Resolve Confidence', country='Testland'
+        )
+        cls.uncalibrated_competition = Competition.objects.create(
+            code='RC2', name='Uncalibrated Competition', country='Testland'
+        )
+
+    def test_competition_season_row_wins_over_competition_wide_row(self):
+        from predictions.ml.trend_confidence import resolve_trend_confidence
+
+        TrendCalibrationParams.objects.create(
+            competition=self.competition, season=None, confidence_level=0.85,
+            precision=0.7, baseline_precision=0.5, lift=0.2, events=40, matches_evaluated=80,
+        )
+        TrendCalibrationParams.objects.create(
+            competition=self.competition, season=2024, confidence_level=0.90,
+            precision=0.8, baseline_precision=0.5, lift=0.3, events=30, matches_evaluated=50,
+        )
+
+        confidence, z, scope = resolve_trend_confidence(self.competition, 2024)
+
+        self.assertEqual(confidence, 0.90)
+        self.assertAlmostEqual(z, 1.6449, places=4)
+        self.assertEqual(scope, 'competition_season')
+
+    def test_falls_back_to_competition_wide_row_when_no_season_row(self):
+        from predictions.ml.stats import z_for_confidence
+        from predictions.ml.trend_confidence import resolve_trend_confidence
+
+        TrendCalibrationParams.objects.create(
+            competition=self.competition, season=None, confidence_level=0.85,
+            precision=0.7, baseline_precision=0.5, lift=0.2, events=40, matches_evaluated=80,
+        )
+
+        confidence, z, scope = resolve_trend_confidence(self.competition, 2025)
+
+        self.assertEqual(confidence, 0.85)
+        self.assertAlmostEqual(z, z_for_confidence(0.85), places=6)
+        self.assertEqual(scope, 'competition')
+
+    def test_no_row_returns_default(self):
+        from predictions.ml.stats import DEFAULT_TREND_CONFIDENCE, Z_80
+        from predictions.ml.trend_confidence import resolve_trend_confidence
+
+        confidence, z, scope = resolve_trend_confidence(self.uncalibrated_competition, 2024)
+
+        self.assertEqual(confidence, DEFAULT_TREND_CONFIDENCE)
+        self.assertEqual(z, Z_80)
+        self.assertEqual(scope, 'default')
+
+
+class BacktestTrendsPersistenceTests(TestCase):
+    """Task 4.6: `--persist --confirm` (G) persistence gate -- spec's
+    Confidence calibration persistence gate requirement. `sweep_confidence_levels`
+    is mocked to a fixed qualifying result so this isolates the command's
+    write-gate wiring (both-flags-required, upsert-not-duplicate) from the
+    sweep's own math (already covered by `SweepConfidenceLevelsTests`).
+    Reuses `BacktestTrendsCommandTests`' fixture shape: 5 pool matches +
+    1 evaluated match, over_25 always fires -- `--min-matches 1` only needs
+    that one evaluated match's distinct `match_id` to pass the gate.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.competition = Competition.objects.create(
+            code='T2', name='Test Persistence', country='Testland'
+        )
+        cls.team_a = Team.objects.create(
+            api_id=9601, name='Persist Team A', short_name='PTA1', tla='PT1'
+        )
+        cls.team_b = Team.objects.create(
+            api_id=9602, name='Persist Team B', short_name='PTB1', tla='PT2'
+        )
+
+        pool_dates = [datetime(2024, 1, d) for d in (1, 3, 5, 7, 9)]
+        for date in pool_dates:
+            make_match(
+                cls.competition, cls.team_a, cls.team_b, timezone.make_aware(date),
+                home_score=3, away_score=1,
+            )
+        cls.evaluated_match = make_match(
+            cls.competition, cls.team_a, cls.team_b,
+            timezone.make_aware(datetime(2024, 1, 11)),
+            home_score=1, away_score=0,
+        )
+
+    @staticmethod
+    def _sweep_result(confidence_level=0.90):
+        return {
+            'confidence_level': confidence_level, 'z': 1.6449,
+            'precision': 0.8, 'baseline_precision': 0.5, 'lift': 0.3,
+            'events': 25, 'matches_evaluated': 40,
+        }
+
+    def _run(self, **extra_options):
+        from io import StringIO
+
+        out = StringIO()
+        call_command(
+            'backtest_trends', start_date='2024-01-01', end_date='2024-01-11',
+            min_matches=1, stdout=out, **extra_options,
+        )
+        return out
+
+    def _patched_sweep(self, **kwargs):
+        return mock.patch(
+            'predictions.management.commands.backtest_trends.sweep_confidence_levels',
+            return_value=self._sweep_result(**kwargs),
+        )
+
+    def test_persist_and_confirm_together_writes_exactly_one_row(self):
+        with self._patched_sweep():
+            self._run(persist=True, confirm=True)
+
+        self.assertEqual(TrendCalibrationParams.objects.count(), 1)
+        row = TrendCalibrationParams.objects.get(competition=self.competition, season=None)
+        self.assertEqual(row.confidence_level, 0.90)
+        self.assertEqual(row.events, 25)
+
+    def test_rerun_upserts_instead_of_duplicating(self):
+        with self._patched_sweep(confidence_level=0.90):
+            self._run(persist=True, confirm=True)
+        with self._patched_sweep(confidence_level=0.85):
+            self._run(persist=True, confirm=True)
+
+        self.assertEqual(TrendCalibrationParams.objects.count(), 1)
+        row = TrendCalibrationParams.objects.get(competition=self.competition, season=None)
+        self.assertEqual(row.confidence_level, 0.85)
+
+    def test_persist_alone_without_confirm_writes_nothing(self):
+        with self._patched_sweep():
+            self._run(persist=True)
+
+        self.assertEqual(TrendCalibrationParams.objects.count(), 0)
+
+    def test_no_flags_writes_nothing(self):
+        with self._patched_sweep():
+            self._run()
+
+        self.assertEqual(TrendCalibrationParams.objects.count(), 0)
+
+
+class BacktestTrendsSeasonTests(TestCase):
+    """Phase 1: `--season` scopes the observation pool used by both A and G
+    (spec's Confidence calibration persistence gate and season scope
+    requirement, D1/D2) and threads into persistence/the sweep table's tier
+    marker. Two independent team pairs keep season=2023 and season=2024
+    observations isolated -- only the pair's own evaluated match (5 prior
+    pool matches, enough for TREND_MIN_SAMPLE=5) produces a decidable
+    `fired` observation; earlier pool matches lack enough prior history.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.competition = Competition.objects.create(
+            code='T3', name='Test Season', country='Testland'
+        )
+        cls.team_a1 = Team.objects.create(
+            api_id=9701, name='Season A1', short_name='SA1', tla='SA1'
+        )
+        cls.team_a2 = Team.objects.create(
+            api_id=9702, name='Season A2', short_name='SA2', tla='SA2'
+        )
+        cls.team_b1 = Team.objects.create(
+            api_id=9703, name='Season B1', short_name='SB1', tla='SB1'
+        )
+        cls.team_b2 = Team.objects.create(
+            api_id=9704, name='Season B2', short_name='SB2', tla='SB2'
+        )
+
+        pool_dates = [datetime(2024, 1, d) for d in (1, 3, 5, 7, 9)]
+        for date in pool_dates:
+            make_match(
+                cls.competition, cls.team_a1, cls.team_a2, timezone.make_aware(date),
+                season=2023, home_score=3, away_score=1,
+            )
+        cls.match_2023 = make_match(
+            cls.competition, cls.team_a1, cls.team_a2,
+            timezone.make_aware(datetime(2024, 1, 11)), season=2023,
+            home_score=1, away_score=0,
+        )
+
+        for date in pool_dates:
+            make_match(
+                cls.competition, cls.team_b1, cls.team_b2, timezone.make_aware(date),
+                season=2024, home_score=3, away_score=1,
+            )
+        cls.match_2024 = make_match(
+            cls.competition, cls.team_b1, cls.team_b2,
+            timezone.make_aware(datetime(2024, 1, 11)), season=2024,
+            home_score=1, away_score=0,
+        )
+
+    @staticmethod
+    def _sweep_result(confidence_level=0.90):
+        return {
+            'confidence_level': confidence_level, 'z': 1.6449,
+            'precision': 0.8, 'baseline_precision': 0.5, 'lift': 0.3,
+            'events': 25, 'matches_evaluated': 40,
+        }
+
+    def _patched_sweep(self, **kwargs):
+        return mock.patch(
+            'predictions.management.commands.backtest_trends.sweep_confidence_levels',
+            return_value=self._sweep_result(**kwargs),
+        )
+
+    def _run_json(self, **extra_options):
+        from io import StringIO
+        import json
+
+        out = StringIO()
+        call_command(
+            'backtest_trends', start_date='2024-01-01', end_date='2024-01-11',
+            json=True, stdout=out, **extra_options,
+        )
+        return json.loads(out.getvalue())
+
+    def _run(self, **extra_options):
+        from io import StringIO
+
+        out = StringIO()
+        call_command(
+            'backtest_trends', start_date='2024-01-01', end_date='2024-01-11',
+            stdout=out, **extra_options,
+        )
+        return out
+
+    def test_season_filters_observation_pool(self):
+        report = self._run_json(min_events=2, season=2024)
+
+        entry = report['over_25'][str(self.competition.id)]
+        self.assertEqual(entry['events'], 2)  # only match_2024's home+away sides
+
+    def test_season_persist_writes_dated_row(self):
+        with self._patched_sweep():
+            self._run(min_matches=1, min_events=2, season=2024, persist=True, confirm=True)
+
+        self.assertEqual(TrendCalibrationParams.objects.count(), 1)
+        row = TrendCalibrationParams.objects.get(competition=self.competition, season=2024)
+        self.assertEqual(row.confidence_level, 0.90)
+        self.assertEqual(TrendCalibrationParams.objects.filter(season__isnull=True).count(), 0)
+
+    def test_omitted_season_byte_identical(self):
+        report = self._run_json(min_events=2)
+        entry = report['over_25'][str(self.competition.id)]
+        self.assertEqual(entry['events'], 4)  # both seasons' evaluated matches, unfiltered pool
+
+        with self._patched_sweep():
+            self._run(min_matches=1, min_events=2, persist=True, confirm=True)
+        row = TrendCalibrationParams.objects.get(competition=self.competition)
+        self.assertIsNone(row.season)
+
+    def test_tier_marker_in_table_header(self):
+        from io import StringIO
+
+        out_tier1 = StringIO()
+        call_command(
+            'backtest_trends', start_date='2024-01-01', end_date='2024-01-11',
+            season=2024, min_events=2, stdout=out_tier1,
+        )
+        self.assertIn('tier 1, season=2024', out_tier1.getvalue())
+
+        out_tier2 = StringIO()
+        call_command(
+            'backtest_trends', start_date='2024-01-01', end_date='2024-01-11',
+            min_events=2, stdout=out_tier2,
+        )
+        self.assertIn('tier 2, all seasons', out_tier2.getvalue())
+
+    def test_calibration_scope_key_only_under_season(self):
+        report_with_season = self._run_json(min_events=2, season=2024)
+        self.assertEqual(report_with_season['calibration_scope'], {'season': 2024})
+
+        report_without_season = self._run_json(min_events=2)
+        self.assertNotIn('calibration_scope', report_without_season)
+
+
+class BacktestTrendsLeakageReportTests(TestCase):
+    """Phase 4: `--leakage-report` CLI wiring (spec's
+    trend-calibration-leakage domain) -- report-only, never persists;
+    guarded against combination with `--season` (a single season can't
+    produce a season pair). Single team pair repeating the identical
+    fixture across 2023/2024 keeps this focused on wiring, not the sweep's
+    own math (already covered by `SeasonalLeakageTests`).
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.competition = Competition.objects.create(
+            code='T4', name='Test Leakage', country='Testland'
+        )
+        cls.team_a1 = Team.objects.create(
+            api_id=9801, name='Leak A1', short_name='LA1', tla='LKA'
+        )
+        cls.team_a2 = Team.objects.create(
+            api_id=9802, name='Leak A2', short_name='LA2', tla='LKB'
+        )
+
+        for date in (datetime(2023, 1, d) for d in (1, 3, 5, 7, 9, 11)):
+            make_match(
+                cls.competition, cls.team_a1, cls.team_a2, timezone.make_aware(date),
+                season=2023, home_score=3, away_score=1,
+            )
+        for date in (datetime(2024, 1, d) for d in (1, 3, 5, 7, 9, 11)):
+            make_match(
+                cls.competition, cls.team_a1, cls.team_a2, timezone.make_aware(date),
+                season=2024, home_score=3, away_score=1,
+            )
+
+    def _run(self, **extra_options):
+        from io import StringIO
+
+        out = StringIO()
+        call_command(
+            'backtest_trends', start_date='2023-01-01', end_date='2024-01-11',
+            stdout=out, **extra_options,
+        )
+        return out.getvalue()
+
+    def _run_json(self, **extra_options):
+        from io import StringIO
+        import json
+
+        out = StringIO()
+        call_command(
+            'backtest_trends', start_date='2023-01-01', end_date='2024-01-11',
+            json=True, stdout=out, **extra_options,
+        )
+        return json.loads(out.getvalue())
+
+    def test_leakage_report_prints_per_pair_line_and_summary_writes_nothing(self):
+        output = self._run(leakage_report=True, min_matches=1, min_events=1)
+
+        self.assertIn('Seasonal leakage report', output)
+        self.assertIn('T4', output)
+        self.assertTrue('Conclusive pairs' in output or 'Insufficient evidence' in output)
+        self.assertEqual(TrendCalibrationParams.objects.count(), 0)
+
+    def test_season_and_leakage_report_together_raises(self):
+        with self.assertRaises(CommandError):
+            self._run(season=2024, leakage_report=True)
+
+    def test_leakage_report_json_includes_leakage_and_coverage_keys(self):
+        report = self._run_json(leakage_report=True, min_matches=1, min_events=1)
+
+        self.assertIn('leakage_report', report)
+        self.assertIn('data_coverage', report)
+        self.assertNotIn('calibration_scope', report)
+
+
+class BacktestTrendsDataCoverageTests(TestCase):
+    """Phase 4: `--data-coverage` CLI wiring (spec's Data-volume coverage
+    check requirement) -- per-competition/season match+event counts,
+    verified rather than assumed."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.competition = Competition.objects.create(
+            code='T5', name='Test Coverage', country='Testland'
+        )
+        cls.team_a = Team.objects.create(
+            api_id=9901, name='Cov A', short_name='CVA', tla='CVA'
+        )
+        cls.team_b = Team.objects.create(
+            api_id=9902, name='Cov B', short_name='CVB', tla='CVB'
+        )
+
+        for date in (datetime(2024, 1, 1), datetime(2024, 1, 3), datetime(2024, 1, 5)):
+            make_match(
+                cls.competition, cls.team_a, cls.team_b, timezone.make_aware(date),
+                season=2024, home_score=3, away_score=1,
+            )
+
+    def _run_json(self, **extra_options):
+        from io import StringIO
+        import json
+
+        out = StringIO()
+        call_command(
+            'backtest_trends', start_date='2024-01-01', end_date='2024-01-05',
+            json=True, stdout=out, **extra_options,
+        )
+        return json.loads(out.getvalue())
+
+    def test_data_coverage_emits_per_competition_season_match_counts(self):
+        report = self._run_json(min_events=2, data_coverage=True)
+
+        rows = report['data_coverage']
+        row = next(r for r in rows if r['competition_code'] == 'T5' and r['season'] == 2024)
+        self.assertEqual(row['matches'], 3)
+        self.assertIn('events', row)
+
+    def test_data_coverage_omitted_by_default(self):
+        report = self._run_json(min_events=2)
+
+        self.assertNotIn('data_coverage', report)

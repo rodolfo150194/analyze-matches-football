@@ -293,6 +293,75 @@ def _pair_by_match_and_market(observations):
     ]
 
 
+def score_confidence_level(observations, level, min_events):
+    """One candidate confidence level's score, extracted verbatim from
+    `sweep_confidence_levels`' former inner loop body (design D-8 interface
+    #1) -- see that function's docstring for the full semantics (Wilson
+    bounds, undecidable-forward_rate guards, equal-past-rate exclusion,
+    pseudo-high baseline). Independently callable so the leakage report
+    (design's `compare_seasonal_leakage`) can re-score an already-selected
+    level on a different season's observations without re-selecting.
+
+    Pairs `observations` by `(match_id, market)` internally. Returns `None`
+    when fewer than `min_events` decidable fires exist at this level,
+    otherwise the same 7-key dict `sweep_confidence_levels` used to build
+    per candidate.
+    """
+    pairs = _pair_by_match_and_market(observations)
+    matches_evaluated = len(pairs)
+
+    z = z_for_confidence(level)
+    hits = 0
+    decidable_fires = 0
+    baseline_hits = 0
+    baseline_decidable = 0
+
+    for home, away in pairs:
+        home_lower, home_upper = wilson_interval(home['hits'], home['n'], z)
+        away_lower, away_upper = wilson_interval(away['hits'], away['n'], z)
+
+        if home_lower > away_upper:
+            fired, high, low = True, home, away
+        elif away_lower > home_upper:
+            fired, high, low = True, away, home
+        else:
+            fired = False
+
+        if fired:
+            if high['forward_rate'] is None or low['forward_rate'] is None:
+                continue  # undecidable ground truth -- excluded entirely
+            decidable_fires += 1
+            if high['forward_rate'] > low['forward_rate']:
+                hits += 1
+        else:
+            home_rate = home['hits'] / home['n']
+            away_rate = away['hits'] / away['n']
+            if home_rate == away_rate:
+                continue  # indecidable high/low -- excluded entirely
+            pseudo_high, pseudo_low = (home, away) if home_rate > away_rate else (away, home)
+            if pseudo_high['forward_rate'] is None or pseudo_low['forward_rate'] is None:
+                continue
+            baseline_decidable += 1
+            if pseudo_high['forward_rate'] > pseudo_low['forward_rate']:
+                baseline_hits += 1
+
+    if decidable_fires < min_events or decidable_fires == 0:
+        return None
+
+    precision = hits / decidable_fires
+    baseline_precision = baseline_hits / baseline_decidable if baseline_decidable else 0.0
+
+    return {
+        'confidence_level': level,
+        'z': z,
+        'precision': precision,
+        'baseline_precision': baseline_precision,
+        'lift': precision - baseline_precision,
+        'events': decidable_fires,
+        'matches_evaluated': matches_evaluated,
+    }
+
+
 def sweep_confidence_levels(observations, levels, min_events):
     """G: per-competition confidence-level calibration sweep (design D-8).
 
@@ -324,66 +393,18 @@ def sweep_confidence_levels(observations, levels, min_events):
         non-firing pair is decidable at that level (no data to measure).
 
     `lift = precision - baseline_precision`. Candidate levels with fewer
-    than `min_events` decidable fires are dropped entirely. Selection is
-    `argmax(lift)` among the remaining candidates; ties resolve to the
-    LOWEST confidence level (spec: more fires, less conservative). No
-    candidate qualifying returns `None`.
+    than `min_events` decidable fires are dropped entirely (scored via
+    `score_confidence_level`). Selection is `argmax(lift)` among the
+    remaining candidates; ties resolve to the LOWEST confidence level
+    (spec: more fires, less conservative). No candidate qualifying returns
+    `None`.
     """
-    pairs = _pair_by_match_and_market(observations)
-    matches_evaluated = len(pairs)
-
-    candidates = []
-    for level in levels:
-        z = z_for_confidence(level)
-        hits = 0
-        decidable_fires = 0
-        baseline_hits = 0
-        baseline_decidable = 0
-
-        for home, away in pairs:
-            home_lower, home_upper = wilson_interval(home['hits'], home['n'], z)
-            away_lower, away_upper = wilson_interval(away['hits'], away['n'], z)
-
-            if home_lower > away_upper:
-                fired, high, low = True, home, away
-            elif away_lower > home_upper:
-                fired, high, low = True, away, home
-            else:
-                fired = False
-
-            if fired:
-                if high['forward_rate'] is None or low['forward_rate'] is None:
-                    continue  # undecidable ground truth -- excluded entirely
-                decidable_fires += 1
-                if high['forward_rate'] > low['forward_rate']:
-                    hits += 1
-            else:
-                home_rate = home['hits'] / home['n']
-                away_rate = away['hits'] / away['n']
-                if home_rate == away_rate:
-                    continue  # indecidable high/low -- excluded entirely
-                pseudo_high, pseudo_low = (home, away) if home_rate > away_rate else (away, home)
-                if pseudo_high['forward_rate'] is None or pseudo_low['forward_rate'] is None:
-                    continue
-                baseline_decidable += 1
-                if pseudo_high['forward_rate'] > pseudo_low['forward_rate']:
-                    baseline_hits += 1
-
-        if decidable_fires < min_events:
-            continue
-
-        precision = hits / decidable_fires
-        baseline_precision = baseline_hits / baseline_decidable if baseline_decidable else 0.0
-
-        candidates.append({
-            'confidence_level': level,
-            'z': z,
-            'precision': precision,
-            'baseline_precision': baseline_precision,
-            'lift': precision - baseline_precision,
-            'events': decidable_fires,
-            'matches_evaluated': matches_evaluated,
-        })
+    candidates = [
+        scored for scored in (
+            score_confidence_level(observations, level, min_events) for level in levels
+        )
+        if scored is not None
+    ]
 
     if not candidates:
         return None
@@ -393,3 +414,133 @@ def sweep_confidence_levels(observations, levels, min_events):
         (c for c in candidates if c['lift'] == max_lift),
         key=lambda c: c['confidence_level'],
     )
+
+
+LEAKAGE_MIN_OUT_OF_SAMPLE_EVENTS = 10
+
+
+def _inconclusive_leakage_entry(competition_id, in_season, out_season, reason):
+    return {
+        'competition_id': competition_id,
+        'in_sample_season': in_season,
+        'out_of_sample_season': out_season,
+        'confidence_level': None,
+        'in_sample_lift': None,
+        'in_sample_precision': None,
+        'in_sample_baseline_precision': None,
+        'in_sample_events': None,
+        'in_sample_matches_evaluated': None,
+        'out_of_sample_lift': None,
+        'out_of_sample_precision': None,
+        'out_of_sample_baseline_precision': None,
+        'out_of_sample_events': None,
+        'out_of_sample_matches_evaluated': None,
+        'gap': None,
+        'status': 'inconclusive',
+        'reason': reason,
+    }
+
+
+def compare_seasonal_leakage(observations, levels, min_events, min_matches,
+                              min_out_of_sample_events=LEAKAGE_MIN_OUT_OF_SAMPLE_EVENTS):
+    """Report-only in-sample (season N) vs out-of-sample (season N+1) leakage
+    measurement (design D5/D6/D7). NEVER writes to the DB.
+
+    Groups `observations` by `competition_id`, sorts each competition's
+    distinct seasons ascending, and pairs ADJACENT seasons present in the
+    data -- not arithmetic N/N+1 -- so a gap year stays visible via the
+    labelled `in_sample_season`/`out_of_sample_season` rather than silently
+    dropping (design D5). For each pair: selects a confidence level on the
+    in-sample season via `sweep_confidence_levels`, then re-scores that
+    SAME level (no re-selection) on the out-of-sample season via
+    `score_confidence_level` with `min_events=1` (design D6 --
+    `min_events=0` would hit a pre-existing `ZeroDivisionError` at zero
+    decidable fires; not fixed here, out of scope).
+
+    Competitions with fewer than 2 seasons, an in-sample season below
+    `min_matches`, no in-sample level qualifying, zero out-of-sample fires,
+    or out-of-sample events below `min_out_of_sample_events` are flagged
+    `status='inconclusive'` with an explicit `reason` instead of computing
+    a misleading gap number from an undersized sample (design D7) --
+    `out_of_sample_events_below_threshold` still reports the real numbers
+    and gap, just excluded from any caller-side aggregate.
+
+    Returns a flat list of entries sorted by `(competition_id,
+    in_sample_season)`.
+    """
+    by_competition = {}
+    for obs in observations:
+        by_competition.setdefault(obs['competition_id'], {}).setdefault(
+            obs['season'], []
+        ).append(obs)
+
+    entries = []
+    for competition_id, by_season in by_competition.items():
+        seasons = sorted(by_season)
+        if len(seasons) < 2:
+            entries.append(_inconclusive_leakage_entry(
+                competition_id, seasons[0], None, 'single_season',
+            ))
+            continue
+
+        for in_season, out_season in zip(seasons, seasons[1:]):
+            in_sample_obs = by_season[in_season]
+            out_sample_obs = by_season[out_season]
+
+            distinct_matches = len({o['match_id'] for o in in_sample_obs})
+            if distinct_matches < min_matches:
+                entries.append(_inconclusive_leakage_entry(
+                    competition_id, in_season, out_season, 'in_sample_below_min_matches',
+                ))
+                continue
+
+            in_sample = sweep_confidence_levels(in_sample_obs, levels, min_events)
+            if in_sample is None:
+                entries.append(_inconclusive_leakage_entry(
+                    competition_id, in_season, out_season, 'no_level_qualified_in_sample',
+                ))
+                continue
+
+            level = in_sample['confidence_level']
+            out_sample = score_confidence_level(out_sample_obs, level, min_events=1)
+            if out_sample is None:
+                entry = _inconclusive_leakage_entry(
+                    competition_id, in_season, out_season, 'no_out_of_sample_fires',
+                )
+                entry['confidence_level'] = level
+                entry['in_sample_lift'] = in_sample['lift']
+                entry['in_sample_precision'] = in_sample['precision']
+                entry['in_sample_baseline_precision'] = in_sample['baseline_precision']
+                entry['in_sample_events'] = in_sample['events']
+                entry['in_sample_matches_evaluated'] = in_sample['matches_evaluated']
+                entry['out_of_sample_events'] = 0
+                entries.append(entry)
+                continue
+
+            gap = in_sample['lift'] - out_sample['lift']
+            if out_sample['events'] < min_out_of_sample_events:
+                status, reason = 'inconclusive', 'out_of_sample_events_below_threshold'
+            else:
+                status, reason = 'ok', None
+
+            entries.append({
+                'competition_id': competition_id,
+                'in_sample_season': in_season,
+                'out_of_sample_season': out_season,
+                'confidence_level': level,
+                'in_sample_lift': in_sample['lift'],
+                'in_sample_precision': in_sample['precision'],
+                'in_sample_baseline_precision': in_sample['baseline_precision'],
+                'in_sample_events': in_sample['events'],
+                'in_sample_matches_evaluated': in_sample['matches_evaluated'],
+                'out_of_sample_lift': out_sample['lift'],
+                'out_of_sample_precision': out_sample['precision'],
+                'out_of_sample_baseline_precision': out_sample['baseline_precision'],
+                'out_of_sample_events': out_sample['events'],
+                'out_of_sample_matches_evaluated': out_sample['matches_evaluated'],
+                'gap': gap,
+                'status': status,
+                'reason': reason,
+            })
+
+    return sorted(entries, key=lambda e: (e['competition_id'], e['in_sample_season']))

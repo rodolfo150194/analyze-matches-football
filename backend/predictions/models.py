@@ -93,7 +93,9 @@ class TeamTrend(models.Model):
     wrong historical trend data. See `services.compute_trends_for_matches`.
     """
     team = models.OneToOneField(Team, on_delete=models.CASCADE, primary_key=True, related_name='trend')
-    markets = models.JSONField(help_text="{market_key: {'rate': float|None, 'has_trend': bool}}")
+    markets = models.JSONField(
+        help_text="{market_key: {'rate': float|None, 'hits': int|None, 'n': int, 'has_trend': bool}}",
+    )
     computed_at = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -805,6 +807,106 @@ class MarketDistributionParams(models.Model):
     def __str__(self):
         season_str = f"Season {self.season}" if self.season else "All seasons"
         return f"{self.competition.code} {self.market_key} ({season_str}): sigma={self.sigma:.2f}"
+
+
+class TrendCalibrationParams(models.Model):
+    """
+    Per-competition(+season) calibrated confidence level for the trend/
+    counter-trend badge (G) -- a serving table upserted by `backtest_trends
+    --persist --confirm` (design D-5: serving tables upsert, history tables
+    append, unlike `MarketCalibrationRun`'s append-only history). Mirrors
+    `MarketDistributionParams`'s shape/fallback-tier pattern field-for-field;
+    resolved by `predictions.ml.trend_confidence.resolve_trend_confidence`.
+    """
+    competition = models.ForeignKey(
+        Competition,
+        on_delete=models.CASCADE,
+        related_name='trend_calibration_params'
+    )
+    season = models.IntegerField(
+        null=True, blank=True, db_index=True,
+        help_text='NULL = fila competition-wide (tier 2 del fallback chain)'
+    )
+
+    confidence_level = models.FloatField(
+        help_text='Nivel de confianza calibrado (p.ej. 0.85); z se deriva, nunca se persiste'
+    )
+    precision = models.FloatField(
+        help_text='Precisión del badge a este nivel (hit rate de los fires decidibles)'
+    )
+    baseline_precision = models.FloatField(
+        help_text='Precisión de la comparación naive (mayor tasa pasada), sin CI'
+    )
+    lift = models.FloatField(help_text='precision - baseline_precision')
+    events = models.IntegerField(help_text='Fire events decidibles usados para calibrar')
+    matches_evaluated = models.IntegerField(
+        help_text='Total de pares partido+mercado evaluados en el sweep'
+    )
+
+    # Metadata
+    calculated_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'trend_calibration_params'
+        verbose_name = 'Trend Calibration Params'
+        verbose_name_plural = 'Trend Calibration Params'
+        unique_together = [['competition', 'season']]
+        indexes = [
+            models.Index(fields=['competition', 'season']),
+            models.Index(fields=['competition']),
+        ]
+
+    def __str__(self):
+        season_str = f"Season {self.season}" if self.season else "All seasons"
+        return f"{self.competition.code} ({season_str}): confidence={self.confidence_level:.2f}"
+
+
+class MarketCalibrationRun(models.Model):
+    """
+    Append-only history of `calibrate_market_params` runs (E) -- unlike
+    `MarketDistributionParams`/`TrendCalibrationParams` (serving tables that
+    upsert), this table NEVER upserts: every run writes a NEW row, so the
+    Brier/log-loss summary already printed to stdout stays queryable and
+    auditable over time (design D-4).
+    """
+    competition = models.ForeignKey(
+        Competition,
+        on_delete=models.CASCADE,
+        related_name='market_calibration_runs'
+    )
+    season = models.IntegerField(
+        null=True, blank=True, db_index=True,
+        help_text='NULL cuando la corrida calibró la fila competition-wide (tier 2)'
+    )
+    market_key = models.CharField(
+        max_length=32,
+        help_text='Mercado evaluado en el resumen Brier/log-loss (hoy siempre goal_total)'
+    )
+
+    line = models.FloatField(
+        help_text='Línea over/under usada en la comparación (floor(mu_baseline) + 0.5)'
+    )
+    sample_size = models.IntegerField(help_text='n de partidos calificados usados en el resumen')
+    brier_gaussian = models.FloatField()
+    brier_poisson = models.FloatField()
+    logloss_gaussian = models.FloatField()
+    logloss_poisson = models.FloatField()
+
+    calculated_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = 'market_calibration_run'
+        verbose_name = 'Market Calibration Run'
+        verbose_name_plural = 'Market Calibration Runs'
+        indexes = [
+            models.Index(fields=['competition', 'season']),
+            models.Index(fields=['competition']),
+        ]
+
+    def __str__(self):
+        season_str = f"Season {self.season}" if self.season else "All seasons"
+        return f"{self.competition.code} {self.market_key} ({season_str}) @ {self.calculated_at:%Y-%m-%d %H:%M}"
 
 
 class Prediction(models.Model):

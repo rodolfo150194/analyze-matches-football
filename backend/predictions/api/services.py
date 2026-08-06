@@ -9,6 +9,8 @@ so the computed queries stay thin and independently testable.
 from django.db.models import Q
 from django.utils import timezone
 
+from predictions.ml.stats import Z_80, wilson_interval
+from predictions.ml.trend_confidence import resolve_trend_confidence
 from predictions.models import Match, MatchPlayerStats, PlayerStats, Standing, TeamStats, TeamTrend
 from predictions.views import calculate_standings
 
@@ -245,14 +247,17 @@ def _team_recent_pool(team_id, before_date, limit=TREND_FETCH_POOL, venue='all')
 def _market_rate(pool, market):
     """Hit-rate over the last TREND_WINDOW matches in `pool` that have `market`'s fields populated.
 
-    Returns `None` when fewer than TREND_MIN_SAMPLE such matches exist.
+    Returns `(rate, hits, n)`; `rate`/`hits` are `None` when fewer than
+    TREND_MIN_SAMPLE such matches exist (`n` still reports the covered count,
+    the denominator a Wilson interval needs at serialization time -- see B).
     """
     covered = [m for m in pool if all(getattr(m, f) is not None for f in market['fields'])]
     covered = covered[:TREND_WINDOW]
-    if len(covered) < TREND_MIN_SAMPLE:
-        return None
+    n = len(covered)
+    if n < TREND_MIN_SAMPLE:
+        return None, None, n
     hits = sum(1 for m in covered if market['condition'](m))
-    return hits / len(covered)
+    return hits / n, hits, n
 
 
 def _current_streak(pool, team_id):
@@ -282,19 +287,30 @@ def _current_streak(pool, team_id):
 
 
 def _team_trends(team_id, before_date):
-    """`{market_key: {'rate': float|None, 'has_trend': bool}}` for every `TREND_MARKET_KEYS`."""
+    """`{market_key: {'rate', 'hits', 'n', 'has_trend'}}` for every `TREND_MARKET_KEYS`.
+
+    `hits`/`n` are the Wilson-interval inputs for proportion markets (B);
+    streak markets carry `hits=None` since their `rate` is a synthetic
+    length-based score, not a hit-rate over `n` trials -- see `_wilson_bounds`.
+    """
     pool = _team_recent_pool(team_id, before_date)
 
     trends = {}
     for key, market in TREND_MARKETS.items():
-        rate = _market_rate(pool, market)
-        trends[key] = {'rate': rate, 'has_trend': rate is not None and rate >= TREND_THRESHOLD}
+        rate, hits, n = _market_rate(pool, market)
+        trends[key] = {
+            'rate': rate, 'hits': hits, 'n': n,
+            'has_trend': rate is not None and rate >= TREND_THRESHOLD,
+        }
 
     streak_type, length = _current_streak(pool, team_id)
     insufficient_sample = len(pool) < STREAK_MIN_LENGTH
     for key, kind in (('win_streak', 'win'), ('lose_streak', 'lose')):
         rate = None if insufficient_sample else (min(length / 5, 1.0) if streak_type == kind else 0.0)
-        trends[key] = {'rate': rate, 'has_trend': streak_type == kind and length >= STREAK_MIN_LENGTH}
+        trends[key] = {
+            'rate': rate, 'hits': None, 'n': None,
+            'has_trend': streak_type == kind and length >= STREAK_MIN_LENGTH,
+        }
 
     return trends
 
@@ -333,16 +349,50 @@ def refresh_team_trends(team_ids):
         TeamTrend.objects.update_or_create(team_id=team_id, defaults={'markets': markets})
 
 
+def _wilson_bounds(entry):
+    """`(lower, upper)` Wilson CI for a `_team_trends`-shaped `entry`, or `(None, None)`.
+
+    Reads `hits`/`n` null-safely: pre-deploy cached `TeamTrend` rows lack
+    those keys entirely (spec's "Pre-deploy cached TeamTrend row" scenario)
+    and streak markets always carry `hits=None` (synthetic rate, not a
+    proportion) — both degrade to `(None, None)` bounds, never an error.
+    Uses the tier-3 default confidence (per-competition resolution is a
+    later PR — see design D-7).
+    """
+    hits = entry.get('hits')
+    n = entry.get('n')
+    if hits is None or not n:
+        return None, None
+    return wilson_interval(hits, n, Z_80)
+
+
+def _trend_market_entry(home_entry, away_entry):
+    """One market's row for `compute_trends_for_matches`: home+away rate/CI/active state."""
+    home_lower, home_upper = _wilson_bounds(home_entry)
+    away_lower, away_upper = _wilson_bounds(away_entry)
+    return {
+        'home': home_entry['rate'],
+        'away': away_entry['rate'],
+        'home_active': home_entry['has_trend'],
+        'away_active': away_entry['has_trend'],
+        'both': home_entry['has_trend'] and away_entry['has_trend'],
+        'home_lower': home_lower, 'home_upper': home_upper,
+        'away_lower': away_lower, 'away_upper': away_upper,
+    }
+
+
 def compute_trends_for_matches(matches):
     """Per-match, per-market trend state for `matches` (a list/queryset of `Match`).
 
-    `{match_id: {market_key: {'home', 'away', 'home_active', 'away_active', 'both'}}}`.
+    `{match_id: {market_key: {'home', 'away', 'home_active', 'away_active',
+    'both', 'home_lower', 'home_upper', 'away_lower', 'away_upper'}}}`.
     `home`/`away` are the team's hit-rate (0-1) over its form as of that
     match's own kickoff (`match.utc_date`), `None` when the team doesn't have
     enough covered matches to judge. `home_active`/`away_active` are whether
     that side individually clears `TREND_THRESHOLD`; `both` is their AND —
     it's the "both teams" vs. "just one team" split the trend filter/legend
-    is built around.
+    is built around. `*_lower`/`*_upper` are Wilson score interval bounds
+    (B), `None` exactly when the matching rate is `None` (see `_wilson_bounds`).
 
     Cached per team_id, so a team appearing in more than one of `matches`
     only has its recent-form pool fetched once (using whichever match's
@@ -371,13 +421,7 @@ def compute_trends_for_matches(matches):
         home_trends = get_team_trends(match.home_team_id, match.utc_date)
         away_trends = get_team_trends(match.away_team_id, match.utc_date)
         output[match.id] = {
-            key: {
-                'home': home_trends[key]['rate'],
-                'away': away_trends[key]['rate'],
-                'home_active': home_trends[key]['has_trend'],
-                'away_active': away_trends[key]['has_trend'],
-                'both': home_trends[key]['has_trend'] and away_trends[key]['has_trend'],
-            }
+            key: _trend_market_entry(home_trends[key], away_trends[key])
             for key in TREND_MARKET_KEYS
         }
     return output
@@ -767,13 +811,32 @@ def _team_tendencias(team_id, before_date, last, venue, standing):
     }
 
 
+# Additive `config` block (C): exposes the trend/CI constants the frontend
+# otherwise had hardcoded (`GoalsBreakdown.tsx`'s `0.7` threshold, no CI at
+# all). `trend_threshold`/`trend_min_sample`/`trend_window` are static;
+# `confidence`/`z`/`confidence_scope` (G) are resolved per match below via
+# `resolve_trend_confidence`, falling back to this dict's tier-3 default.
+TREND_CONFIG = {
+    'trend_threshold': TREND_THRESHOLD,
+    'trend_min_sample': TREND_MIN_SAMPLE,
+    'trend_window': TREND_WINDOW,
+}
+
+
 def match_tendencias(match, last=10, venue='all'):
     """Home/away tendencias payload for `match`, over each team's last `last` FINISHED matches."""
     team_ids = [match.home_team_id, match.away_team_id]
     standings = _standing_context(match.competition, match.season, team_ids)
+    confidence, z, confidence_scope = resolve_trend_confidence(match.competition, match.season)
     return {
         'last': last,
         'venue': venue,
+        'config': {
+            **TREND_CONFIG,
+            'confidence': confidence,
+            'z': z,
+            'confidence_scope': confidence_scope,
+        },
         'home': _team_tendencias(match.home_team_id, match.utc_date, last, venue, standings[match.home_team_id]),
         'away': _team_tendencias(match.away_team_id, match.utc_date, last, venue, standings[match.away_team_id]),
     }

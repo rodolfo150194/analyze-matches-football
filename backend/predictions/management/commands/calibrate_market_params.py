@@ -20,7 +20,9 @@ After fitting, prints a Brier score / log-loss summary comparing the
 newly-calibrated Gaussian `goal_total` model against the existing Poisson
 baseline (`ml/poisson.py`'s `PoissonModel`) on the same over/under-at-the-
 league-average-line binary outcome, over the same qualifying match set.
-Printed to stdout only -- not persisted (design's open question #2).
+Also appends a `MarketCalibrationRun` row with the same values -- an
+append-only history table (design D-4), never upserted, so every run is
+kept for audit.
 
 Usage:
     python manage.py calibrate_market_params --competition PL --season 2024
@@ -34,7 +36,9 @@ from scipy.stats import poisson as poisson_dist
 
 from predictions.ml.gaussian_markets import over_probability
 from predictions.ml.gaussian_params import _advanced_stats_mu, _poisson_mu
-from predictions.models import Competition, MarketDistributionParams, Match
+from predictions.models import (
+    Competition, MarketCalibrationRun, MarketDistributionParams, Match,
+)
 
 _EPS = 1e-9
 
@@ -189,3 +193,15 @@ class Command(BaseCommand):
         self.stdout.write(f"  Brier score (Poisson):  {brier_poisson / n:.4f}")
         self.stdout.write(f"  Log-loss (Gaussian): {logloss_gaussian / n:.4f}")
         self.stdout.write(f"  Log-loss (Poisson):  {logloss_poisson / n:.4f}")
+
+        MarketCalibrationRun.objects.create(
+            competition=goal_total_row.competition,
+            season=goal_total_row.season,
+            market_key=goal_total_row.market_key,
+            line=line,
+            sample_size=n,
+            brier_gaussian=brier_gaussian / n,
+            brier_poisson=brier_poisson / n,
+            logloss_gaussian=logloss_gaussian / n,
+            logloss_poisson=logloss_poisson / n,
+        )

@@ -28,7 +28,7 @@ from predictions.api.services import (
 from predictions.models import (
     Coach, Competition, HeadToHead, Match, MarketDistributionParams, MatchIncident, MatchInjury,
     MatchOdds, MatchOddsApiFootball, MatchPlayerStats, Player, PlayerStats, Prediction, Standing,
-    Team, TeamStats, TeamTrend,
+    Team, TeamStats, TeamTrend, TrendCalibrationParams,
 )
 from predictions.views import calculate_standings
 
@@ -597,7 +597,10 @@ class MatchTrendsTests(APITestCase):
             self.assertIn(key, match_trends)
             self.assertEqual(
                 set(match_trends[key].keys()),
-                {'home', 'away', 'home_active', 'away_active', 'both'},
+                {
+                    'home', 'away', 'home_active', 'away_active', 'both',
+                    'home_lower', 'home_upper', 'away_lower', 'away_upper',
+                },
             )
 
     def test_over_25_hit_rate_and_both_flag(self):
@@ -685,6 +688,33 @@ class MatchTrendsTests(APITestCase):
         data = response.json()
         self.assertIn(str(self.target_match.id), data)
         self.assertNotIn(str(other_day_match.id), data)
+
+    def test_wilson_bounds_present_when_sample_meets_minimum(self):
+        from predictions.ml.stats import Z_80, wilson_interval
+
+        # 7/10 recent matches over 2.5 goals -> n=10 clears TREND_MIN_SAMPLE.
+        for i in range(7):
+            self._finished(self.team_home, True, days_ago=i + 1, home_score=2, away_score=1)
+        for i in range(7, 10):
+            self._finished(self.team_home, True, days_ago=i + 1, home_score=1, away_score=0)
+
+        response = self.client.get('/api/matches/trends/', {'date': '2026-09-01'})
+
+        over_25 = response.json()[str(self.target_match.id)]['over_25']
+        expected_lower, expected_upper = wilson_interval(7, 10, Z_80)
+        self.assertAlmostEqual(over_25['home_lower'], expected_lower, places=4)
+        self.assertAlmostEqual(over_25['home_upper'], expected_upper, places=4)
+
+    def test_wilson_bounds_null_below_minimum_sample(self):
+        for i in range(3):
+            self._finished(self.team_home, True, days_ago=i + 1, home_score=3, away_score=0)
+
+        response = self.client.get('/api/matches/trends/', {'date': '2026-09-01'})
+
+        over_25 = response.json()[str(self.target_match.id)]['over_25']
+        self.assertIsNone(over_25['home'])
+        self.assertIsNone(over_25['home_lower'])
+        self.assertIsNone(over_25['home_upper'])
 
 
 class TendenciasPoolTests(APITestCase):
@@ -1054,6 +1084,67 @@ class MatchTendenciasTests(APITestCase):
         self.assertEqual(data['last'], 10)
         self.assertEqual(data['venue'], 'all')
 
+    def test_config_block_reflects_default_tier(self):
+        response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+        self.assertEqual(response.status_code, 200)
+        config = response.json()['config']
+        self.assertEqual(config, {
+            'trend_threshold': 0.7,
+            'trend_min_sample': 5,
+            'trend_window': 10,
+            'confidence': 0.80,
+            'z': 1.2816,
+            'confidence_scope': 'default',
+        })
+
+    def test_config_block_reflects_competition_season_calibration(self):
+        """Task 4.8: `self.target_match` is `season=2024` (see `setUp`) --
+        a `(competition, season=2024)` row must win over a `(competition,
+        season=None)` row for the same competition."""
+        TrendCalibrationParams.objects.create(
+            competition=self.comp, season=None, confidence_level=0.85,
+            precision=0.7, baseline_precision=0.5, lift=0.2, events=40, matches_evaluated=80,
+        )
+        TrendCalibrationParams.objects.create(
+            competition=self.comp, season=2024, confidence_level=0.90,
+            precision=0.8, baseline_precision=0.5, lift=0.3, events=30, matches_evaluated=50,
+        )
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+        config = response.json()['config']
+        self.assertEqual(config['confidence'], 0.90)
+        self.assertAlmostEqual(config['z'], 1.6449, places=4)
+        self.assertEqual(config['confidence_scope'], 'competition_season')
+
+    def test_config_block_falls_back_to_competition_wide_calibration(self):
+        TrendCalibrationParams.objects.create(
+            competition=self.comp, season=None, confidence_level=0.85,
+            precision=0.7, baseline_precision=0.5, lift=0.2, events=40, matches_evaluated=80,
+        )
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+        config = response.json()['config']
+        self.assertEqual(config['confidence'], 0.85)
+        self.assertEqual(config['confidence_scope'], 'competition')
+
+    def test_config_block_ignores_calibration_from_a_different_competition(self):
+        other_comp = Competition.objects.create(
+            code='XX', name='Uncalibrated League', country='Nowhere', current_season=2024,
+        )
+        TrendCalibrationParams.objects.create(
+            competition=other_comp, season=None, confidence_level=0.85,
+            precision=0.7, baseline_precision=0.5, lift=0.2, events=40, matches_evaluated=80,
+        )
+
+        response = self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
+
+        config = response.json()['config']
+        self.assertEqual(config['confidence'], 0.80)
+        self.assertEqual(config['confidence_scope'], 'default')
+
     def test_invalid_last_returns_400(self):
         response = self.client.get(
             f'/api/matches/{self.target_match.id}/tendencias/', {'last': '7'},
@@ -1392,8 +1483,10 @@ class MatchTendenciasTests(APITestCase):
         # No `Standing` rows here -> `_standing_context` falls back to
         # `calculate_standings()` for both teams: 1 (match+joins) + 1 (empty
         # `Standing` lookup) + 2 (`calculate_standings`: matches + team_stats)
-        # + 2 (home/away pools) = 6.
-        with self.assertNumQueries(6):
+        # + 2 (home/away pools) + 2 (task 4.9: `resolve_trend_confidence`'s
+        # competition+season / competition-wide `TrendCalibrationParams`
+        # lookups) = 8.
+        with self.assertNumQueries(8):
             self.client.get(
                 f'/api/matches/{self.target_match.id}/tendencias/', {'last': '20'},
             )
@@ -1461,8 +1554,10 @@ class MatchTendenciasTests(APITestCase):
 
         # Official `Standing` row for both teams -> no `calculate_standings`
         # fallback query needed: 1 (match+joins) + 1 (`Standing` lookup) +
-        # 2 (home/away pools) = 4.
-        with self.assertNumQueries(4):
+        # 2 (home/away pools) + 2 (task 4.9: `resolve_trend_confidence`'s
+        # competition+season / competition-wide `TrendCalibrationParams`
+        # lookups) = 6.
+        with self.assertNumQueries(6):
             self.client.get(f'/api/matches/{self.target_match.id}/tendencias/')
 
     def test_first_half_and_handicap_keys_wired_into_response(self):
