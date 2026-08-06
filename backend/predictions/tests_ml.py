@@ -15,6 +15,7 @@ import os
 import shutil
 import tempfile
 from datetime import datetime, timedelta
+from io import StringIO
 from pathlib import Path
 from unittest import mock
 
@@ -3670,3 +3671,197 @@ class MarketRatesFitterTest(SimpleTestCase):
         result = fit_market_rates(rows, 'goals')
 
         self.assertEqual(result['teams'][1]['home']['defense'], 1.0)
+
+
+class CalculateMarketRatesCommandTest(TestCase):
+    """Slice C1 (market-rates-engine): `calculate_market_rates` management
+    command -- args (`--as-of` required, D5), the `utc_date__lt` leak fence
+    (D5), no `matches_played` minimum (D6), upsert semantics, `--competition`
+    scoping, and per-market non-null gating with `is not None` (D7),
+    regression-testing both `enhanced_features.py` defects (truthiness on
+    line ~144-158, shared filter on line ~123). Mirrors
+    `CalibrateMarketParamsTest` (tests_ml.py:1562) and its `make_match`
+    helper."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.competition = Competition.objects.create(
+            code='MC', name='Market Rates Command League', country='Testland'
+        )
+        cls.other_competition = Competition.objects.create(
+            code='MC2', name='Other Market Rates League', country='Testland'
+        )
+        cls.season = 2024
+        cls.team_a = Team.objects.create(
+            api_id=9301, name='Rates Team A', short_name='RA', tla='RTA'
+        )
+        cls.team_b = Team.objects.create(
+            api_id=9302, name='Rates Team B', short_name='RB', tla='RTB'
+        )
+
+    def test_missing_as_of_raises_and_writes_no_rows(self):
+        make_match(
+            self.competition, self.team_a, self.team_b,
+            timezone.make_aware(datetime(2024, 3, 1)), season=self.season,
+            home_score=2, away_score=1,
+        )
+
+        with self.assertRaises(CommandError):
+            call_command(
+                'calculate_market_rates', market='goals',
+                competition='MC', stdout=StringIO(),
+            )
+
+        self.assertEqual(TeamMarketRate.objects.count(), 0)
+
+    def test_same_day_match_excluded_by_as_of_fence(self):
+        """D5: `utc_date__lt`, strict -- a match dated exactly on `--as-of`
+        must not count."""
+        make_match(
+            self.competition, self.team_a, self.team_b,
+            timezone.make_aware(datetime(2024, 3, 1)), season=self.season,
+            home_score=2, away_score=1,
+        )
+
+        call_command(
+            'calculate_market_rates', market='goals', as_of='2024-03-01',
+            competition='MC', stdout=StringIO(),
+        )
+
+        self.assertEqual(TeamMarketRate.objects.count(), 0)
+
+    def test_single_qualifying_match_still_writes_row(self):
+        """D6: no `matches_played` minimum -- one qualifying match is
+        enough to persist a row for that team/market/venue."""
+        make_match(
+            self.competition, self.team_a, self.team_b,
+            timezone.make_aware(datetime(2024, 3, 1)), season=self.season,
+            home_score=2, away_score=1,
+        )
+
+        call_command(
+            'calculate_market_rates', market='goals', as_of='2024-03-02',
+            competition='MC', stdout=StringIO(),
+        )
+
+        row = TeamMarketRate.objects.get(
+            team=self.team_a, competition=self.competition, season=self.season,
+            market_key='goals', venue='home',
+        )
+        self.assertEqual(row.matches_played, 1)
+
+    def test_running_twice_upserts_single_row_with_second_run_values(self):
+        make_match(
+            self.competition, self.team_a, self.team_b,
+            timezone.make_aware(datetime(2024, 3, 1)), season=self.season,
+            home_score=2, away_score=1,
+        )
+
+        call_command(
+            'calculate_market_rates', market='goals', as_of='2024-03-02',
+            competition='MC', stdout=StringIO(),
+        )
+        first_updated_at = TeamMarketRate.objects.get(
+            team=self.team_a, competition=self.competition, season=self.season,
+            market_key='goals', venue='home',
+        ).updated_at
+
+        make_match(
+            self.competition, self.team_a, self.team_b,
+            timezone.make_aware(datetime(2024, 3, 3)), season=self.season,
+            home_score=4, away_score=0,
+        )
+        call_command(
+            'calculate_market_rates', market='goals', as_of='2024-03-04',
+            competition='MC', stdout=StringIO(),
+        )
+
+        rows = TeamMarketRate.objects.filter(
+            team=self.team_a, competition=self.competition, season=self.season,
+            market_key='goals', venue='home',
+        )
+        self.assertEqual(rows.count(), 1)
+        row = rows.get()
+        self.assertEqual(row.matches_played, 2)
+        self.assertGreaterEqual(row.updated_at, first_updated_at)
+
+    def test_competition_scoping_leaves_other_competitions_untouched(self):
+        make_match(
+            self.competition, self.team_a, self.team_b,
+            timezone.make_aware(datetime(2024, 3, 1)), season=self.season,
+            home_score=2, away_score=1,
+        )
+        make_match(
+            self.other_competition, self.team_a, self.team_b,
+            timezone.make_aware(datetime(2024, 3, 1)), season=self.season,
+            home_score=3, away_score=0,
+        )
+
+        call_command(
+            'calculate_market_rates', market='goals', as_of='2024-03-02',
+            competition='MC', stdout=StringIO(),
+        )
+
+        self.assertTrue(
+            TeamMarketRate.objects.filter(competition=self.competition).exists()
+        )
+        self.assertFalse(
+            TeamMarketRate.objects.filter(competition=self.other_competition).exists()
+        )
+
+    def test_zero_corners_match_is_counted_not_treated_as_falsy(self):
+        """Regression on `enhanced_features.py:144-158`'s truthiness bug:
+        `corners_home=0` is a legitimate recorded value, not a missing one,
+        and must be counted."""
+        make_match(
+            self.competition, self.team_a, self.team_b,
+            timezone.make_aware(datetime(2024, 3, 1)), season=self.season,
+            home_score=1, away_score=0,
+            corners_home=0, corners_away=0,
+        )
+
+        call_command(
+            'calculate_market_rates', market='corners', as_of='2024-03-02',
+            competition='MC', stdout=StringIO(),
+        )
+
+        row = TeamMarketRate.objects.get(
+            team=self.team_a, competition=self.competition, season=self.season,
+            market_key='corners', venue='home',
+        )
+        self.assertEqual(row.matches_played, 1)
+
+    def test_match_with_corners_but_null_shots_only_feeds_corners_market(self):
+        """Regression on `enhanced_features.py:123`'s shared-filter bug:
+        a match qualifying for the corners market (both corners fields set)
+        but with null shots fields must contribute to the corners market's
+        rows and must NOT contribute to the shots market's rows."""
+        make_match(
+            self.competition, self.team_a, self.team_b,
+            timezone.make_aware(datetime(2024, 3, 1)), season=self.season,
+            home_score=1, away_score=0,
+            corners_home=5, corners_away=3,
+            shots_home=None, shots_away=None,
+        )
+
+        call_command(
+            'calculate_market_rates', market='corners', as_of='2024-03-02',
+            competition='MC', stdout=StringIO(),
+        )
+        call_command(
+            'calculate_market_rates', market='shots', as_of='2024-03-02',
+            competition='MC', stdout=StringIO(),
+        )
+
+        self.assertTrue(
+            TeamMarketRate.objects.filter(
+                team=self.team_a, competition=self.competition, season=self.season,
+                market_key='corners', venue='home',
+            ).exists()
+        )
+        self.assertFalse(
+            TeamMarketRate.objects.filter(
+                team=self.team_a, competition=self.competition, season=self.season,
+                market_key='shots', venue='home',
+            ).exists()
+        )
