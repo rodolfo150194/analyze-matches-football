@@ -4,11 +4,13 @@ fields on Match/Team, ApiFootballSyncState checkpoint model) and the
 pre-wipe backup mechanism in reset_database.py.
 """
 
+import contextlib
 import json
 import os
 import re
 import tempfile
 from datetime import datetime, timedelta
+from io import StringIO
 from unittest import mock
 from urllib.parse import unquote
 
@@ -19,12 +21,14 @@ from django.core.management.base import CommandError
 from django.db import IntegrityError, transaction
 from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
+from rest_framework.test import APITestCase
 
 import unittest
 
 from predictions.api_football import APIFootball, DailyQuotaExhausted, RateBudget
 from predictions.models import (
-    ApiFootballSyncState, Bet, Coach, Competition, ImportJob, Match, MatchInjury, MatchOddsApiFootball,
+    ApiFootballSyncState, Bet, Coach, Competition, ForecastProbability, ForecastScoreRun,
+    ForecastSnapshot, ImportJob, Match, MatchInjury, MatchOddsApiFootball,
     MatchPlayerStats, Player, Prediction, Team, TeamStats,
 )
 from predictions.sofascore_api import SofascoreAPI
@@ -4976,3 +4980,623 @@ class PublicApiUnaffectedTests(TestCase):
     def test_matches_endpoint_still_public(self):
         response = self.client.get('/api/matches/')
         self.assertEqual(response.status_code, 200)
+class RunTrendCalibrationCommandTest(TestCase):
+    """run_trend_calibration wraps backtest_trends for an ImportJob
+    (sdd/trend-calibration-web). The subcommand is mocked; params wiring,
+    persist gating, cancel and error statuses are what's under test."""
+
+    def _make_job(self, params):
+        return ImportJob.objects.create(competitions='', seasons='', params=params)
+
+    def test_happy_path_runs_backtest_and_completes(self):
+        job = self._make_job({
+            'start_date': '2024-01-01', 'end_date': '2024-12-31',
+            'competitions': 'PL,PD', 'markets': 'over_25,btts',
+            'threshold': 0.75, 'min_events': 10, 'levels': '0.75,0.80,0.85', 'min_matches': 20,
+            'persist': True,
+        })
+
+        with mock.patch('predictions.management.commands.run_trend_calibration.call_command') as m:
+            call_command('run_trend_calibration', job_id=job.pk)
+
+        job.refresh_from_db()
+        self.assertEqual(job.status, 'completed')
+        self.assertEqual(job.progress_percentage, 100)
+        self.assertIsNotNone(job.completed_at)
+
+        name = m.call_args[0][0]
+        kwargs = m.call_args.kwargs
+        self.assertEqual(name, 'backtest_trends')
+        self.assertEqual(kwargs['start_date'], '2024-01-01')
+        self.assertEqual(kwargs['end_date'], '2024-12-31')
+        self.assertEqual(kwargs['competitions'], 'PL,PD')
+        self.assertEqual(kwargs['markets'], 'over_25,btts')
+        self.assertEqual(kwargs['threshold'], 0.75)
+        self.assertEqual(kwargs['min_events'], 10)
+        self.assertEqual(kwargs['levels'], '0.75,0.80,0.85')
+        self.assertEqual(kwargs['min_matches'], 20)
+        self.assertTrue(kwargs['persist'])
+        self.assertTrue(kwargs['confirm'])
+        self.assertTrue(kwargs['json'])
+
+    def test_stores_structured_json_result_from_real_backtest(self):
+        """Real (unmocked) `call_command` run -- proves JSON round-trips into `job.result_counts`."""
+        job = self._make_job({'start_date': '2024-01-01', 'end_date': '2024-01-02'})
+
+        call_command('run_trend_calibration', job_id=job.pk)
+
+        job.refresh_from_db()
+        self.assertEqual(job.status, 'completed')
+        report = json.loads(job.result_counts)
+        self.assertIn('confidence_calibration', report)
+
+    def test_report_only_when_persist_false(self):
+        job = self._make_job({'start_date': '2024-01-01', 'end_date': '2024-12-31', 'persist': False})
+
+        with mock.patch('predictions.management.commands.run_trend_calibration.call_command') as m:
+            call_command('run_trend_calibration', job_id=job.pk)
+
+        kwargs = m.call_args.kwargs
+        self.assertNotIn('persist', kwargs)
+        self.assertNotIn('confirm', kwargs)
+
+    def test_cancel_before_phase_sets_cancelled(self):
+        job = self._make_job({'start_date': '2024-01-01', 'end_date': '2024-12-31'})
+        job.cancel_requested = True
+        job.save(update_fields=['cancel_requested'])
+
+        with mock.patch('predictions.management.commands.run_trend_calibration.call_command') as m:
+            call_command('run_trend_calibration', job_id=job.pk)
+
+        job.refresh_from_db()
+        self.assertEqual(job.status, 'cancelled')
+        m.assert_not_called()
+
+    def test_missing_required_params_fails(self):
+        job = self._make_job({'start_date': '2024-01-01'})
+
+        with mock.patch('predictions.management.commands.run_trend_calibration.call_command') as m:
+            call_command('run_trend_calibration', job_id=job.pk)
+
+        job.refresh_from_db()
+        self.assertEqual(job.status, 'failed')
+        self.assertIn('end_date', job.error_message or '')
+        m.assert_not_called()
+
+    def test_unknown_job_raises_does_not_exist(self):
+        with self.assertRaises(ImportJob.DoesNotExist):
+            call_command('run_trend_calibration', job_id=999999)
+class SnapshotForecastsCommandTest(TestCase):
+    """`snapshot_forecasts` (change A): leakage fence, idempotency, engines,
+    `--force`, `--dry-run`."""
+
+    def setUp(self):
+        self.comp = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+        self.home = Team.objects.create(name='Home FC', short_name='HFC', tla='HFC')
+        self.away = Team.objects.create(name='Away FC', short_name='AFC', tla='AFC')
+        self.opponent = Team.objects.create(name='Opponent FC', short_name='OFC', tla='OFC')
+        self.now = timezone.make_aware(datetime(2026, 9, 1, 12, 0))
+
+    def _scheduled(self, minutes_to_kickoff, **kwargs):
+        return Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.home, away_team=self.away,
+            utc_date=self.now + timedelta(minutes=minutes_to_kickoff),
+            status='SCHEDULED', **kwargs,
+        )
+
+    @mock.patch('django.utils.timezone.now')
+    def test_freeze_once_within_lookahead_window(self, mocked_now):
+        mocked_now.return_value = self.now
+        inside = self._scheduled(30)          # inside window (75min)
+        outside = self._scheduled(90)         # outside window
+        started = self._scheduled(-5)         # kickoff passed (status still SCHEDULED)
+
+        call_command('snapshot_forecasts')
+
+        # Only gaussian is available: no Prediction / MatchOddsApiFootball rows.
+        self.assertEqual(ForecastSnapshot.objects.filter(match=inside).count(), 1)
+        self.assertEqual(ForecastSnapshot.objects.filter(match=outside).count(), 0)
+        self.assertEqual(ForecastSnapshot.objects.filter(match=started).count(), 0)
+
+    @mock.patch('django.utils.timezone.now')
+    def test_gaussian_and_market_engines_frozen_but_not_ensemble_without_prediction(self, mocked_now):
+        mocked_now.return_value = self.now
+        match = self._scheduled(30)
+        MatchOddsApiFootball.objects.create(
+            match=match, fetched_at=self.now,
+            pinnacle_home=2.0, pinnacle_draw=3.5, pinnacle_away=3.8,
+        )
+
+        call_command('snapshot_forecasts')
+
+        engines = set(ForecastSnapshot.objects.filter(match=match).values_list('engine', flat=True))
+        self.assertEqual(engines, {'gaussian', 'market'})
+
+    @mock.patch('django.utils.timezone.now')
+    def test_ensemble_frozen_when_prediction_exists(self, mocked_now):
+        mocked_now.return_value = self.now
+        match = self._scheduled(30)
+        Prediction.objects.create(
+            match=match, prob_home=0.5, prob_draw=0.3, prob_away=0.2, model_version='v9',
+        )
+
+        call_command('snapshot_forecasts')
+
+        snapshot = ForecastSnapshot.objects.get(match=match, engine='ensemble')
+        self.assertEqual(snapshot.source_prediction.match, match)
+        self.assertEqual(snapshot.engine_version, 'v9')
+        rows = snapshot.probabilities.all()
+        self.assertEqual(rows.count(), 3)  # only 1x2 (no extra markets in the row)
+
+    @mock.patch('django.utils.timezone.now')
+    def test_idempotent_rerun_skips_existing_snapshots(self, mocked_now):
+        mocked_now.return_value = self.now
+        match = self._scheduled(30)
+
+        call_command('snapshot_forecasts')
+        first_count = ForecastSnapshot.objects.filter(match=match).count()
+        rows_first = ForecastProbability.objects.filter(snapshot__match=match).count()
+
+        call_command('snapshot_forecasts')
+        self.assertEqual(ForecastSnapshot.objects.filter(match=match).count(), first_count)
+        self.assertEqual(ForecastProbability.objects.filter(snapshot__match=match).count(), rows_first)
+
+    @mock.patch('django.utils.timezone.now')
+    def test_dry_run_writes_nothing(self, mocked_now):
+        mocked_now.return_value = self.now
+        self._scheduled(30)
+
+        call_command('snapshot_forecasts', dry_run=True)
+
+        self.assertEqual(ForecastSnapshot.objects.count(), 0)
+        self.assertEqual(ForecastProbability.objects.count(), 0)
+
+    @mock.patch('django.utils.timezone.now')
+    def test_force_recreates_only_while_future(self, mocked_now):
+        mocked_now.return_value = self.now
+        future = self._scheduled(30)
+        # A match whose kickoff passed but that somehow has a snapshot.
+        past = Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.home, away_team=self.away,
+            utc_date=self.now - timedelta(minutes=5), status='FINISHED',
+            home_score=1, away_score=0,
+        )
+        stale = ForecastSnapshot.objects.create(match=past, engine='gaussian', minutes_to_kickoff=-5)
+
+        call_command('snapshot_forecasts', force=True)
+
+        # future match got its (re)snapshot; the past match's snapshot survives
+        # untouched (never recreated once started) -- force is gated by the fence.
+        self.assertTrue(ForecastSnapshot.objects.filter(match=future, engine='gaussian').exists())
+        self.assertTrue(ForecastSnapshot.objects.filter(pk=stale.pk).exists())
+
+    @mock.patch('django.utils.timezone.now')
+    def test_competition_and_season_filters(self, mocked_now):
+        mocked_now.return_value = self.now
+        other_comp = Competition.objects.create(code='PD', name='La Liga', country='Spain')
+        match_pl = self._scheduled(30)
+        match_pd = Match.objects.create(
+            competition=other_comp, season=2024,
+            home_team=self.home, away_team=self.away,
+            utc_date=self.now + timedelta(minutes=30), status='SCHEDULED',
+        )
+
+        call_command('snapshot_forecasts', competitions='PL')
+        self.assertTrue(ForecastSnapshot.objects.filter(match=match_pl).exists())
+        self.assertFalse(ForecastSnapshot.objects.filter(match=match_pd).exists())
+
+        call_command('snapshot_forecasts', competitions='PD', season=2023)
+        self.assertFalse(ForecastSnapshot.objects.filter(match=match_pd).exists())
+
+
+class ScoreForecastsCommandTest(TestCase):
+    """`score_forecasts` (change A): outcome resolution from facts, void
+    rules, `--rescore`, immutability of probability."""
+
+    def setUp(self):
+        self.comp = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+        self.home = Team.objects.create(name='Home FC', short_name='HFC', tla='HFC')
+        self.away = Team.objects.create(name='Away FC', short_name='AFC', tla='AFC')
+
+    def _finished_match(self, days_ago, home_score, away_score, **stats):
+        return Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.home, away_team=self.away,
+            utc_date=timezone.now() - timedelta(days=days_ago),
+            status='FINISHED', home_score=home_score, away_score=away_score, **stats,
+        )
+
+    def _snapshot(self, match, engine='gaussian'):
+        return ForecastSnapshot.objects.create(
+            match=match, engine=engine, minutes_to_kickoff=60,
+        )
+
+    def test_scores_1x2_from_result(self):
+        match = self._finished_match(1, 2, 1)
+        snapshot = self._snapshot(match)
+        home_row = ForecastProbability.objects.create(
+            snapshot=snapshot, market_key='1x2', line=None, selection='home', probability=0.5,
+        )
+        away_row = ForecastProbability.objects.create(
+            snapshot=snapshot, market_key='1x2', line=None, selection='away', probability=0.3,
+        )
+
+        call_command('score_forecasts')
+
+        home_row.refresh_from_db()
+        away_row.refresh_from_db()
+        self.assertEqual(home_row.outcome, 1)
+        self.assertEqual(home_row.resolution_status, 'scored')
+        self.assertEqual(away_row.outcome, 0)
+        self.assertEqual(away_row.probability, 0.3)  # immutable
+
+    def test_void_no_result_and_missing_stat(self):
+        no_result = self._finished_match(1, None, None)
+        missing_corners = self._finished_match(1, 2, 1)
+        snap1 = self._snapshot(no_result)
+        snap2 = self._snapshot(missing_corners, engine='market')
+
+        row_no_result = ForecastProbability.objects.create(
+            snapshot=snap1, market_key='1x2', line=None, selection='home', probability=0.5,
+        )
+        row_missing_corners = ForecastProbability.objects.create(
+            snapshot=snap2, market_key='over_under_corners', line=9.5, selection='over', probability=0.5,
+        )
+
+        call_command('score_forecasts')
+
+        row_no_result.refresh_from_db()
+        row_missing_corners.refresh_from_db()
+        self.assertEqual(row_no_result.resolution_status, 'void_no_result')
+        self.assertIsNone(row_no_result.outcome)
+        self.assertEqual(row_missing_corners.resolution_status, 'void_missing_stat')
+        self.assertIsNone(row_missing_corners.outcome)
+
+    def test_rescore_recomputes_scored_rows(self):
+        match = self._finished_match(1, 2, 1)
+        snapshot = self._snapshot(match)
+        row = ForecastProbability.objects.create(
+            snapshot=snapshot, market_key='1x2', line=None, selection='home', probability=0.5,
+            outcome=0, resolution_status='scored', resolved_at=timezone.now(),
+        )
+
+        call_command('score_forecasts')
+        row.refresh_from_db()
+        self.assertEqual(row.outcome, 0)  # unchanged: not pending, no --rescore
+
+        call_command('score_forecasts', rescore=True)
+        row.refresh_from_db()
+        self.assertEqual(row.outcome, 1)  # corrected from facts
+
+    def test_older_than_backfill_window_skipped_without_rescore(self):
+        old_match = self._finished_match(30, 2, 1)  # 30 days > 14-day window
+        snapshot = self._snapshot(old_match)
+        row = ForecastProbability.objects.create(
+            snapshot=snapshot, market_key='1x2', line=None, selection='home', probability=0.5,
+        )
+
+        call_command('score_forecasts')
+        row.refresh_from_db()
+        self.assertEqual(row.resolution_status, 'pending')
+
+        call_command('score_forecasts', rescore=True)
+        row.refresh_from_db()
+        self.assertEqual(row.resolution_status, 'scored')
+
+
+class ReportForecastAccuracyCommandTest(TestCase):
+    """`report_forecast_accuracy` (change A): aggregation per group,
+    `--json`, `--persist` append-only, coverage."""
+
+    def setUp(self):
+        self.comp = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+        self.home = Team.objects.create(name='Home FC', short_name='HFC', tla='HFC')
+        self.away = Team.objects.create(name='Away FC', short_name='AFC', tla='AFC')
+
+    def _scored_pair(self, match, engine, market_key, selection, probability, outcome):
+        snapshot = ForecastSnapshot.objects.create(
+            match=match, engine=engine, minutes_to_kickoff=60,
+        )
+        ForecastProbability.objects.create(
+            snapshot=snapshot, market_key=market_key, line=None,
+            selection=selection, probability=probability,
+            outcome=outcome, resolution_status='scored', resolved_at=timezone.now(),
+        )
+
+    def test_aggregates_brier_per_engine(self):
+        m1 = Match.objects.create(
+            competition=self.comp, season=2024, home_team=self.home, away_team=self.away,
+            utc_date=timezone.now() - timedelta(days=1), status='FINISHED', home_score=1, away_score=0,
+        )
+        m2 = Match.objects.create(
+            competition=self.comp, season=2024, home_team=self.away, away_team=self.home,
+            utc_date=timezone.now() - timedelta(days=2), status='FINISHED', home_score=0, away_score=1,
+        )
+        # gaussian: perfect 1x2 -> brier 0; market: all wrong -> brier 1
+        self._scored_pair(m1, 'gaussian', '1x2', 'home', 1.0, 1)
+        self._scored_pair(m2, 'gaussian', '1x2', 'home', 0.0, 0)
+        self._scored_pair(m1, 'market', '1x2', 'home', 1.0, 0)
+        self._scored_pair(m2, 'market', '1x2', 'home', 0.0, 1)
+
+        out = StringIO()
+        with contextlib.redirect_stdout(out):
+            call_command('report_forecast_accuracy', start_date='2026-01-01')
+
+        self.assertIn('gaussian', out.getvalue())
+        self.assertIn('market', out.getvalue())
+
+    def test_json_output_and_persist_append_only(self):
+        m = Match.objects.create(
+            competition=self.comp, season=2024, home_team=self.home, away_team=self.away,
+            utc_date=timezone.now() - timedelta(days=1), status='FINISHED', home_score=1, away_score=0,
+        )
+        self._scored_pair(m, 'gaussian', '1x2', 'home', 1.0, 1)
+
+        out = StringIO()
+        with contextlib.redirect_stdout(out):
+            call_command('report_forecast_accuracy', json=True, start_date='2026-01-01')
+
+        payload = json.loads(out.getvalue())
+        self.assertEqual(len(payload), 1)
+        self.assertEqual(payload[0]['engine'], 'gaussian')
+        self.assertEqual(payload[0]['brier'], 0.0)
+        self.assertEqual(payload[0]['coverage_pct'], 1.0)
+
+        call_command('report_forecast_accuracy', persist=True, start_date='2026-01-01')
+        call_command('report_forecast_accuracy', persist=True, start_date='2026-01-01')
+        self.assertEqual(ForecastScoreRun.objects.count(), 2)  # append-only, never upsert
+
+    def test_persist_requires_resolved_rows_only(self):
+        m = Match.objects.create(
+            competition=self.comp, season=2024, home_team=self.home, away_team=self.away,
+            utc_date=timezone.now() - timedelta(days=1), status='FINISHED', home_score=1, away_score=0,
+        )
+        snapshot = ForecastSnapshot.objects.create(match=m, engine='gaussian', minutes_to_kickoff=60)
+        ForecastProbability.objects.create(
+            snapshot=snapshot, market_key='1x2', line=None, selection='home',
+            probability=0.5, resolution_status='pending',
+        )
+
+        out = StringIO()
+        with contextlib.redirect_stdout(out):
+            call_command('report_forecast_accuracy', json=True, start_date='2026-01-01')
+
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload, [])  # pending rows excluded from the report
+class SyncScheduledForecastWiringTest(TestCase):
+    """sync_scheduled calls snapshot_forecasts + score_forecasts (change A)
+    after _refresh_trends, forwarding the same competitions/season, isolated
+    via _run_normalizer (an exception must not abort the tick)."""
+
+    def setUp(self):
+        self.competition = Competition.objects.create(
+            code='PL', api_football_id=39, name='Premier League', country='England'
+        )
+        ApiFootballSyncState.objects.create(
+            competition=self.competition, season=2024, phase='fixtures',
+        )
+
+        self.sync_cmd_patcher = mock.patch(
+            'predictions.management.commands.sync_scheduled.SyncApifootballCommand'
+        )
+        self.sync_cmd_patcher.start()
+        self.addCleanup(self.sync_cmd_patcher.stop)
+
+        self.api_patcher = mock.patch(
+            'predictions.management.commands.sync_scheduled.APIFootball'
+        )
+        self.api_patcher.start()
+        self.addCleanup(self.api_patcher.stop)
+
+        self.call_command_patcher = mock.patch(
+            'predictions.management.commands.sync_scheduled.call_command'
+        )
+        self.mock_call_command = self.call_command_patcher.start()
+        self.addCleanup(self.call_command_patcher.stop)
+
+    @override_settings(SYNC_SEASON='2024')
+    def test_calls_snapshot_and_score_with_resolved_args(self):
+        call_command('sync_scheduled')
+
+        self.mock_call_command.assert_any_call(
+            'snapshot_forecasts', competitions='PL', season=2024, dry_run=False,
+        )
+        self.mock_call_command.assert_any_call(
+            'score_forecasts', competitions='PL', season=2024, dry_run=False,
+        )
+
+    @override_settings(SYNC_SEASON='2024')
+    def test_exception_from_snapshot_does_not_crash_the_tick(self):
+        def side_effect(name, *args, **kwargs):
+            if name == 'snapshot_forecasts':
+                raise RuntimeError('boom')
+            return None
+
+        self.mock_call_command.side_effect = side_effect
+
+        call_command('sync_scheduled')  # must not raise
+
+        self.mock_call_command.assert_any_call(
+            'score_forecasts', competitions='PL', season=2024, dry_run=False,
+        )
+class SchedulerDailyCommandTest(TestCase):
+    """`scheduler_daily` (change C): daily commands isolated, weekly adds
+    calibrate/report, --dry-run invokes nothing."""
+
+    def setUp(self):
+        Competition.objects.create(
+            code='PL', api_football_id=39, name='Premier League', country='England',
+        )
+        self.patcher = mock.patch(
+            'predictions.management.commands.scheduler_daily.call_command'
+        )
+        self.mock_call_command = self.patcher.start()
+        self.addCleanup(self.patcher.stop)
+
+    def test_daily_cadence_runs_four_commands(self):
+        call_command('scheduler_daily')
+
+        names = [c.args[0] for c in self.mock_call_command.call_args_list]
+        self.assertEqual(names, [
+            'predict', 'calculate_poisson_params', 'update_elo_ratings', 'calculate_team_stats',
+        ])
+
+    def test_weekly_adds_calibrate_per_competition_and_report_persist(self):
+        call_command('scheduler_daily', weekly=True)
+
+        names = [c.args[0] for c in self.mock_call_command.call_args_list]
+        self.assertEqual(names.count('calibrate_market_params'), 1)
+        self.assertIn(('report_forecast_accuracy',), [(c.args[0],) for c in self.mock_call_command.call_args_list])
+
+        report_call = next(c for c in self.mock_call_command.call_args_list if c.args[0] == 'report_forecast_accuracy')
+        self.assertEqual(report_call.kwargs['persist'], True)
+
+        calibrate_call = next(c for c in self.mock_call_command.call_args_list if c.args[0] == 'calibrate_market_params')
+        self.assertEqual(calibrate_call.kwargs['competition'], 'PL')
+
+    def test_dry_run_invokes_no_command(self):
+        call_command('scheduler_daily', dry_run=True)
+
+        self.mock_call_command.assert_not_called()
+
+    def test_exception_is_isolated_others_still_run(self):
+        def side_effect(name, **kwargs):
+            if name == 'predict':
+                raise RuntimeError('boom')
+
+        self.mock_call_command.side_effect = side_effect
+
+        call_command('scheduler_daily')  # must not raise
+
+        names = [c.args[0] for c in self.mock_call_command.call_args_list]
+        self.assertIn('calculate_poisson_params', names)
+
+    def test_no_competitions_skips(self):
+        Competition.objects.all().delete()
+
+        call_command('scheduler_daily')
+
+        self.mock_call_command.assert_not_called()
+
+
+class StalePredictionFlagTest(APITestCase):
+    """`GET /api/predictions/` stale_prediction flag (change C): flags rows
+    whose match already kicked off/finished; SCHEDULED rows are fresh."""
+
+    def setUp(self):
+        self.comp = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+        self.home = Team.objects.create(name='Home FC', short_name='HFC', tla='HFC')
+        self.away = Team.objects.create(name='Away FC', short_name='AFC', tla='AFC')
+        self.finished = Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.home, away_team=self.away,
+            utc_date=timezone.make_aware(datetime(2026, 8, 1, 15, 0)),
+            status='FINISHED', home_score=2, away_score=1,
+        )
+        self.scheduled = Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.home, away_team=self.away,
+            utc_date=timezone.make_aware(datetime(2026, 9, 1, 15, 0)),
+            status='SCHEDULED',
+        )
+        self.pred_finished = Prediction.objects.create(
+            match=self.finished, prob_home=0.5, prob_draw=0.3, prob_away=0.2,
+        )
+        self.pred_scheduled = Prediction.objects.create(
+            match=self.scheduled, prob_home=0.5, prob_draw=0.3, prob_away=0.2,
+        )
+
+    def test_stale_flag_true_for_finished_match_prediction(self):
+        response = self.client.get('/api/predictions/')
+
+        self.assertEqual(response.status_code, 200)
+        rows = {row['match_id']: row for row in response.json()['results']}
+        self.assertTrue(rows[self.finished.id]['stale_prediction'])
+        self.assertFalse(rows[self.scheduled.id]['stale_prediction'])
+class ValueBetsDevigEvaluationTest(TestCase):
+    """market-coverage-parity D: `devig` method selector on
+    `value_bets_for_matches` -- default stays proportional, 'shin' re-de-vigs
+    through odds_utils.devig_shin, every row records its method, and a
+    heavily-favoured book yields different fair probs (Shin's stated
+    advantage)."""
+
+    def setUp(self):
+        self.competition = Competition.objects.create(
+            api_id=7, name='Devig League', code='DV', country='Testland'
+        )
+
+    def _team(self, name):
+        return Team.objects.create(name=name, short_name=name[:3].upper(), tla=name[:3].upper())
+
+    def _match_with_odds(self, odds):
+        match = Match.objects.create(
+            competition=self.competition, season=2025,
+            home_team=self._team('DevigHome'), away_team=self._team('DevigAway'),
+            utc_date=timezone.now() + timedelta(days=1), status='SCHEDULED',
+        )
+        Prediction.objects.create(
+            match=match, prob_home=0.80, prob_draw=0.12, prob_away=0.08,
+        )
+        MatchOddsApiFootball.objects.create(match=match, fetched_at=timezone.now(), **odds)
+        return match
+
+    def test_default_is_proportional_and_records_method(self):
+        from predictions.ml.value_bets import value_bets_for_matches
+        match = self._match_with_odds({
+            'pinnacle_home': 1.80, 'pinnacle_draw': 3.75, 'pinnacle_away': 4.50,
+        })
+        rows = value_bets_for_matches([match])
+        self.assertTrue(rows)
+        self.assertEqual(rows[0]['devig'], 'proportional')
+
+    def test_shin_redevigs_and_differs_from_proportional_on_favoured_book(self):
+        from predictions.ml import odds_utils
+        from predictions.ml.value_bets import value_bets_for_matches
+
+        odds = {'pinnacle_home': 1.80, 'pinnacle_draw': 3.75, 'pinnacle_away': 4.50}
+        match = self._match_with_odds(odds)
+
+        prop_rows = value_bets_for_matches([match], devig='proportional')
+        shin_rows = value_bets_for_matches([match], devig='shin')
+        self.assertTrue(prop_rows)
+        self.assertTrue(shin_rows)
+        self.assertEqual(shin_rows[0]['devig'], 'shin')
+
+        # Shin fair probs for the favourite differ from proportional on a
+        # skewed book -- that is the entire point of the evaluation.
+        prop_fair = prop_rows[0]['fair_prob']
+        shin_fair = shin_rows[0]['fair_prob']
+        manual_shin = odds_utils.devig_shin(
+            [odds['pinnacle_home'], odds['pinnacle_draw'], odds['pinnacle_away']]
+        )
+        self.assertAlmostEqual(shin_fair, manual_shin[0], places=6)
+        self.assertNotAlmostEqual(prop_fair, shin_fair, places=3)
+
+    def test_invalid_devig_raises(self):
+        from predictions.ml.value_bets import value_bets_for_matches
+        match = self._match_with_odds({
+            'pinnacle_home': 2.00, 'pinnacle_draw': 3.00, 'pinnacle_away': 6.00,
+        })
+        with self.assertRaises(ValueError):
+            value_bets_for_matches([match], devig='magic')
+
+    def test_api_serializer_exposes_devig(self):
+        from predictions.api.serializers import ValueBetSerializer
+        from predictions.ml.value_bets import value_bets_for_matches
+        match = self._match_with_odds({
+            'pinnacle_home': 2.00, 'pinnacle_draw': 3.00, 'pinnacle_away': 6.00,
+        })
+        rows = value_bets_for_matches([match], devig='shin')
+        self.assertTrue(rows)
+        data = ValueBetSerializer(rows, many=True).data
+        self.assertEqual(data[0]['devig'], 'shin')

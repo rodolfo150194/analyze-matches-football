@@ -26,10 +26,12 @@ from django.utils import timezone
 from predictions.ml import gaussian_markets, gaussian_params
 from predictions.ml.enhanced_features import EnhancedFeatureEngineer
 from predictions.ml.features import FeatureEngineer
+from predictions.ml.forecast_scoring import accuracy, accuracy_argmax, brier, logloss, resolve_outcome
 from predictions.ml.predictor import EnhancedPredictor
 from predictions.models import (
-    Competition, EloRating, Match, MarketCalibrationRun, MarketDistributionParams,
-    MatchOddsApiFootball, PoissonParams, Prediction, Team, TrendCalibrationParams,
+    Competition, EloRating, ForecastProbability, ForecastSnapshot, Match,
+    MarketCalibrationRun, MarketDistributionParams, MatchOddsApiFootball,
+    PoissonParams, Prediction, Team, TrendCalibrationParams,
 )
 
 
@@ -2831,6 +2833,426 @@ class BacktestTrendsDataCoverageTests(TestCase):
         report = self._run_json(min_events=2)
 
         self.assertNotIn('data_coverage', report)
+
+
+class ForecastScoringResolveOutcomeTests(SimpleTestCase):
+    """Pure outcome resolution for forecast-accuracy tracking (change A)."""
+
+    def test_1x2_hit_and_miss(self):
+        facts = {'result': 'H'}
+        self.assertEqual(resolve_outcome('1x2', 'home', None, facts), 1)
+        self.assertEqual(resolve_outcome('1x2', 'draw', None, facts), 0)
+        self.assertEqual(resolve_outcome('1x2', 'away', None, facts), 0)
+
+    def test_1x2_void_without_result(self):
+        self.assertIsNone(resolve_outcome('1x2', 'home', None, {}))
+
+    def test_btts(self):
+        self.assertEqual(resolve_outcome('btts', 'yes', None, {'both_teams_scored': True}), 1)
+        self.assertEqual(resolve_outcome('btts', 'no', None, {'both_teams_scored': True}), 0)
+        self.assertIsNone(resolve_outcome('btts', 'yes', None, {}))
+
+    def test_over_under(self):
+        self.assertEqual(resolve_outcome('over_under_goals', 'over', 2.5, {'total_goals': 3}), 1)
+        self.assertEqual(resolve_outcome('over_under_goals', 'under', 2.5, {'total_goals': 3}), 0)
+        self.assertEqual(resolve_outcome('over_under_goals', 'over', 2.5, {'total_goals': 2}), 0)
+        self.assertIsNone(resolve_outcome('over_under_goals', 'over', 2.5, {}))
+        self.assertIsNone(resolve_outcome('over_under_goals', 'over', None, {'total_goals': 3}))
+
+    def test_corners_and_shots_use_their_own_total(self):
+        self.assertEqual(resolve_outcome('over_under_corners', 'over', 9.5, {'total_corners': 10}), 1)
+        self.assertEqual(resolve_outcome('over_under_shots', 'over', 22.5, {'total_shots': 24}), 1)
+        self.assertEqual(resolve_outcome('over_under_shots', 'under', 22.5, {'total_shots': 24}), 0)
+
+    def test_handicap_home_covers_when_diff_above_line(self):
+        self.assertEqual(resolve_outcome('handicap', 'home', -0.5, {'goal_diff': 1}), 1)
+        self.assertEqual(resolve_outcome('handicap', 'away', -0.5, {'goal_diff': 1}), 0)
+        self.assertEqual(resolve_outcome('handicap', 'home', -0.5, {'goal_diff': -1}), 0)
+        self.assertEqual(resolve_outcome('handicap', 'away', -0.5, {'goal_diff': -1}), 1)
+        self.assertIsNone(resolve_outcome('handicap', 'home', -0.5, {}))
+
+    def test_unknown_market_void(self):
+        self.assertIsNone(resolve_outcome('nonsense', 'over', 1.5, {'total_goals': 3}))
+
+
+class ForecastScoringAggregateTests(SimpleTestCase):
+    """Brier/log-loss/accuracy over resolved pairs (change A)."""
+
+    def test_brier_perfect_and_worst(self):
+        self.assertAlmostEqual(brier([(1.0, 1), (0.0, 0)]), 0.0)
+        self.assertAlmostEqual(brier([(1.0, 0), (0.0, 1)]), 1.0)
+
+    def test_brier_none_without_resolved_pairs(self):
+        self.assertIsNone(brier([(0.7, None), (0.4, None)]))
+        self.assertIsNone(brier([]))
+
+    def test_logloss_never_infinite_on_certain_predictions(self):
+        value = logloss([(1.0, 1), (0.0, 0)])
+        self.assertIsNotNone(value)
+        self.assertAlmostEqual(value, 0.0, places=6)
+
+    def test_logloss_punishes_certain_wrong(self):
+        wrong = logloss([(0.99, 0)])
+        self.assertGreater(wrong, 2.0)
+
+    def test_accuracy_threshold(self):
+        pairs = [(0.9, 1), (0.8, 1), (0.2, 0), (0.1, 1)]  # last one wrong
+        self.assertAlmostEqual(accuracy(pairs), 0.75)
+
+    def test_accuracy_none_without_resolved(self):
+        self.assertIsNone(accuracy([(0.5, None)]))
+
+    def test_accuracy_argmax_counts_one_per_group(self):
+        groups = [
+            [('home', 0.6, 1), ('draw', 0.2, 0), ('away', 0.2, 0)],  # hit
+            [('home', 0.3, 0), ('draw', 0.4, 1), ('away', 0.3, 0)],  # hit (draw argmax)
+            [('home', 0.5, 0), ('draw', 0.3, 0), ('away', 0.2, 0)],  # miss
+            [('home', 0.5, None), ('draw', 0.3, 0), ('away', 0.2, 0)],  # unresolved -> skipped
+        ]
+        self.assertAlmostEqual(accuracy_argmax(groups), 2 / 3)
+
+    def test_accuracy_argmax_tie_picks_first_max(self):
+        # Deterministic: a probability tie resolves to the first selection in
+        # the group (Python max semantics) -- documented so the scorer never
+        # silently changes which outcome counts.
+        groups = [
+            [('home', 0.4, 0), ('draw', 0.4, 1), ('away', 0.2, 0)],  # picks home -> miss
+        ]
+        self.assertAlmostEqual(accuracy_argmax(groups), 0.0)
+
+    def test_accuracy_argmax_none_when_no_resolvable_group(self):
+        self.assertIsNone(accuracy_argmax([[('home', 0.5, None)]]))
+        self.assertIsNone(accuracy_argmax([]))
+
+
+class ForecastSnapshotProjectionTests(TestCase):
+    """Engine -> rows projection (change A): line sets, counts, anti-drift."""
+
+    def setUp(self):
+        self.comp = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+        self.home = Team.objects.create(name='Home FC', short_name='HFC', tla='HFC')
+        self.away = Team.objects.create(name='Away FC', short_name='AFC', tla='AFC')
+        self.match = Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.home, away_team=self.away,
+            utc_date=timezone.make_aware(datetime(2026, 9, 1, 15, 0)),
+            status='SCHEDULED',
+        )
+
+    def test_gaussian_rows_count_and_markets(self):
+        from predictions.ml.forecast_snapshot import SNAPSHOT_LINES, gaussian_rows
+
+        rows = gaussian_rows(self.match)
+
+        # 3 (1x2) + 3x2 (goals) + 3x2 (corners) + 2x2 (shots) + 3x2 (cards)
+        # + 2 (btts) + 4x2 (handicap)
+        self.assertEqual(len(rows), 3 + 6 + 6 + 4 + 6 + 2 + 8)
+        keys = {row['market_key'] for row in rows}
+        self.assertEqual(
+            keys,
+            {'1x2', 'over_under_goals', 'over_under_corners', 'over_under_shots',
+             'over_under_cards', 'btts', 'handicap'},
+        )
+        handicap_lines = {row['line'] for row in rows if row['market_key'] == 'handicap'}
+        self.assertEqual(handicap_lines, set(SNAPSHOT_LINES['handicap']))
+
+    def test_gaussian_matches_view_build_row_anti_drift(self):
+        """Anti-drift (spec): snapshot rows == what GaussianPredictionViewSet
+        serves for the same match, on the shared default lines."""
+        from predictions.ml.forecast_snapshot import gaussian_rows
+
+        params = gaussian_params.params_for_match(self.match)
+        view_markets = {
+            '1x2': gaussian_markets.three_way_probabilities(
+                params['goal_diff']['mu'], params['goal_diff']['sigma'],
+            ),
+            'over_under_goals': {
+                line: gaussian_markets.over_probability(line, params['goal_total']['mu'], params['goal_total']['sigma'])
+                for line in (1.5, 2.5, 3.5)
+            },
+            'over_under_corners': {
+                line: gaussian_markets.over_probability(line, params['corners_total']['mu'], params['corners_total']['sigma'])
+                for line in (8.5, 9.5, 10.5)
+            },
+            'over_under_shots': {
+                line: gaussian_markets.over_probability(line, params['shots_total']['mu'], params['shots_total']['sigma'])
+                for line in (22.5, 24.5)
+            },
+            'over_under_cards': {
+                line: gaussian_markets.over_probability(line, params['cards_total']['mu'], params['cards_total']['sigma'])
+                for line in (2.5, 3.5, 4.5)
+            },
+            'btts': gaussian_markets.btts_probability(
+                params['goal_total']['mu'], params['goal_diff']['mu'],
+                params['goal_total']['sigma'], params['goal_diff']['sigma'],
+                params['goal_diff']['rho'],
+            ),
+            'handicap': {
+                line: gaussian_markets.handicap_probabilities(line, params['goal_diff']['mu'], params['goal_diff']['sigma'])['home']
+                for line in (-1.5, -0.5, 0.5, 1.5)
+            },
+        }
+
+        for row in gaussian_rows(self.match):
+            if row['market_key'] == '1x2':
+                expected = view_markets['1x2'][row['selection']]
+            elif row['market_key'] == 'btts':
+                expected = view_markets['btts'] if row['selection'] == 'yes' else 1.0 - view_markets['btts']
+            elif row['market_key'] == 'handicap':
+                expected = view_markets['handicap'][row['line']] if row['selection'] == 'home' else 1.0 - view_markets['handicap'][row['line']]
+            else:
+                expected = view_markets[row['market_key']][row['line']] if row['selection'] == 'over' else 1.0 - view_markets[row['market_key']][row['line']]
+            self.assertAlmostEqual(row['probability'], expected, places=10)
+
+    def test_ensemble_rows_copy_prediction_values(self):
+        from predictions.ml.forecast_snapshot import ensemble_rows
+
+        pred = Prediction.objects.create(
+            match=self.match,
+            prob_home=0.5, prob_draw=0.3, prob_away=0.2,
+            prob_over_25=0.6, prob_btts=0.4,
+            prob_over_95_corners=0.7, prob_over_105_corners=0.3,
+            model_version='v1',
+        )
+
+        rows = ensemble_rows(pred)
+
+        by_key = {(r['market_key'], r['line'], r['selection']): r['probability'] for r in rows}
+        self.assertEqual(by_key[('1x2', None, 'home')], 0.5)
+        self.assertEqual(by_key[('1x2', None, 'draw')], 0.3)
+        self.assertEqual(by_key[('1x2', None, 'away')], 0.2)
+        self.assertEqual(by_key[('over_under_goals', 2.5, 'over')], 0.6)
+        self.assertEqual(by_key[('over_under_goals', 2.5, 'under')], 0.4)
+        self.assertEqual(by_key[('btts', None, 'yes')], 0.4)
+        self.assertEqual(by_key[('btts', None, 'no')], 0.6)
+        self.assertEqual(by_key[('over_under_corners', 9.5, 'over')], 0.7)
+        self.assertEqual(by_key[('over_under_corners', 10.5, 'under')], 0.7)
+        self.assertEqual(len(rows), 11)
+
+    def test_ensemble_rows_omit_null_markets(self):
+        from predictions.ml.forecast_snapshot import ensemble_rows
+
+        pred = Prediction.objects.create(
+            match=self.match,
+            prob_home=0.5, prob_draw=0.3, prob_away=0.2,
+        )
+
+        rows = ensemble_rows(pred)
+
+        self.assertEqual(len(rows), 3)  # only 1x2
+        keys = {r['market_key'] for r in rows}
+        self.assertEqual(keys, {'1x2'})
+
+    def test_market_rows_devig_1x2_and_over_under(self):
+        from predictions.ml.forecast_snapshot import market_rows
+
+        odds = MatchOddsApiFootball.objects.create(
+            match=self.match,
+            fetched_at=timezone.now(),
+            pinnacle_home=2.0, pinnacle_draw=3.5, pinnacle_away=3.8,
+            pinnacle_over25=1.8, pinnacle_under25=2.0,
+        )
+
+        rows = market_rows(odds)
+
+        by_key = {(r['market_key'], r['line'], r['selection']): r['probability'] for r in rows}
+        self.assertIn(('1x2', None, 'home'), by_key)
+        self.assertIn(('1x2', None, 'draw'), by_key)
+        self.assertIn(('1x2', None, 'away'), by_key)
+        self.assertIn(('over_under_goals', 2.5, 'over'), by_key)
+        self.assertIn(('over_under_goals', 2.5, 'under'), by_key)
+        self.assertAlmostEqual(sum(by_key[k] for k in by_key if k[0] == '1x2'), 1.0)
+        self.assertAlmostEqual(sum(by_key[k] for k in by_key if k[0] == 'over_under_goals'), 1.0)
+        self.assertEqual(len(rows), 5)  # Pinnacle book wins
+
+    def test_market_rows_empty_without_odds(self):
+        from predictions.ml.forecast_snapshot import market_rows
+
+        odds = MatchOddsApiFootball.objects.create(match=self.match, fetched_at=timezone.now())
+        self.assertEqual(market_rows(odds), [])
+
+
+class ForecastSnapshotPersistenceTests(TestCase):
+    """Snapshot + probability persistence semantics (change A spec):
+    immutability of `probability`, unique (match, engine)."""
+
+    def setUp(self):
+        self.comp = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+        self.home = Team.objects.create(name='Home FC', short_name='HFC', tla='HFC')
+        self.away = Team.objects.create(name='Away FC', short_name='AFC', tla='AFC')
+        self.match = Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.home, away_team=self.away,
+            utc_date=timezone.make_aware(datetime(2026, 9, 1, 15, 0)),
+            status='SCHEDULED',
+        )
+
+    def _snapshot(self, engine='gaussian'):
+        snapshot = ForecastSnapshot.objects.create(
+            match=self.match, engine=engine, minutes_to_kickoff=60,
+        )
+        ForecastProbability.objects.create(
+            snapshot=snapshot, market_key='1x2', line=None,
+            selection='home', probability=0.5,
+        )
+        return snapshot
+
+    def test_probability_is_immutable_across_scoring(self):
+        from predictions.ml.forecast_scoring import resolve_outcome
+
+        snapshot = self._snapshot()
+        row = snapshot.probabilities.get(selection='home')
+        original = row.probability
+
+        row.outcome = resolve_outcome('1x2', 'home', None, {'result': 'H'})
+        row.resolution_status = 'scored'
+        row.save()
+
+        row.refresh_from_db()
+        self.assertEqual(row.probability, original)  # scorer never touches it
+
+    def test_unique_match_engine_violation_raises(self):
+        self._snapshot()
+        from django.db import IntegrityError
+        with self.assertRaises(IntegrityError):
+            self._snapshot()
+
+    def test_resolution_status_defaults_pending(self):
+        snapshot = self._snapshot()
+        row = snapshot.probabilities.get()
+        self.assertEqual(row.resolution_status, 'pending')
+        self.assertIsNone(row.outcome)
+class UpdateEloRatingsCommandTest(TestCase):
+    """`update_elo_ratings` (change B): writes BOTH Elo variants from
+    FINISHED matches in chronological order; idempotent incremental cursor;
+    leakage fence (last_match_date >= before_date) respected."""
+
+    def setUp(self):
+        self.comp = Competition.objects.create(
+            code='PL', name='Premier League', country='England', current_season=2024,
+        )
+        self.home = Team.objects.create(name='Home FC', short_name='HFC', tla='HFC')
+        self.away = Team.objects.create(name='Away FC', short_name='AFC', tla='AFC')
+        self.base = timezone.make_aware(datetime(2026, 8, 1, 15, 0))
+
+    def _finished(self, days_ago, home_score, away_score, season=2024):
+        return Match.objects.create(
+            competition=self.comp, season=season,
+            home_team=self.home, away_team=self.away,
+            utc_date=self.base - timedelta(days=days_ago),
+            status='FINISHED', home_score=home_score, away_score=away_score,
+        )
+
+    def test_writes_both_variants_with_expected_scores(self):
+        self._finished(10, 2, 0)
+
+        call_command('update_elo_ratings')
+
+        self.assertEqual(EloRating.objects.filter(season=None).count(), 2)   # persistent
+        self.assertEqual(EloRating.objects.filter(season=2024).count(), 2)   # season
+        home_persistent = EloRating.objects.get(team=self.home, competition=self.comp, season=None)
+        self.assertEqual(home_persistent.matches_played, 1)
+        self.assertGreater(home_persistent.rating, 1500.0)  # favorite won
+        self.assertEqual(home_persistent.last_match_date, self.base - timedelta(days=10))
+
+    def test_momentum_window_and_peak_lowest(self):
+        # Winner alternates: home wins, then away wins, then home wins big.
+        self._finished(10, 2, 0)
+        self._finished(8, 0, 3)
+        self._finished(6, 4, 1)
+
+        call_command('update_elo_ratings')
+
+        home = EloRating.objects.get(team=self.home, competition=self.comp, season=None)
+        import json as _json
+        self.assertEqual(len(_json.loads(home.last_5_ratings)), 3)
+        self.assertEqual(home.peak_rating, max(_json.loads(home.last_5_ratings)))
+        self.assertGreater(home.matches_played, 1)
+
+    def test_idempotent_rerun_applies_each_match_once(self):
+        self._finished(10, 2, 0)
+        self._finished(5, 0, 1)
+
+        call_command('update_elo_ratings')
+        home_first = EloRating.objects.get(team=self.home, competition=self.comp, season=None)
+        rating_after_first_run = home_first.rating
+        matches_first_run = home_first.matches_played
+
+        call_command('update_elo_ratings')  # cursor: nothing after last_match_date
+
+        home_second = EloRating.objects.get(team=self.home, competition=self.comp, season=None)
+        self.assertEqual(home_second.rating, rating_after_first_run)
+        self.assertEqual(home_second.matches_played, matches_first_run)
+
+    def test_incremental_after_backfill(self):
+        self._finished(10, 2, 0)  # backfilled by run 1
+        call_command('update_elo_ratings')
+
+        new_match = self._finished(2, 1, 1)  # after the cursor
+        call_command('update_elo_ratings')
+
+        home = EloRating.objects.get(team=self.home, competition=self.comp, season=None)
+        self.assertEqual(home.matches_played, 2)
+        self.assertEqual(home.last_match_date, new_match.utc_date)
+
+    def test_leakage_fence_keeps_ratings_out_of_own_past(self):
+        """The Elo fence (`last_match_date >= before_date` -> default 1500)
+        means a match at the SAME timestamp as an update must not see that
+        update's rating. The command's strict `utc_date__gt` cursor makes
+        same-timestamp matches impossible to double-apply."""
+        self._finished(5, 2, 0)
+        call_command('update_elo_ratings')
+
+        # A second match at the SAME utc_date must NOT be processed by the
+        # incremental run (cursor is >=, so strictly-after only).
+        same_timestamp = Match.objects.create(
+            competition=self.comp, season=2024,
+            home_team=self.away, away_team=self.home,
+            utc_date=self.base - timedelta(days=5),  # same as the first
+            status='FINISHED', home_score=1, away_score=0,
+        )
+        call_command('update_elo_ratings')
+
+        away = EloRating.objects.get(team=self.away, competition=self.comp, season=None)
+        self.assertEqual(away.matches_played, 1)  # only from the first run
+
+    def test_dry_run_writes_nothing(self):
+        self._finished(10, 2, 0)
+
+        call_command('update_elo_ratings', dry_run=True)
+
+        self.assertEqual(EloRating.objects.count(), 0)
+
+    def test_competition_filter(self):
+        other_comp = Competition.objects.create(code='PD', name='La Liga', country='Spain')
+        Match.objects.create(
+            competition=other_comp, season=2024,
+            home_team=self.home, away_team=self.away,
+            utc_date=self.base - timedelta(days=3),
+            status='FINISHED', home_score=2, away_score=0,
+        )
+
+        call_command('update_elo_ratings', competitions='PL')
+
+        self.assertEqual(EloRating.objects.filter(competition=other_comp).count(), 0)
+
+    def test_out_of_order_processing_impossible_by_cursor(self):
+        """Strict ascending (utc_date, id) ordering means a match dated
+        before the cursor is never seen -- chronological integrity is by
+        construction, not by luck."""
+        later = self._finished(2, 2, 0)
+        call_command('update_elo_ratings')
+
+        # A match that somehow arrived with an EARLIER date than the cursor.
+        earlier = self._finished(20, 0, 2)
+        call_command('update_elo_ratings')
+
+        home = EloRating.objects.get(team=self.home, competition=self.comp, season=None)
+        self.assertEqual(home.matches_played, 1)  # earlier match ignored
 
 
 class CountMarketsTest(SimpleTestCase):
