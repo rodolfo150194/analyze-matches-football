@@ -765,6 +765,7 @@ class MarketDistributionParams(models.Model):
         ('goal_total', 'Total Goals'),
         ('corners_total', 'Total Corners'),
         ('shots_total', 'Total Shots'),
+        ('cards_total', 'Total Cards'),
     ]
 
     competition = models.ForeignKey(

@@ -55,6 +55,13 @@ CORNERS_MAX_LINE_DISTANCE = 1.0
 CORNERS_MODEL_LINES = {9.5: 'prob_over_95_corners', 10.5: 'prob_over_105_corners'}
 MARKET_MIN_EDGE_FLOOR = {'corners': 0.05}
 
+# De-vig method selector (market-coverage-parity D): Shin (1993) is more
+# accurate than proportional when one outcome is heavily favoured (odds
+# books inflate long-shot margins), but proportional stays the DEFAULT to
+# keep existing behavior/backtests stable -- the evaluation runs both and
+# compares (the `devig` value is recorded on every row).
+DEVIG_METHODS = ('proportional', 'shin')
+
 MARKETS = {
     '1x2': ('home', 'draw', 'away'),
     'over_under_25': ('over', 'under'),
@@ -164,22 +171,44 @@ def _pick_book(*candidates: Tuple[str, Tuple[Optional[float], ...]]):
     return None, None
 
 
-def _market_1x2(odds_row):
-    """Fair probs via the model's own de-vig property (design decision #4);
-    overround recomputed from whichever book the property preferred."""
+def _market_1x2(odds_row, devig_fn):
+    """Fair probs for 1X2.
+
+    Default (`devig_fn is None`): the model's own de-vig property (design
+    decision #4), which prefers closing Pinnacle odds. With an explicit
+    `devig_fn` (e.g. `devig_shin`) the fair probs are recomputed from the
+    picked pre-match book so the method under evaluation is what's graded.
+    Overround always comes from whichever book the probs came from.
+    """
     meta = {'line': None, 'model_line': None, 'allowed_selections': MARKETS['1x2']}
-    fair = odds_row.fair_probs_1x2
-    if fair is None:
-        return None, 0.0, meta
+    if devig_fn is None:
+        fair = odds_row.fair_probs_1x2
+        if fair is None:
+            return None, 0.0, meta
+        _, book_odds = _pick_book(
+            ('pinnacle', (odds_row.pinnacle_home, odds_row.pinnacle_draw, odds_row.pinnacle_away)),
+            ('b365', (odds_row.b365_home, odds_row.b365_draw, odds_row.b365_away)),
+        )
+        overround_pct = odds_utils.overround(list(book_odds)) if book_odds else 0.0
+        return fair, overround_pct, meta
+
     _, book_odds = _pick_book(
         ('pinnacle', (odds_row.pinnacle_home, odds_row.pinnacle_draw, odds_row.pinnacle_away)),
         ('b365', (odds_row.b365_home, odds_row.b365_draw, odds_row.b365_away)),
     )
-    overround_pct = odds_utils.overround(list(book_odds)) if book_odds else 0.0
-    return fair, overround_pct, meta
+    if book_odds is None:
+        return None, 0.0, meta
+    fair = devig_fn(list(book_odds))
+    if not fair:
+        return None, 0.0, meta
+    return (
+        {'home': fair[0], 'draw': fair[1], 'away': fair[2]},
+        odds_utils.overround(list(book_odds)),
+        meta,
+    )
 
 
-def _market_over_under_25(odds_row):
+def _market_over_under_25(odds_row, devig_fn):
     """Fair probs computed fresh here (design decision #5 -- accepted
     asymmetry vs. reusing a model property, since none exists for O/U)."""
     meta = {'line': None, 'model_line': None, 'allowed_selections': MARKETS['over_under_25']}
@@ -189,11 +218,12 @@ def _market_over_under_25(odds_row):
     )
     if book_odds is None:
         return None, 0.0, meta
-    over_p, under_p = odds_utils.devig_proportional(list(book_odds))
+    devig_fn = devig_fn or odds_utils.devig_proportional
+    over_p, under_p = devig_fn(list(book_odds))
     return {'over': over_p, 'under': under_p}, odds_utils.overround(list(book_odds)), meta
 
 
-def _market_corners(odds_row):
+def _market_corners(odds_row, devig_fn):
     """Both-book gate (design D4) + bounded nearest-line approximation with
     a conservative side guard (design D5): approximation error must always
     work AGAINST emitting a bet, never manufacture a false-positive edge.
@@ -214,8 +244,9 @@ def _market_corners(odds_row):
     if not all(o is not None and o > 1.0 for o in pinnacle_odds):
         return None, 0.0, empty_meta
 
-    b365_fair = odds_utils.devig_proportional(list(b365_odds))
-    pinnacle_fair = odds_utils.devig_proportional(list(pinnacle_odds))
+    devig_fn = devig_fn or odds_utils.devig_proportional
+    b365_fair = devig_fn(list(b365_odds))
+    pinnacle_fair = devig_fn(list(pinnacle_odds))
     if not b365_fair or not pinnacle_fair:
         return None, 0.0, empty_meta
 
@@ -247,6 +278,11 @@ _MARKET_RESOLVERS = {
     '1x2': _market_1x2,
     'over_under_25': _market_over_under_25,
     'corners': _market_corners,
+}
+
+_DEVIG_FNS = {
+    'proportional': None,  # None -> legacy behavior (model property for 1X2)
+    'shin': odds_utils.devig_shin,
 }
 
 
@@ -309,10 +345,14 @@ def _best_price(pinnacle_val: Optional[float], b365_val: Optional[float]):
     return price, bookmaker, is_single
 
 
-def value_bets_for_matches(matches, *, min_edge: float = 0.03, now=None) -> List[dict]:
+def value_bets_for_matches(matches, *, min_edge: float = 0.03, devig: str = 'proportional', now=None) -> List[dict]:
     """
     Compute ranked value bets (1X2 + Over/Under 2.5 + Corners Over/Under)
     for `matches`, sorted by edge descending.
+
+    `devig` selects the fair-probability method (`DEVIG_METHODS`); every
+    emitted row records which method produced its `fair_prob` so the two
+    can be evaluated against each other (market-coverage-parity D).
 
     Silently skips fixtures missing a `Prediction` or `MatchOddsApiFootball`
     row, and skips a market when its model probability is missing (e.g.
@@ -322,6 +362,9 @@ def value_bets_for_matches(matches, *, min_edge: float = 0.03, now=None) -> List
     under `MIN_ODDS`.
     """
     now = now or timezone.now()
+    if devig not in _DEVIG_FNS:
+        raise ValueError(f"devig must be one of {DEVIG_METHODS}, got {devig!r}")
+    devig_fn = _DEVIG_FNS[devig]
     rows: List[dict] = []
 
     for match in matches:
@@ -333,7 +376,7 @@ def value_bets_for_matches(matches, *, min_edge: float = 0.03, now=None) -> List
             continue
 
         for market in MARKETS:
-            fair_probs, overround_pct, meta = _MARKET_RESOLVERS[market](odds_row)
+            fair_probs, overround_pct, meta = _MARKET_RESOLVERS[market](odds_row, devig_fn)
             if fair_probs is None:
                 continue
 
@@ -373,6 +416,7 @@ def value_bets_for_matches(matches, *, min_edge: float = 0.03, now=None) -> List
                     'edge': edge_value,
                     'odds': price,
                     'bookmaker': bookmaker,
+                    'devig': devig,
                     'grade': grade_for_edge(edge_value),
                     'kelly_fraction': QUARTER_KELLY_FRACTION,
                     'stake_pct': kelly_stake_pct(model_prob, price),

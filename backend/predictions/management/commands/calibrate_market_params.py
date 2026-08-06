@@ -79,6 +79,7 @@ class Command(BaseCommand):
         home_goals, away_goals = [], []
         corners_actual, corners_residual = [], []
         shots_actual, shots_residual = [], []
+        cards_actual, cards_residual = [], []
 
         for match in matches_qs:
             mu_diff, mu_total, found = _poisson_mu(match)
@@ -95,8 +96,14 @@ class Command(BaseCommand):
 
             has_corners = match.corners_home is not None and match.corners_away is not None
             has_shots = match.shots_home is not None and match.shots_away is not None
-            if has_corners or has_shots:
-                mu_corners, mu_shots = _advanced_stats_mu(match)
+            # Same gate as EnhancedFeatureEngineer.get_advanced_stats' cards
+            # collection (a team contributes cards only when yellow is
+            # recorded; red defaults to 0) so mu and residual stay consistent.
+            has_cards = (
+                match.yellow_cards_home is not None and match.yellow_cards_away is not None
+            )
+            if has_corners or has_shots or has_cards:
+                mu_corners, mu_shots, mu_cards = _advanced_stats_mu(match)
                 if has_corners:
                     actual_corners = match.corners_home + match.corners_away
                     corners_actual.append(actual_corners)
@@ -105,6 +112,11 @@ class Command(BaseCommand):
                     actual_shots = match.shots_home + match.shots_away
                     shots_actual.append(actual_shots)
                     shots_residual.append(actual_shots - mu_shots)
+                if has_cards:
+                    actual_cards = (match.yellow_cards_home or 0) + (match.red_cards_home or 0) \
+                        + (match.yellow_cards_away or 0) + (match.red_cards_away or 0)
+                    cards_actual.append(actual_cards)
+                    cards_residual.append(actual_cards - mu_cards)
 
         scope = season if season is not None else 'ALL (tier 2, competition-wide)'
         self.stdout.write(f"Competition: {competition.name} ({competition.code}) season={scope}")
@@ -123,6 +135,9 @@ class Command(BaseCommand):
         )
         self._write_market_row(
             competition, season, 'shots_total', shots_actual, shots_residual, min_sample,
+        )
+        self._write_market_row(
+            competition, season, 'cards_total', cards_actual, cards_residual, min_sample,
         )
 
         if goal_total_row is not None:

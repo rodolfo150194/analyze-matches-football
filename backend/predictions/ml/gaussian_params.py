@@ -47,6 +47,7 @@ _DEFAULT_SIGMA = {
     'goal_total': gaussian_markets.DEFAULT_SIGMA_GOAL_TOTAL,
     'corners_total': gaussian_markets.DEFAULT_SIGMA_CORNERS,
     'shots_total': gaussian_markets.DEFAULT_SIGMA_SHOTS,
+    'cards_total': gaussian_markets.DEFAULT_SIGMA_CARDS,
 }
 
 
@@ -96,27 +97,26 @@ def _poisson_mu(match):
 
 
 def _advanced_stats_mu(match):
-    """mu_corners/mu_shots: sum of both teams' `avg_corners`/`avg_shots`
-    from `EnhancedFeatureEngineer.get_advanced_stats`, leak-fenced via
-    `match.utc_date` as `before_date` (enhanced_features.py:119-124's own
-    `utc_date__lt=before_date` filter)."""
+    """mu_corners/mu_shots/mu_cards: sum of both teams' `avg_corners`/
+    `avg_shots`/`avg_cards` from `EnhancedFeatureEngineer.get_advanced_stats`,
+    leak-fenced via `match.utc_date` as `before_date`
+    (enhanced_features.py:119-124's own `utc_date__lt=before_date` filter)."""
     engineer = EnhancedFeatureEngineer()
     home_stats = engineer.get_advanced_stats(match.home_team_id, match.utc_date)
     away_stats = engineer.get_advanced_stats(match.away_team_id, match.utc_date)
     mu_corners = home_stats['avg_corners'] + away_stats['avg_corners']
     mu_shots = home_stats['avg_shots'] + away_stats['avg_shots']
-    return mu_corners, mu_shots
+    mu_cards = home_stats['avg_cards'] + away_stats['avg_cards']
+    return mu_corners, mu_shots, mu_cards
 
 
 def params_for_match(match) -> dict:
-    """Assemble (mu, sigma, rho) for every latent market for `match`.
-
-    Returns a dict keyed by `goal_diff`, `goal_total`, `corners_total`,
-    `shots_total` (each: `mu`, `sigma`, `params_scope`, `mu_source`,
-    `sample_size`; `goal_diff` additionally has `rho`/`rho_params_scope`),
-    plus a `btts` key whose `params_scope` is the WEAKEST tier among
-    `goal_total`, `goal_diff`, and the rho tier (design D4/point 4).
-    """
+    """Assemble (mu, sigma, rho) for every latent market for `match`.    Returns a dict keyed by `goal_diff`, `goal_total`, `corners_total`,
+    `shots_total`, `cards_total` (each: `mu`, `sigma`, `params_scope`,
+    `mu_source`, `sample_size`; `goal_diff` additionally has `rho`/
+    `rho_params_scope`), plus a `btts` key whose `params_scope` is the
+    WEAKEST tier among `goal_total`, `goal_diff`, and the rho tier (design
+    D4/point 4)."""
     competition = match.competition
     season = match.season
 
@@ -124,6 +124,7 @@ def params_for_match(match) -> dict:
     row_goal_total, scope_goal_total = _resolve_tier(competition, season, 'goal_total')
     row_corners, scope_corners = _resolve_tier(competition, season, 'corners_total')
     row_shots, scope_shots = _resolve_tier(competition, season, 'shots_total')
+    row_cards, scope_cards = _resolve_tier(competition, season, 'cards_total')
 
     mu_diff_poisson, mu_total_poisson, poisson_found = _poisson_mu(match)
     if poisson_found:
@@ -138,7 +139,7 @@ def params_for_match(match) -> dict:
     else:
         rho, rho_scope = gaussian_markets.DEFAULT_RHO, 'default'
 
-    mu_corners, mu_shots = _advanced_stats_mu(match)
+    mu_corners, mu_shots, mu_cards = _advanced_stats_mu(match)
 
     btts_scope = min(
         (scope_goal_total, scope_goal_diff, rho_scope), key=lambda s: _TIER_RANK[s],
@@ -174,6 +175,13 @@ def params_for_match(match) -> dict:
             'params_scope': scope_shots,
             'mu_source': 'features',
             'sample_size': row_shots.sample_size if row_shots else None,
+        },
+        'cards_total': {
+            'mu': mu_cards,
+            'sigma': row_cards.sigma if row_cards else _DEFAULT_SIGMA['cards_total'],
+            'params_scope': scope_cards,
+            'mu_source': 'features',
+            'sample_size': row_cards.sample_size if row_cards else None,
         },
         'btts': {
             'params_scope': btts_scope,

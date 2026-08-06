@@ -40,9 +40,11 @@ DEFAULT_SIGMA_GOAL_DIFF = 1.4
 # match total.
 _TYPICAL_MATCH_CORNERS_TOTAL = 10.5  # ~2x a per-team avg_corners of ~5.25
 _TYPICAL_MATCH_SHOTS_TOTAL = 25.0    # ~2x a per-team avg_shots of ~12.5
+_TYPICAL_MATCH_CARDS_TOTAL = 4.5     # ~2x a per-team avg_cards of ~2.25
 
 DEFAULT_SIGMA_CORNERS = math.sqrt(_TYPICAL_MATCH_CORNERS_TOTAL)  # ~3.2
 DEFAULT_SIGMA_SHOTS = math.sqrt(_TYPICAL_MATCH_SHOTS_TOTAL)      # ~5.0
+DEFAULT_SIGMA_CARDS = math.sqrt(_TYPICAL_MATCH_CARDS_TOTAL)      # ~2.1
 
 # goal_total: same Poisson variance-approximately-equals-mean derivation,
 # applied to the codebase's own existing total-goals precedent --

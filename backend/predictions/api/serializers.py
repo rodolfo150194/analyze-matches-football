@@ -679,6 +679,7 @@ class ValueBetSerializer(serializers.Serializer):
     edge = serializers.FloatField()
     odds = serializers.FloatField()
     bookmaker = serializers.CharField(allow_null=True)
+    devig = serializers.CharField()
     grade = serializers.CharField()
     kelly_fraction = serializers.FloatField()
     stake_pct = serializers.FloatField()

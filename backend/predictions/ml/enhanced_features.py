@@ -128,6 +128,7 @@ class EnhancedFeatureEngineer(FeatureEngineer):
                 'avg_corners': 0,
                 'avg_shots': 0,
                 'avg_shots_on_target': 0,
+                'avg_cards': 0,
                 'conversion_rate': 0,
                 'shot_accuracy': 0
             }
@@ -135,6 +136,7 @@ class EnhancedFeatureEngineer(FeatureEngineer):
         corners = []
         shots = []
         shots_on_target = []
+        cards = []
         goals = []
 
         for match in matches:
@@ -145,6 +147,8 @@ class EnhancedFeatureEngineer(FeatureEngineer):
                     shots.append(match.shots_home)
                 if match.shots_on_target_home:
                     shots_on_target.append(match.shots_on_target_home)
+                if match.yellow_cards_home is not None:
+                    cards.append((match.yellow_cards_home or 0) + (match.red_cards_home or 0))
                 goals.append(match.home_score or 0)
             else:
                 if match.corners_away:
@@ -153,6 +157,8 @@ class EnhancedFeatureEngineer(FeatureEngineer):
                     shots.append(match.shots_away)
                 if match.shots_on_target_away:
                     shots_on_target.append(match.shots_on_target_away)
+                if match.yellow_cards_away is not None:
+                    cards.append((match.yellow_cards_away or 0) + (match.red_cards_away or 0))
                 goals.append(match.away_score or 0)
 
         total_shots = sum(shots) if shots else 0
@@ -163,6 +169,7 @@ class EnhancedFeatureEngineer(FeatureEngineer):
             'avg_corners': np.mean(corners) if corners else 0,
             'avg_shots': np.mean(shots) if shots else 0,
             'avg_shots_on_target': np.mean(shots_on_target) if shots_on_target else 0,
+            'avg_cards': np.mean(cards) if cards else 0,
             'conversion_rate': (total_goals / total_shots * 100) if total_shots > 0 else 0,
             'shot_accuracy': (total_sot / total_shots * 100) if total_shots > 0 else 0
         }

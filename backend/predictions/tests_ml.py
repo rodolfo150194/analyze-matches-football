@@ -38,7 +38,9 @@ def make_match(competition, home_team, away_team, utc_date, *, season=2024,
                 home_score_ht=None, away_score_ht=None,
                 corners_home=None, corners_away=None,
                 shots_home=None, shots_away=None,
-                shots_on_target_home=None, shots_on_target_away=None):
+                shots_on_target_home=None, shots_on_target_away=None,
+                yellow_cards_home=None, yellow_cards_away=None,
+                red_cards_home=None, red_cards_away=None):
     """Fixture helper for a Match with a controllable `utc_date`."""
     return Match.objects.create(
         competition=competition,
@@ -57,6 +59,10 @@ def make_match(competition, home_team, away_team, utc_date, *, season=2024,
         shots_away=shots_away,
         shots_on_target_home=shots_on_target_home,
         shots_on_target_away=shots_on_target_away,
+        yellow_cards_home=yellow_cards_home,
+        yellow_cards_away=yellow_cards_away,
+        red_cards_home=red_cards_home,
+        red_cards_away=red_cards_away,
     )
 
 
@@ -1347,6 +1353,7 @@ class GaussianParamsTest(TestCase):
             ('goal_total', gaussian_markets.DEFAULT_SIGMA_GOAL_TOTAL),
             ('corners_total', gaussian_markets.DEFAULT_SIGMA_CORNERS),
             ('shots_total', gaussian_markets.DEFAULT_SIGMA_SHOTS),
+            ('cards_total', gaussian_markets.DEFAULT_SIGMA_CARDS),
         ):
             self.assertEqual(result[market_key]['params_scope'], 'default')
             self.assertEqual(result[market_key]['sigma'], default_sigma)
@@ -1646,6 +1653,40 @@ class CalibrateMarketParamsTest(TestCase):
         )
 
         self.assertEqual(MarketDistributionParams.objects.count(), 0)
+
+    def test_cards_total_row_written_from_yellow_plus_red(self):
+        """market-coverage-parity D: `calibrate_market_params` now also
+        calibrates `cards_total` (actual cards = yellow + red per side,
+        same gate as `get_advanced_stats`: yellow must be recorded)."""
+        import numpy as np
+        from io import StringIO
+
+        m1 = make_match(
+            self.competition, self.team_a, self.team_b,
+            timezone.make_aware(datetime(2024, 3, 1)), season=self.season,
+            home_score=1, away_score=1,
+            yellow_cards_home=3, yellow_cards_away=2,
+        )
+        m2 = make_match(
+            self.competition, self.team_a, self.team_b,
+            timezone.make_aware(datetime(2024, 3, 2)), season=self.season,
+            home_score=2, away_score=0,
+            yellow_cards_home=1, yellow_cards_away=1,
+            red_cards_home=0, red_cards_away=1,
+        )
+
+        call_command(
+            'calibrate_market_params', competition='CM', season=self.season,
+            min_sample=2, stdout=StringIO(),
+        )
+
+        row = MarketDistributionParams.objects.get(
+            competition=self.competition, season=self.season, market_key='cards_total',
+        )
+        # m1: 3+2=5, m2: 1+0+1+1=3 -> residuals vs zero-history mu (0)
+        self.assertEqual(row.sample_size, 2)
+        self.assertAlmostEqual(row.mu_baseline, float(np.mean([5, 3])), places=6)
+        self.assertAlmostEqual(row.sigma, float(np.std([5, 3])), places=6)
 
     def test_leak_fence_excludes_future_match_from_earlier_matchs_mu(self):
         """Mirrors `NoLeakageTestCase`'s pattern: computes the CORRECT
