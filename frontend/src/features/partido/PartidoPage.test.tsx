@@ -303,6 +303,14 @@ function tendenciasResponse(): MatchTendencias {
   return {
     last: 10,
     venue: 'all',
+    config: {
+      trend_threshold: 0.7,
+      trend_min_sample: 5,
+      trend_window: 10,
+      confidence: 0.8,
+      z: 1.2816,
+      confidence_scope: 'default',
+    },
     home: makeTendenciasBlock({ team_id: 1 }),
     away: makeTendenciasBlock({ team_id: 2 }),
   }
@@ -489,15 +497,6 @@ describe('PartidoPage', () => {
     expect(screen.getByText('Lewandowski')).toBeInTheDocument()
   })
 
-  it('renders the incident timeline ordered by minute', async () => {
-    mockHappyPath(makeMatch())
-
-    renderPartidoPage()
-
-    const minutes = await screen.findAllByText(/^\d+'$/)
-    expect(minutes.map((el) => el.textContent)).toEqual(["12'", "55'"])
-  })
-
   it('renders odds cards with the model probability when both odds and prediction exist', async () => {
     mockHappyPath(makeMatch())
     const user = userEvent.setup()
@@ -593,14 +592,6 @@ describe('PartidoPage', () => {
     await screen.findByText('Cuotas & valor del modelo')
     expect(screen.queryByText(/^Valor:/)).not.toBeInTheDocument()
     expect(screen.queryByText('Sin valor claro')).not.toBeInTheDocument()
-  })
-
-  it('shows an empty-state message when a played match has no recorded incidents', async () => {
-    mockHappyPath(makeMatch({ status: 'FINISHED', incidents: [] }))
-
-    renderPartidoPage()
-
-    expect(await screen.findByText('No hay eventos registrados.')).toBeInTheDocument()
   })
 
   it('shows the venue/referee line when at least one is present', async () => {
@@ -701,25 +692,6 @@ describe('PartidoPage', () => {
 
     await screen.findByText('Estadísticas')
     expect(screen.queryByText('Mitades')).not.toBeInTheDocument()
-  })
-
-  it('filters the Cronología timeline by half using the tabs', async () => {
-    mockHappyPath(makeMatch()) // incidents at minute 12 (home goal) and 55 (away goal)
-    const user = userEvent.setup()
-
-    renderPartidoPage()
-
-    await screen.findByText('Estadísticas')
-    expect(screen.getAllByText(/^\d+'$/).map((el) => el.textContent)).toEqual(["12'", "55'"])
-
-    await user.click(screen.getByRole('button', { name: /1er tiempo/i }))
-    expect(screen.getAllByText(/^\d+'$/).map((el) => el.textContent)).toEqual(["12'"])
-
-    await user.click(screen.getByRole('button', { name: /2do tiempo/i }))
-    expect(screen.getAllByText(/^\d+'$/).map((el) => el.textContent)).toEqual(["55'"])
-
-    await user.click(screen.getByRole('button', { name: /^todo$/i }))
-    expect(screen.getAllByText(/^\d+'$/).map((el) => el.textContent)).toEqual(["12'", "55'"])
   })
 
   it('renders the "Historial de enfrentamientos" section when head_to_head has prior meetings', async () => {

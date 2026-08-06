@@ -10,16 +10,13 @@ import {
   insightScopeRows,
   insightSentence,
   matchStatRows,
-  splitTimelineByHalf,
   statBarPct,
-  timelineEntries,
 } from './selectors'
 import type {
   BookmakerOdds,
   InsightCandidate,
   InsightScope,
   MatchDetailFull,
-  MatchIncident,
   TendenciasFirstHalfDistribution,
   TendenciasFirstHalfMatchTotals,
   TendenciasHandicap,
@@ -210,119 +207,6 @@ describe('bestBookmakerPrice', () => {
   })
 })
 
-describe('timelineEntries', () => {
-  function makeIncident(overrides: Partial<MatchIncident>): MatchIncident {
-    return {
-      id: 1,
-      incident_type: 'goal',
-      time: 10,
-      time_added: null,
-      is_home: true,
-      team_id: 1,
-      player_name: 'Vinícius Jr.',
-      description: null,
-      score_home: 1,
-      score_away: 0,
-      player_in_name: null,
-      player_out_name: null,
-      assist_player_name: null,
-      ...overrides,
-    }
-  }
-
-  it('orders entries by minute, then added time', () => {
-    const incidents = [
-      makeIncident({ id: 1, time: 70 }),
-      makeIncident({ id: 2, time: 12 }),
-      makeIncident({ id: 3, time: 45, time_added: 2 }),
-      makeIncident({ id: 4, time: 45, time_added: 1 }),
-    ]
-
-    const entries = timelineEntries(incidents, 'Real Madrid', 'Barcelona')
-
-    expect(entries.map((e) => e.key)).toEqual([2, 4, 3, 1])
-  })
-
-  it('prefers the real description text when present', () => {
-    const entries = timelineEntries(
-      [makeIncident({ description: 'Gol de Vinícius Jr. (Real Madrid)' })],
-      'Real Madrid',
-      'Barcelona',
-    )
-
-    expect(entries[0].text).toBe('Gol de Vinícius Jr. (Real Madrid)')
-  })
-
-  it('falls back to a constructed label using player_name + team side when there is no description', () => {
-    const entries = timelineEntries(
-      [makeIncident({ description: null, player_name: 'Araujo', incident_type: 'yellowCard', is_home: false })],
-      'Real Madrid',
-      'Barcelona',
-    )
-
-    expect(entries[0].text).toBe('Amarilla: Araujo (Barcelona)')
-  })
-
-  it('falls back further to a generic team-only label when neither description nor player_name exist (substitutions)', () => {
-    const entries = timelineEntries(
-      [makeIncident({ description: null, player_name: null, incident_type: 'substitution', is_home: true })],
-      'Real Madrid',
-      'Barcelona',
-    )
-
-    expect(entries[0].text).toBe('Sustitución (Real Madrid)')
-  })
-
-  it('renders a named substitution using player_in_name/player_out_name when both are present', () => {
-    const entries = timelineEntries(
-      [
-        makeIncident({
-          incident_type: 'substitution',
-          description: null,
-          player_name: null,
-          player_in_name: 'Bellingham',
-          player_out_name: 'Modrić',
-          is_home: true,
-        }),
-      ],
-      'Real Madrid',
-      'Barcelona',
-    )
-
-    expect(entries[0].text).toBe('Sustitución: Modrić → Bellingham (Real Madrid)')
-  })
-
-  it('adds assist_player_name to a goal label when there is no description', () => {
-    const entries = timelineEntries(
-      [
-        makeIncident({
-          incident_type: 'goal',
-          description: null,
-          player_name: 'Vinícius Jr.',
-          assist_player_name: 'Bellingham',
-          is_home: true,
-        }),
-      ],
-      'Real Madrid',
-      'Barcelona',
-    )
-
-    expect(entries[0].text).toBe('Gol: Vinícius Jr. (Real Madrid) — asistencia de Bellingham')
-  })
-
-  it('formats minute with added time when present', () => {
-    const entries = timelineEntries([makeIncident({ time: 45, time_added: 2 })], 'Real Madrid', 'Barcelona')
-
-    expect(entries[0].minuteLabel).toBe("45+2'")
-  })
-
-  it('exposes the raw incident minute (ignoring added time) on each entry', () => {
-    const entries = timelineEntries([makeIncident({ time: 45, time_added: 2 })], 'Real Madrid', 'Barcelona')
-
-    expect(entries[0].minute).toBe(45)
-  })
-})
-
 describe('distributionRows', () => {
   const homeDist: TendenciasStatDistribution = { matches: 9, over_85: 6, under_85: 3, over_95: 4, under_95: 5 }
   const awayDist: TendenciasStatDistribution = { matches: 8, over_85: 5, under_85: 3, over_95: 3, under_95: 5 }
@@ -372,46 +256,6 @@ describe('distributionRows', () => {
 
     expect(rows[0].home).toBe('—')
     expect(rows[0].away).toBe('—')
-  })
-})
-
-describe('splitTimelineByHalf', () => {
-  function makeIncident(overrides: Partial<MatchIncident>): MatchIncident {
-    return {
-      id: 1,
-      incident_type: 'goal',
-      time: 10,
-      time_added: null,
-      is_home: true,
-      team_id: 1,
-      player_name: 'Vinícius Jr.',
-      description: null,
-      score_home: 1,
-      score_away: 0,
-      player_in_name: null,
-      player_out_name: null,
-      assist_player_name: null,
-      ...overrides,
-    }
-  }
-
-  it('puts minute <= 45 (including 45+N added time) in firstHalf, and > 45 in secondHalf', () => {
-    const incidents = [
-      makeIncident({ id: 1, time: 20 }),
-      makeIncident({ id: 2, time: 45 }),
-      makeIncident({ id: 3, time: 45, time_added: 2 }),
-      makeIncident({ id: 4, time: 70 }),
-    ]
-    const entries = timelineEntries(incidents, 'Real Madrid', 'Barcelona')
-
-    const { firstHalf, secondHalf } = splitTimelineByHalf(entries)
-
-    expect(firstHalf.map((e) => e.key)).toEqual([1, 2, 3])
-    expect(secondHalf.map((e) => e.key)).toEqual([4])
-  })
-
-  it('returns empty buckets when there are no entries', () => {
-    expect(splitTimelineByHalf([])).toEqual({ firstHalf: [], secondHalf: [] })
   })
 })
 

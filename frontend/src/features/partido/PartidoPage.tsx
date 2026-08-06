@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useLeaguesQuery } from '../../api/leagues'
 import { ApiError } from '../../api/client'
+import { ErrorBoundary } from '../../components/ErrorBoundary'
 import { TeamCrest } from '../../components/TeamCrest'
 import { Tabs, type TabDefinition } from '../../components/Tabs'
 import { tabButtonId, tabPanelId } from '../../components/tabIds'
@@ -21,14 +22,8 @@ import { PlayerTrendsTab } from './PlayerTrendsTab'
 import { Lineups } from './Lineups'
 import { TendenciasTab } from './TendenciasTab'
 import { InsightsTab } from './InsightsTab'
-import {
-  bestBookmakerPrice,
-  matchStatRows,
-  splitTimelineByHalf,
-  statBarPct,
-  timelineEntries,
-  type StatRow,
-} from './selectors'
+import { GaussianBreakdown } from './GaussianBreakdown'
+import { bestBookmakerPrice, matchStatRows, statBarPct, type StatRow } from './selectors'
 import type { MatchDetailFull } from './types'
 import type { MatchStatus as HomeMatchStatus } from '../home/types'
 
@@ -104,6 +99,7 @@ type PartidoTabId =
   | 'h2h'
   | 'insights'
   | 'predicciones'
+  | 'gauss'
 
 export function PartidoPage() {
   const { matchId: matchIdParam } = useParams<{ matchId: string }>()
@@ -111,7 +107,6 @@ export function PartidoPage() {
 
   const matchQuery = useMatchDetailFullQuery(matchId)
   const leaguesQuery = useLeaguesQuery()
-  const [halfFilter, setHalfFilter] = useState<'all' | 'first' | 'second'>('all')
   const [activeTab, setActiveTab] = useState<PartidoTabId | null>(null)
 
   const leagueNameById = useMemo(
@@ -145,11 +140,6 @@ export function PartidoPage() {
   const hasStats = match.status === 'FINISHED' || match.status === 'IN_PLAY'
   const competitionName = leagueNameById.get(match.competition_id) ?? ''
 
-  const timeline = timelineEntries(match.incidents, match.home_team.name, match.away_team.name)
-  const { firstHalf, secondHalf } = splitTimelineByHalf(timeline)
-  const displayedTimeline =
-    halfFilter === 'first' ? firstHalf : halfFilter === 'second' ? secondHalf : timeline
-
   const model = match.prediction
     ? {
         home: match.prediction.prob_home,
@@ -169,6 +159,7 @@ export function PartidoPage() {
     { id: 'h2h', label: 'H2H' },
     { id: 'insights', label: 'Insights' },
     { id: 'predicciones', label: 'Predicciones' },
+    { id: 'gauss', label: 'Gauss' },
   ]
   const resolvedTab: PartidoTabId = activeTab ?? (hasStats ? 'resumen' : 'tendencias')
 
@@ -235,9 +226,10 @@ export function PartidoPage() {
       </div>
 
       <div role="tabpanel" id={tabPanelId('partido', resolvedTab)} aria-labelledby={tabButtonId('partido', resolvedTab)}>
+        <ErrorBoundary key={resolvedTab}>
         {resolvedTab === 'resumen' && hasStats && (
           <>
-            <div className="mb-6 grid gap-6 lg:grid-cols-2 lg:items-start">
+            <div className="mb-6 mx-auto w-full max-w-3xl">
               <div className="rounded-card border border-border-subtle bg-panel px-6 py-5">
                 <h2 className="mb-4 font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
                   Estadísticas
@@ -245,59 +237,6 @@ export function PartidoPage() {
                 {matchStatRows(match).map((row) => (
                   <StatRowView key={row.label} row={row} />
                 ))}
-              </div>
-
-              <div>
-                <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="font-display text-sm font-semibold uppercase tracking-[0.08em] text-text-secondary">
-                    Cronología
-                  </h2>
-                  <div className="flex gap-2">
-                    {(
-                      [
-                        ['all', 'Todo'],
-                        ['first', '1er tiempo'],
-                        ['second', '2do tiempo'],
-                      ] as const
-                    ).map(([value, label]) => (
-                      <button
-                        key={value}
-                        type="button"
-                        onClick={() => setHalfFilter(value)}
-                        aria-pressed={halfFilter === value}
-                        className={`rounded-pill border px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.04em] ${
-                          halfFilter === value
-                            ? 'border-accent bg-accent text-bg'
-                            : 'border-border-subtle text-text-secondary'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                {timeline.length === 0 ? (
-                  <p className="text-sm text-text-secondary">No hay eventos registrados.</p>
-                ) : displayedTimeline.length === 0 ? (
-                  <p className="text-sm text-text-secondary">No hay eventos en este tiempo.</p>
-                ) : (
-                  <div className="flex flex-col">
-                    {displayedTimeline.map((entry) => (
-                      <div
-                        key={entry.key}
-                        className="grid grid-cols-[44px_1fr] gap-4 border-b border-border-subtle py-3.5"
-                      >
-                        <span className="font-display text-[13px] font-bold text-text-muted">
-                          {entry.minuteLabel}
-                        </span>
-                        <span className="text-sm">
-                          <span className={`font-bold ${entry.iconClassName}`}>{entry.icon}</span>{' '}
-                          {entry.text}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
               </div>
             </div>
 
@@ -428,6 +367,11 @@ export function PartidoPage() {
             </div>
           </>
         )}
+
+        {resolvedTab === 'gauss' && (
+          <GaussianBreakdown matchId={match.id} homeTeam={match.home_team} awayTeam={match.away_team} />
+        )}
+        </ErrorBoundary>
       </div>
     </div>
   )

@@ -1,6 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
 import { apiClient } from '../../api/client'
+import type { Paginated } from '../../api/types'
 import type {
+  GaussianPrediction,
   MatchDetailFull,
   MatchInsights,
   MatchPlayerTrends,
@@ -70,6 +72,20 @@ export function useMatchInsightsQuery(matchId: number | null, last: TendenciasWi
   return useQuery({
     queryKey: ['match', matchId, 'insights', last],
     queryFn: () => apiClient<MatchInsights>(`/matches/${matchId}/insights/`, { last }),
+    enabled: matchId !== null,
+  })
+}
+
+/** `GET /gaussian-predictions/?match=:id` — paginated list filtered to one match; returns its single row. */
+export function useMatchGaussianQuery(matchId: number | null) {
+  return useQuery({
+    queryKey: ['match', matchId, 'gaussian-predictions'],
+    queryFn: async () => {
+      const page = await apiClient<Paginated<GaussianPrediction>>('/gaussian-predictions/', {
+        match: matchId ?? undefined,
+      })
+      return page.results[0] ?? null
+    },
     enabled: matchId !== null,
   })
 }

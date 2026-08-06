@@ -548,3 +548,43 @@ export interface MatchInsights {
   h2h_matches: number
   categories: InsightCategory[]
 }
+
+export type GaussianParamsScope = 'competition_season' | 'competition' | 'default'
+export type GaussianMuSource = 'poisson' | 'baseline' | 'features'
+
+export interface GaussianMarketMeta {
+  mu: number
+  sigma: number
+  params_scope: GaussianParamsScope
+  mu_source: GaussianMuSource
+  sample_size: number | null
+}
+
+export interface GaussianThreeWayMarket extends GaussianMarketMeta {
+  probabilities: { home: number; draw: number; away: number }
+}
+
+export interface GaussianHandicapMarket extends GaussianMarketMeta {
+  lines: Record<string, { home: number; away: number }>
+}
+
+export interface GaussianOverUnderMarket extends GaussianMarketMeta {
+  lines: Record<string, { over: number; under: number }>
+}
+
+export interface GaussianBttsMarket {
+  probability: number
+  params_scope: GaussianParamsScope
+}
+
+/** One row of `GET /gaussian-predictions/?match=:id`. */
+export interface GaussianPrediction {
+  markets: {
+    '1x2': GaussianThreeWayMarket
+    handicap: GaussianHandicapMarket
+    over_under_goals: GaussianOverUnderMarket
+    over_under_corners: GaussianOverUnderMarket
+    over_under_shots: GaussianOverUnderMarket
+    btts: GaussianBttsMarket
+  }
+}
