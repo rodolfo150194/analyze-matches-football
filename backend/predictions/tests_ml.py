@@ -3470,3 +3470,203 @@ class TeamMarketRateModelTest(TestCase):
                 market_key='corners', venue='home',
                 attack_rate=1.5, defense_rate=0.8, matches_played=2,
             )
+
+
+class MarketRatesFitterTest(SimpleTestCase):
+    """Slice B (market-rates-engine): pure IPF fitter in
+    `ml/market_rates.py` -- attack/defense rates per team/venue, shrunk
+    toward the league average. No DB (mirrors CountMarketsTest/
+    GaussianMarketsTest's SimpleTestCase pattern in this same file)."""
+
+    databases = []
+
+    def test_deterministic_fit_same_input_twice_is_byte_identical(self):
+        from predictions.ml.market_rates import fit_market_rates
+
+        rows = [
+            {'home_team_id': 1, 'away_team_id': 2, 'home_value': 3.0, 'away_value': 1.0},
+            {'home_team_id': 2, 'away_team_id': 3, 'home_value': 2.0, 'away_value': 2.0},
+            {'home_team_id': 3, 'away_team_id': 1, 'home_value': 1.0, 'away_value': 0.0},
+        ]
+
+        first = fit_market_rates(rows, 'goals')
+        second = fit_market_rates(rows, 'goals')
+
+        self.assertEqual(first, second)
+
+    def test_single_match_team_shrunk_toward_league_avg_by_exact_factor(self):
+        """Spec 'single-match team gets shrunk rate': team 1 (the smallest
+        id) is processed first every pass, so on pass 1 every other team's
+        parameter is still at its 1.0 default when team 1's attack_home is
+        computed -- letting the raw ratio be derived by hand as
+        `home_value / league_home_avg`, then compared against the design's
+        `(n*p_raw + m) / (n+m)` shrinkage with n=1, m=shrink_m."""
+        from predictions.ml.market_rates import fit_market_rates
+
+        rows = [
+            {'home_team_id': 1, 'away_team_id': 2, 'home_value': 5.0, 'away_value': 1.0},
+            {'home_team_id': 3, 'away_team_id': 4, 'home_value': 1.0, 'away_value': 1.0},
+        ]
+
+        result = fit_market_rates(rows, 'goals', passes=1, shrink_m=5.0)
+
+        league_home_avg = (5.0 + 1.0) / 2
+        raw = 5.0 / (league_home_avg * 1.0)
+        expected_attack = (1 * raw + 5.0) / (1 + 5.0)
+
+        team_1_home = result['teams'][1]['home']
+        self.assertEqual(team_1_home['matches'], 1)
+        self.assertNotAlmostEqual(team_1_home['attack'], raw, places=6)
+        self.assertAlmostEqual(team_1_home['attack'], expected_attack, places=9)
+
+    def test_team_scoring_2x_average_converges_toward_attack_home_2(self):
+        """Spec 'synthetic league where one team scores 2x average'."""
+        from predictions.ml.market_rates import fit_market_rates
+
+        # A SMALL, repeated set of away opponents (not one-off ids) so each
+        # opponent's own defense_away is fitted from many matches and stays
+        # near true baseline instead of being shrunk toward the 1.0 default
+        # by its own single-match noise -- that noise, not the pool size,
+        # is what was capping convergence before this fix.
+        opponents = list(range(9000, 9010))
+        rows = []
+        for i in range(2000):
+            home_id = 1000 + i
+            away_id = opponents[i % len(opponents)]
+            rows.append({
+                'home_team_id': home_id, 'away_team_id': away_id,
+                'home_value': 2.0, 'away_value': 1.0,
+            })
+
+        target_id = 1
+        for i in range(60):
+            away_id = opponents[i % len(opponents)]
+            rows.append({
+                'home_team_id': target_id, 'away_team_id': away_id,
+                'home_value': 4.0, 'away_value': 1.0,
+            })
+
+        result = fit_market_rates(rows, 'goals')
+
+        attack_home_target = result['teams'][target_id]['home']['attack']
+        # Ceiling is shrink(2.0, n=60, m=5) = (60*2.0+5)/65 ~= 1.923, not
+        # 2.0 -- shrinkage per design D1 is real, not just test noise.
+        self.assertAlmostEqual(attack_home_target, 2.0, delta=0.15)
+
+    def test_reproduction_ratio_within_two_percent_on_fitted_set(self):
+        """Spec 'reproduction sum(mu)/sum(actual) in [0.98, 1.02]'."""
+        from predictions.ml.market_rates import fit_market_rates
+
+        team_ids = list(range(10))
+        true_attack = {t: 1.0 + 0.1 * t for t in team_ids}
+        true_defense = {t: 1.0 - 0.03 * t for t in team_ids}
+
+        rows = []
+        for home in team_ids:
+            for away in team_ids:
+                if home == away:
+                    continue
+                home_value = round(2.0 * true_attack[home] * true_defense[away], 2)
+                away_value = round(1.0 * true_attack[away] * true_defense[home], 2)
+                rows.append({
+                    'home_team_id': home, 'away_team_id': away,
+                    'home_value': home_value, 'away_value': away_value,
+                })
+
+        result = fit_market_rates(rows, 'goals')
+
+        sum_mu = 0.0
+        sum_actual = 0.0
+        for r in rows:
+            teams = result['teams']
+            mu_home = (
+                result['league_home_avg']
+                * teams[r['home_team_id']]['home']['attack']
+                * teams[r['away_team_id']]['away']['defense']
+            )
+            mu_away = (
+                result['league_away_avg']
+                * teams[r['away_team_id']]['away']['attack']
+                * teams[r['home_team_id']]['home']['defense']
+            )
+            sum_mu += mu_home + mu_away
+            sum_actual += r['home_value'] + r['away_value']
+
+        ratio = sum_mu / sum_actual
+        self.assertGreaterEqual(ratio, 0.98)
+        self.assertLessEqual(ratio, 1.02)
+
+    def test_mirroring_every_fixture_swaps_home_and_away_outputs(self):
+        from predictions.ml.market_rates import fit_market_rates
+
+        rows = [
+            {'home_team_id': 1, 'away_team_id': 2, 'home_value': 3.0, 'away_value': 1.0},
+            {'home_team_id': 2, 'away_team_id': 3, 'home_value': 2.0, 'away_value': 2.0},
+            {'home_team_id': 3, 'away_team_id': 1, 'home_value': 1.5, 'away_value': 0.5},
+            {'home_team_id': 1, 'away_team_id': 3, 'home_value': 4.0, 'away_value': 1.0},
+        ]
+        mirrored_rows = [
+            {
+                'home_team_id': r['away_team_id'], 'away_team_id': r['home_team_id'],
+                'home_value': r['away_value'], 'away_value': r['home_value'],
+            }
+            for r in rows
+        ]
+
+        original = fit_market_rates(rows, 'goals')
+        mirrored = fit_market_rates(mirrored_rows, 'goals')
+
+        self.assertAlmostEqual(original['league_home_avg'], mirrored['league_away_avg'], places=9)
+        self.assertAlmostEqual(original['league_away_avg'], mirrored['league_home_avg'], places=9)
+
+        for team_id, entry in original['teams'].items():
+            mirrored_entry = mirrored['teams'][team_id]
+            if 'home' in entry:
+                self.assertIn('away', mirrored_entry)
+                self.assertAlmostEqual(entry['home']['attack'], mirrored_entry['away']['attack'], places=9)
+                self.assertAlmostEqual(entry['home']['defense'], mirrored_entry['away']['defense'], places=9)
+                self.assertEqual(entry['home']['matches'], mirrored_entry['away']['matches'])
+            if 'away' in entry:
+                self.assertIn('home', mirrored_entry)
+                self.assertAlmostEqual(entry['away']['attack'], mirrored_entry['home']['attack'], places=9)
+                self.assertAlmostEqual(entry['away']['defense'], mirrored_entry['home']['defense'], places=9)
+                self.assertEqual(entry['away']['matches'], mirrored_entry['home']['matches'])
+
+    def test_empty_rows_yields_zero_averages_and_empty_teams(self):
+        from predictions.ml.market_rates import fit_market_rates
+
+        result = fit_market_rates([], 'goals')
+
+        self.assertEqual(result['league_home_avg'], 0.0)
+        self.assertEqual(result['league_away_avg'], 0.0)
+        self.assertEqual(result['teams'], {})
+
+    def test_venue_with_no_matches_for_a_team_has_no_entry(self):
+        from predictions.ml.market_rates import fit_market_rates
+
+        rows = [
+            {'home_team_id': 1, 'away_team_id': 2, 'home_value': 3.0, 'away_value': 1.0},
+        ]
+
+        result = fit_market_rates(rows, 'goals')
+
+        self.assertIn('home', result['teams'][1])
+        self.assertNotIn('away', result['teams'][1])
+        self.assertIn('away', result['teams'][2])
+        self.assertNotIn('home', result['teams'][2])
+
+    def test_denominator_at_or_below_epsilon_leaves_param_at_default(self):
+        """Spec 'denominator <= 1e-9 -> param stays 1.0': `away_value=0`
+        for every row makes `league_away_avg == 0`, so the defense_home
+        update's denominator (`league_away_avg * attack_away[opponent]`)
+        is 0 on every pass -- defense_home must never be touched away
+        from its 1.0 default."""
+        from predictions.ml.market_rates import fit_market_rates
+
+        rows = [
+            {'home_team_id': 1, 'away_team_id': 2, 'home_value': 3.0, 'away_value': 0.0},
+        ]
+
+        result = fit_market_rates(rows, 'goals')
+
+        self.assertEqual(result['teams'][1]['home']['defense'], 1.0)
