@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { Tabs, type TabDefinition } from '../../components/Tabs'
 import { goalsDistributionRows, matchTotalsRows, type TendenciasFilter, type TendenciasRow } from './selectors'
-import type { TendenciasTeamBlock } from './types'
+import type { TendenciasConfig, TendenciasTeamBlock } from './types'
+import { wilsonInterval } from './wilson'
 
 const SECTION_TABS: TabDefinition[] = [
   { id: 'porEquipo', label: 'Por Equipo' },
@@ -14,33 +15,51 @@ const FILTER_OPTIONS: { id: TendenciasFilter; label: string }[] = [
   { id: 'under', label: 'Under' },
 ]
 
-/** A value counts as "hot" once it reaches 70% of its sample size (skipped when the sample is empty, to avoid dividing by zero). */
-function isHot(value: number | string, matches: number): boolean {
-  return typeof value === 'number' && matches > 0 && value / matches >= 0.7
+/** A value counts as "hot" once it reaches `threshold` of its sample size (skipped when the sample is empty, to avoid dividing by zero). */
+function isHot(value: number | string, matches: number, threshold: number): boolean {
+  return typeof value === 'number' && matches > 0 && value / matches >= threshold
 }
 
 /** Lights up a side's value once it's "hot" (see `isHot`). */
-function highlightClass(value: number | string, matches: number): string {
-  return isHot(value, matches) ? 'text-accent font-bold' : ''
+function highlightClass(value: number | string, matches: number, threshold: number): string {
+  return isHot(value, matches, threshold) ? 'text-accent font-bold' : ''
+}
+
+/** Wilson bounds for a row's side value, or `[null, null]` when the value isn't numeric (e.g. Promedio's formatted string, or '—' placeholders). */
+function ciBounds(value: number | string, matches: number, z: number): [number | null, number | null] {
+  if (typeof value !== 'number') return [null, null]
+  return wilsonInterval(value, matches, z)
 }
 
 /**
- * Combined per-row divergence signal: whether BOTH sides are "hot" for this
- * row, only ONE side is (a contra-tendencia/mixed signal), or NEITHER is.
- * Reuses `isHot`'s exact threshold/denominator resolution -- never recomputed
- * differently. Always `'neither'` for Promedio rows (not an over/under
- * hit-rate, same exclusion `highlightClass` already applies).
+ * Combined per-row divergence signal via Wilson CI non-overlap (design D-2):
+ * `'one'` (real contra-tendencia) when one side's lower bound exceeds the
+ * other's upper bound, computed with `config.z`. Otherwise `'both'` when
+ * both sides individually clear `config.trend_threshold`; else `'neither'`.
+ * A single hot side with overlapping CIs is no longer `'one'` -- CI
+ * non-overlap is the only signal for a real divergence now. Always
+ * `'neither'` for Promedio rows (not an over/under hit-rate).
  */
 export function rowDivergence(
   row: TendenciasRow,
   homeMatches: number,
   awayMatches: number,
+  config: TendenciasConfig,
 ): 'both' | 'one' | 'neither' {
   if (row.isPromedio) return 'neither'
-  const homeHot = isHot(row.home, row.homeMatches ?? homeMatches)
-  const awayHot = isHot(row.away, row.awayMatches ?? awayMatches)
+  const hMatches = row.homeMatches ?? homeMatches
+  const aMatches = row.awayMatches ?? awayMatches
+  const [homeLower, homeUpper] = ciBounds(row.home, hMatches, config.z)
+  const [awayLower, awayUpper] = ciBounds(row.away, aMatches, config.z)
+
+  const nonOverlap =
+    (homeLower !== null && awayUpper !== null && homeLower > awayUpper) ||
+    (awayLower !== null && homeUpper !== null && awayLower > homeUpper)
+  if (nonOverlap) return 'one'
+
+  const homeHot = isHot(row.home, hMatches, config.trend_threshold)
+  const awayHot = isHot(row.away, aMatches, config.trend_threshold)
   if (homeHot && awayHot) return 'both'
-  if (homeHot || awayHot) return 'one'
   return 'neither'
 }
 
@@ -55,22 +74,24 @@ export function RowsTable({
   rows,
   homeMatches,
   awayMatches,
+  config,
 }: {
   rows: TendenciasRow[]
   homeMatches: number
   awayMatches: number
+  config: TendenciasConfig
 }) {
   return (
     <div className="flex flex-col">
       {rows.map((row) => {
-        const divergence = rowDivergence(row, homeMatches, awayMatches)
+        const divergence = rowDivergence(row, homeMatches, awayMatches, config)
         return (
           <div
             key={row.label}
             className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 border-b border-border-subtle py-2.5 text-[13px]"
           >
             <span
-              className={`text-right font-semibold ${row.isPromedio ? '' : highlightClass(row.home, row.homeMatches ?? homeMatches)}`}
+              className={`text-right font-semibold ${row.isPromedio ? '' : highlightClass(row.home, row.homeMatches ?? homeMatches, config.trend_threshold)}`}
             >
               {row.home}
             </span>
@@ -80,7 +101,7 @@ export function RowsTable({
               <span>{row.label}</span>
             </span>
             <span
-              className={`font-semibold ${row.isPromedio ? '' : highlightClass(row.away, row.awayMatches ?? awayMatches)}`}
+              className={`font-semibold ${row.isPromedio ? '' : highlightClass(row.away, row.awayMatches ?? awayMatches, config.trend_threshold)}`}
             >
               {row.away}
             </span>
@@ -98,7 +119,15 @@ export function RowsTable({
  * `matchTotalsRows` — rather than one team's numbers, since each team's
  * `match_totals` comes from its own independent match sample).
  */
-export function GoalsBreakdown({ home, away }: { home: TendenciasTeamBlock; away: TendenciasTeamBlock }) {
+export function GoalsBreakdown({
+  home,
+  away,
+  config,
+}: {
+  home: TendenciasTeamBlock
+  away: TendenciasTeamBlock
+  config: TendenciasConfig
+}) {
   const [section, setSection] = useState<'porEquipo' | 'totales'>('porEquipo')
   const [filter, setFilter] = useState<TendenciasFilter>('all')
 
@@ -147,6 +176,7 @@ export function GoalsBreakdown({ home, away }: { home: TendenciasTeamBlock; away
               )}
               homeMatches={home.matches}
               awayMatches={away.matches}
+              config={config}
             />
           </div>
           <div>
@@ -163,6 +193,7 @@ export function GoalsBreakdown({ home, away }: { home: TendenciasTeamBlock; away
               )}
               homeMatches={home.matches}
               awayMatches={away.matches}
+              config={config}
             />
           </div>
         </div>
@@ -172,6 +203,7 @@ export function GoalsBreakdown({ home, away }: { home: TendenciasTeamBlock; away
             rows={matchTotalsRows(home.match_totals, away.match_totals, filter)}
             homeMatches={home.matches}
             awayMatches={away.matches}
+            config={config}
           />
         </div>
       )}

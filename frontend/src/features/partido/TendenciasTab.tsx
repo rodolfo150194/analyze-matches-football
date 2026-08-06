@@ -48,7 +48,7 @@ export function TendenciasTab({
             venue={venueHome}
             onVenueChange={setVenueHome}
           />
-          <GoalsBreakdown home={homeQuery.data.home} away={awayQuery.data.away} />
+          <GoalsBreakdown home={homeQuery.data.home} away={awayQuery.data.away} config={homeQuery.data.config} />
           <div className="col-span-2 lg:col-span-1">
             <TeamTrendColumn
               team={awayTeam}
@@ -63,19 +63,19 @@ export function TendenciasTab({
 
       {homeQuery.data && awayQuery.data ? (
         <div className="mt-8">
-          <StatMarketsBreakdown home={homeQuery.data.home} away={awayQuery.data.away} />
+          <StatMarketsBreakdown home={homeQuery.data.home} away={awayQuery.data.away} config={homeQuery.data.config} />
         </div>
       ) : null}
 
       {homeQuery.data && awayQuery.data ? (
         <div className="mt-8">
-          <FirstHalfBreakdown home={homeQuery.data.home} away={awayQuery.data.away} />
+          <FirstHalfBreakdown home={homeQuery.data.home} away={awayQuery.data.away} config={homeQuery.data.config} />
         </div>
       ) : null}
 
       {homeQuery.data && awayQuery.data ? (
         <div className="mt-8">
-          <HandicapBreakdown home={homeQuery.data.home} away={awayQuery.data.away} />
+          <HandicapBreakdown home={homeQuery.data.home} away={awayQuery.data.away} config={homeQuery.data.config} />
         </div>
       ) : null}
     </div>

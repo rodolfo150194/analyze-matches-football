@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { StatMarketsBreakdown } from './StatMarketsBreakdown'
-import type { TendenciasStatMarkets, TendenciasTeamBlock } from './types'
+import type { TendenciasConfig, TendenciasStatMarkets, TendenciasTeamBlock } from './types'
+
+const TEST_CONFIG: TendenciasConfig = {
+  trend_threshold: 0.7,
+  trend_min_sample: 5,
+  trend_window: 10,
+  confidence: 0.8,
+  z: 1.2816,
+  confidence_scope: 'default',
+}
 
 function makeStatMarkets(overrides: Partial<TendenciasStatMarkets> = {}): TendenciasStatMarkets {
   return {
@@ -59,7 +68,7 @@ function makeTeamBlock(overrides: Partial<TendenciasTeamBlock> = {}): Tendencias
 
 describe('StatMarketsBreakdown', () => {
   it('renders a section header for each stat family in "Por Equipo"', () => {
-    render(<StatMarketsBreakdown home={makeTeamBlock()} away={makeTeamBlock({ team_id: 2 })} />)
+    render(<StatMarketsBreakdown home={makeTeamBlock()} away={makeTeamBlock({ team_id: 2 })} config={TEST_CONFIG} />)
 
     expect(screen.getByText('Córners')).toBeInTheDocument()
     expect(screen.getByText('Tiros')).toBeInTheDocument()
@@ -68,7 +77,7 @@ describe('StatMarketsBreakdown', () => {
   })
 
   it('renders team-level over/under rows from stat_markets.team', () => {
-    render(<StatMarketsBreakdown home={makeTeamBlock()} away={makeTeamBlock({ team_id: 2 })} />)
+    render(<StatMarketsBreakdown home={makeTeamBlock()} away={makeTeamBlock({ team_id: 2 })} config={TEST_CONFIG} />)
 
     const cornersSection = within(screen.getByTestId('stat-markets-corners'))
     expect(cornersSection.getByText('Over 3.5')).toBeInTheDocument()
@@ -76,7 +85,7 @@ describe('StatMarketsBreakdown', () => {
   })
 
   it('renders "—" for a stat family with no coverage (shots_on_target null)', () => {
-    render(<StatMarketsBreakdown home={makeTeamBlock()} away={makeTeamBlock({ team_id: 2 })} />)
+    render(<StatMarketsBreakdown home={makeTeamBlock()} away={makeTeamBlock({ team_id: 2 })} config={TEST_CONFIG} />)
 
     const sotSection = within(screen.getByTestId('stat-markets-shots_on_target'))
     const dashes = sotSection.getAllByText('—')
@@ -84,7 +93,7 @@ describe('StatMarketsBreakdown', () => {
   })
 
   it('switches to match-total rows under the "Totales" section', () => {
-    render(<StatMarketsBreakdown home={makeTeamBlock()} away={makeTeamBlock({ team_id: 2 })} />)
+    render(<StatMarketsBreakdown home={makeTeamBlock()} away={makeTeamBlock({ team_id: 2 })} config={TEST_CONFIG} />)
 
     fireEvent.click(screen.getByRole('tab', { name: 'Totales' }))
 

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Tabs, type TabDefinition } from '../../components/Tabs'
 import { RowsTable } from './GoalsBreakdown'
 import { distributionRows, STAT_MARKET_TOTAL_LINES, type TendenciasFilter } from './selectors'
-import type { StatMarketKey, TendenciasTeamBlock } from './types'
+import type { StatMarketKey, TendenciasConfig, TendenciasTeamBlock } from './types'
 
 const SECTION_TABS: TabDefinition[] = [
   { id: 'porEquipo', label: 'Por Equipo' },
@@ -34,7 +34,15 @@ const STAT_MARKET_SECTIONS: { key: StatMarketKey; label: string; totalLines: num
  * carries its own block's `matches` denominator via `distributionRows`, not
  * the outer pool's (see the `highlightClass` per-market-denominator fix).
  */
-export function StatMarketsBreakdown({ home, away }: { home: TendenciasTeamBlock; away: TendenciasTeamBlock }) {
+export function StatMarketsBreakdown({
+  home,
+  away,
+  config,
+}: {
+  home: TendenciasTeamBlock
+  away: TendenciasTeamBlock
+  config: TendenciasConfig
+}) {
   const [section, setSection] = useState<'porEquipo' | 'totales'>('porEquipo')
   const [filter, setFilter] = useState<TendenciasFilter>('all')
 
@@ -82,6 +90,7 @@ export function StatMarketsBreakdown({ home, away }: { home: TendenciasTeamBlock
                 rows={distributionRows(teamLines, home.stat_markets.team[key], away.stat_markets.team[key], filter)}
                 homeMatches={home.matches}
                 awayMatches={away.matches}
+                config={config}
               />
             ) : (
               <RowsTable
@@ -93,6 +102,7 @@ export function StatMarketsBreakdown({ home, away }: { home: TendenciasTeamBlock
                 )}
                 homeMatches={home.matches}
                 awayMatches={away.matches}
+                config={config}
               />
             )}
           </div>

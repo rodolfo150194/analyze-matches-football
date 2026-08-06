@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Tabs, type TabDefinition } from '../../components/Tabs'
 import { RowsTable } from './GoalsBreakdown'
 import { firstHalfGoalsDistributionRows, firstHalfMatchTotalsRows, type TendenciasFilter } from './selectors'
-import type { TendenciasTeamBlock } from './types'
+import type { TendenciasConfig, TendenciasTeamBlock } from './types'
 
 const SECTION_TABS: TabDefinition[] = [
   { id: 'porEquipo', label: 'Por Equipo' },
@@ -21,7 +21,15 @@ const FILTER_OPTIONS: { id: TendenciasFilter; label: string }[] = [
  * `goals_conceded_distribution`/`match_totals` instead of the full-match
  * distributions.
  */
-export function FirstHalfBreakdown({ home, away }: { home: TendenciasTeamBlock; away: TendenciasTeamBlock }) {
+export function FirstHalfBreakdown({
+  home,
+  away,
+  config,
+}: {
+  home: TendenciasTeamBlock
+  away: TendenciasTeamBlock
+  config: TendenciasConfig
+}) {
   const [section, setSection] = useState<'porEquipo' | 'totales'>('porEquipo')
   const [filter, setFilter] = useState<TendenciasFilter>('all')
 
@@ -68,6 +76,7 @@ export function FirstHalfBreakdown({ home, away }: { home: TendenciasTeamBlock; 
               )}
               homeMatches={home.matches}
               awayMatches={away.matches}
+              config={config}
             />
           </div>
           <div>
@@ -82,6 +91,7 @@ export function FirstHalfBreakdown({ home, away }: { home: TendenciasTeamBlock; 
               )}
               homeMatches={home.matches}
               awayMatches={away.matches}
+              config={config}
             />
           </div>
         </div>
@@ -91,6 +101,7 @@ export function FirstHalfBreakdown({ home, away }: { home: TendenciasTeamBlock; 
             rows={firstHalfMatchTotalsRows(home.first_half.match_totals, away.first_half.match_totals, filter)}
             homeMatches={home.matches}
             awayMatches={away.matches}
+            config={config}
           />
         </div>
       )}

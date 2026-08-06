@@ -34,6 +34,12 @@ export type TrendMarketKey =
 export interface TrendValue {
   home: number | null
   away: number | null
+  /** Wilson score interval bounds for `home`/`away`, `null` exactly when the
+   * matching rate is `null` (below `TREND_MIN_SAMPLE`) -- see design D-7. */
+  home_lower?: number | null
+  home_upper?: number | null
+  away_lower?: number | null
+  away_upper?: number | null
   home_active: boolean
   away_active: boolean
   both: boolean

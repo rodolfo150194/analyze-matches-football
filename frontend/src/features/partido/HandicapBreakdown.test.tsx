@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { HandicapBreakdown } from './HandicapBreakdown'
-import type { TendenciasTeamBlock } from './types'
+import type { TendenciasConfig, TendenciasTeamBlock } from './types'
+
+const TEST_CONFIG: TendenciasConfig = {
+  trend_threshold: 0.7,
+  trend_min_sample: 5,
+  trend_window: 10,
+  confidence: 0.8,
+  z: 1.2816,
+  confidence_scope: 'default',
+}
 
 function makeTeamBlock(overrides: Partial<TendenciasTeamBlock> = {}): TendenciasTeamBlock {
   return {
@@ -48,7 +57,13 @@ function makeTeamBlock(overrides: Partial<TendenciasTeamBlock> = {}): Tendencias
 
 describe('HandicapBreakdown', () => {
   it('renders the 3 handicap rows', () => {
-    render(<HandicapBreakdown home={makeTeamBlock()} away={makeTeamBlock({ team_id: 2, handicap: { matches: 8, cover_05: 5, lose_05: 3, cover_1: 3, push_1: 1, lose_1: 4 } })} />)
+    render(
+      <HandicapBreakdown
+        home={makeTeamBlock()}
+        away={makeTeamBlock({ team_id: 2, handicap: { matches: 8, cover_05: 5, lose_05: 3, cover_1: 3, push_1: 1, lose_1: 4 } })}
+        config={TEST_CONFIG}
+      />,
+    )
 
     expect(screen.getByText('Cubre -0.5')).toBeInTheDocument()
     expect(screen.getByText('Cubre -1')).toBeInTheDocument()
@@ -56,7 +71,9 @@ describe('HandicapBreakdown', () => {
   })
 
   it('renders "—" placeholders when a side\'s handicap is null (below sample gate)', () => {
-    render(<HandicapBreakdown home={makeTeamBlock({ handicap: null })} away={makeTeamBlock({ team_id: 2 })} />)
+    render(
+      <HandicapBreakdown home={makeTeamBlock({ handicap: null })} away={makeTeamBlock({ team_id: 2 })} config={TEST_CONFIG} />,
+    )
 
     expect(screen.getAllByText('—').length).toBeGreaterThan(0)
   })

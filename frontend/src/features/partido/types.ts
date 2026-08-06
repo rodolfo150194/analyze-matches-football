@@ -384,9 +384,25 @@ export interface TendenciasTeamBlock {
   handicap: TendenciasHandicap | null
 }
 
+/** `config` block on `/matches/:id/tendencias/` -- exposes the backend's
+ * `TREND_THRESHOLD`/`TREND_MIN_SAMPLE`/`TREND_WINDOW` constants plus the
+ * confidence level (and derived `z`) resolved for the match's competition,
+ * so the frontend never hardcodes them (design C/G). `confidence_scope`
+ * names which of the 3-tier fallback resolved: a competition+season row, a
+ * competition-only row, or the `'default'` (0.80 / z=1.2816). */
+export interface TendenciasConfig {
+  trend_threshold: number
+  trend_min_sample: number
+  trend_window: number
+  confidence: number
+  z: number
+  confidence_scope: 'competition_season' | 'competition' | 'default'
+}
+
 export interface MatchTendencias {
   last: TendenciasWindow
   venue: TendenciasVenue
+  config: TendenciasConfig
   home: TendenciasTeamBlock
   away: TendenciasTeamBlock
 }

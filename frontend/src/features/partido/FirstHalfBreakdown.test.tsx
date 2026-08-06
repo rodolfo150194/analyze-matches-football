@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { FirstHalfBreakdown } from './FirstHalfBreakdown'
-import type { TendenciasFirstHalf, TendenciasTeamBlock } from './types'
+import type { TendenciasConfig, TendenciasFirstHalf, TendenciasTeamBlock } from './types'
+
+const TEST_CONFIG: TendenciasConfig = {
+  trend_threshold: 0.7,
+  trend_min_sample: 5,
+  trend_window: 10,
+  confidence: 0.8,
+  z: 1.2816,
+  confidence_scope: 'default',
+}
 
 function makeFirstHalf(overrides: Partial<TendenciasFirstHalf> = {}): TendenciasFirstHalf {
   return {
@@ -55,7 +64,7 @@ function makeTeamBlock(overrides: Partial<TendenciasTeamBlock> = {}): Tendencias
 
 describe('FirstHalfBreakdown', () => {
   it('renders "Goles 1T Anotados" and "Goles 1T Recibidos" section headers under "Por Equipo"', () => {
-    render(<FirstHalfBreakdown home={makeTeamBlock()} away={makeTeamBlock({ team_id: 2 })} />)
+    render(<FirstHalfBreakdown home={makeTeamBlock()} away={makeTeamBlock({ team_id: 2 })} config={TEST_CONFIG} />)
 
     expect(screen.getByText('Goles 1T Anotados')).toBeInTheDocument()
     expect(screen.getByText('Goles 1T Recibidos')).toBeInTheDocument()
@@ -63,7 +72,7 @@ describe('FirstHalfBreakdown', () => {
   })
 
   it('switches to first-half match-total rows under the "Totales" section', () => {
-    render(<FirstHalfBreakdown home={makeTeamBlock()} away={makeTeamBlock({ team_id: 2 })} />)
+    render(<FirstHalfBreakdown home={makeTeamBlock()} away={makeTeamBlock({ team_id: 2 })} config={TEST_CONFIG} />)
 
     fireEvent.click(screen.getByRole('tab', { name: 'Totales' }))
 
@@ -76,6 +85,7 @@ describe('FirstHalfBreakdown', () => {
       <FirstHalfBreakdown
         home={makeTeamBlock({ first_half: makeFirstHalf({ goals_scored_distribution: null }) })}
         away={makeTeamBlock({ team_id: 2 })}
+        config={TEST_CONFIG}
       />,
     )
 
