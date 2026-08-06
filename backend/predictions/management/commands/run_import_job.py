@@ -78,9 +78,13 @@ class LogCapturingStringIO(io.StringIO):
                 self.log_lines.clear()
             return
         except Exception:
-            # Transient failure: requeue only what was not persisted yet.
+            # Transient failure: self.log_lines was never trimmed, so the
+            # unwritten lines (including the one that failed) are already
+            # sitting there — only drop the ones that did get persisted.
             with self.lock:
-                self.log_lines = pending + self.log_lines
+                written = len(lines_to_write) - len(pending)
+                if written:
+                    self.log_lines = self.log_lines[written:]
             raise
         else:
             # Success: drop only what was persisted; keep lines appended while
