@@ -31,7 +31,7 @@ from predictions.ml.predictor import EnhancedPredictor
 from predictions.models import (
     Competition, EloRating, ForecastProbability, ForecastSnapshot, Match,
     MarketCalibrationRun, MarketDistributionParams, MatchOddsApiFootball,
-    PoissonParams, Prediction, Team, TrendCalibrationParams,
+    PoissonParams, Prediction, Team, TeamMarketRate, TrendCalibrationParams,
 )
 
 
@@ -3414,3 +3414,59 @@ class CountMarketsTest(SimpleTestCase):
         for key in ('home', 'away'):
             expected = (neighbor_neg_half[key] + neighbor_neg_1[key]) / 2.0
             self.assertAlmostEqual(neg_three_quarter[key], expected, places=9)
+
+
+class TeamMarketRateModelTest(TestCase):
+    """Slice A task 1.1 (market-rates-engine): field shape and
+    `unique_together` for the new per-team/market/venue rate table. Styled
+    on `MarketDistributionParamsModelTest` (tests_ml.py:1037), but keyed by
+    team+venue rather than latent (design's mu_home = L_home * att_home[H] *
+    def_away[A])."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.competition = Competition.objects.create(
+            code='MR', name='Market Rates League', country='Testland'
+        )
+        cls.team = Team.objects.create(
+            api_id=9101, name='Team Rate', short_name='TR', tla='TMR'
+        )
+
+    def test_create_with_all_fields(self):
+        rate = TeamMarketRate.objects.create(
+            team=self.team,
+            competition=self.competition,
+            season=2024,
+            market_key='corners',
+            venue='home',
+            attack_rate=1.2,
+            defense_rate=0.9,
+            matches_played=1,
+        )
+
+        self.assertEqual(rate.team, self.team)
+        self.assertEqual(rate.competition, self.competition)
+        self.assertEqual(rate.season, 2024)
+        self.assertEqual(rate.market_key, 'corners')
+        self.assertEqual(rate.venue, 'home')
+        self.assertEqual(rate.attack_rate, 1.2)
+        self.assertEqual(rate.defense_rate, 0.9)
+        self.assertEqual(rate.matches_played, 1)
+        self.assertIsNotNone(rate.calculated_at)
+        self.assertIsNotNone(rate.updated_at)
+
+    def test_unique_together_team_competition_season_market_key_venue(self):
+        from django.db import IntegrityError
+
+        TeamMarketRate.objects.create(
+            team=self.team, competition=self.competition, season=2024,
+            market_key='corners', venue='home',
+            attack_rate=1.2, defense_rate=0.9, matches_played=1,
+        )
+
+        with self.assertRaises(IntegrityError):
+            TeamMarketRate.objects.create(
+                team=self.team, competition=self.competition, season=2024,
+                market_key='corners', venue='home',
+                attack_rate=1.5, defense_rate=0.8, matches_played=2,
+            )

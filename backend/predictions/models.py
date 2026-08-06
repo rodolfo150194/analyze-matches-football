@@ -752,6 +752,60 @@ class PoissonParams(models.Model):
         return self.defense_strength * 100
 
 
+class TeamMarketRate(models.Model):
+    """
+    Tasas de ataque/defensa por equipo, mercado y localía (home/away),
+    calibradas por `calculate_market_rates` (Fase 2 / market-rates-engine).
+    Fila = (team, venue): la fila home guarda attack_rate/defense_rate de
+    ese equipo jugando en casa, la fila away las de visitante.
+    """
+    MARKET_KEY_CHOICES = [
+        ('goals', 'Goals'),
+        ('corners', 'Corners'),
+        ('shots', 'Shots'),
+        ('sot', 'Shots on Target'),
+        ('cards', 'Cards'),
+    ]
+    VENUE_CHOICES = [
+        ('home', 'Home'),
+        ('away', 'Away'),
+    ]
+
+    team = models.ForeignKey(
+        Team,
+        on_delete=models.CASCADE,
+        related_name='market_rates'
+    )
+    competition = models.ForeignKey(
+        Competition,
+        on_delete=models.CASCADE,
+        related_name='market_rates'
+    )
+    season = models.IntegerField(db_index=True)
+    market_key = models.CharField(max_length=32, choices=MARKET_KEY_CHOICES)
+    venue = models.CharField(max_length=4, choices=VENUE_CHOICES)
+
+    attack_rate = models.FloatField(default=1.0)
+    defense_rate = models.FloatField(default=1.0)
+    matches_played = models.IntegerField(default=0)
+
+    calculated_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'team_market_rates'
+        verbose_name = 'Team Market Rate'
+        verbose_name_plural = 'Team Market Rates'
+        unique_together = [['team', 'competition', 'season', 'market_key', 'venue']]
+        indexes = [
+            models.Index(fields=['team', 'competition', 'season', 'market_key']),
+            models.Index(fields=['competition', 'season', 'market_key']),
+        ]
+
+    def __str__(self):
+        return f"{self.team.name} ({self.competition.code} {self.season} {self.market_key} {self.venue}): ATT={self.attack_rate:.2f}, DEF={self.defense_rate:.2f}"
+
+
 class MarketDistributionParams(models.Model):
     """
     Sigma/mu_baseline calibrados por competición/temporada para el modelo
