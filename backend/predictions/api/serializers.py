@@ -172,12 +172,28 @@ class PredictionListSerializer(PredictionSerializer):
     `match_id`, so a standalone prediction row can be tied back to its
     match — absent from the embedded version since that one is already
     nested inside a match's own detail response.
+
+    `stale_prediction` FLAGS a row whose match has already kicked off or
+    finished (prediction-pipeline-automation, change C): with `predict`
+    not yet automated, `/api/predictions/` can serve arbitrarily old rows
+    and nothing told the consumer. Mirrors value_bets' `stale_odds` -- it
+    flags, it does not hide.
     """
 
     match_id = serializers.IntegerField(read_only=True)
+    stale_prediction = serializers.SerializerMethodField()
 
     class Meta(PredictionSerializer.Meta):
-        fields = PredictionSerializer.Meta.fields + ['match_id']
+        fields = PredictionSerializer.Meta.fields + ['match_id', 'stale_prediction']
+
+    def get_stale_prediction(self, obj):
+        # A prediction is stale once its match is no longer SCHEDULED (the
+        # prediction can no longer be acted on). Null utc_date/status never
+        # occur in practice, but be safe rather than wrong.
+        match = getattr(obj, 'match', None)
+        if match is None or not match.utc_date or match.status != 'SCHEDULED':
+            return True
+        return False
 
 
 class MatchListSerializer(serializers.ModelSerializer):
