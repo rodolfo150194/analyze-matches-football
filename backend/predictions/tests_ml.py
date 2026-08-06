@@ -2790,3 +2790,164 @@ class BacktestTrendsDataCoverageTests(TestCase):
         report = self._run_json(min_events=2)
 
         self.assertNotIn('data_coverage', report)
+
+
+class CountMarketsTest(SimpleTestCase):
+    """Fase 1 (motor de mercados discreto): pure count-distribution math in
+    `ml/count_markets.py` -- Poisson/NegBin pmf, over/under, Dixon-Coles
+    score matrix, 1X2/BTTS/total-goals from the matrix, and Asian handicap
+    (including quarter-line averaging). No DB (mirrors GaussianMarketsTest's
+    SimpleTestCase pattern in this same file)."""
+
+    databases = []
+
+    # --- count_pmf_vector ---
+
+    def test_poisson_pmf_sums_to_one_for_mu_sweep(self):
+        from predictions.ml.count_markets import count_pmf_vector
+
+        for mu in (0.5, 1.28, 2.88, 9.81, 25.63, 30.0):
+            pmf = count_pmf_vector(mu)
+            self.assertAlmostEqual(float(pmf.sum()), 1.0, places=9)
+
+    def test_poisson_pmf_mean_matches_mu_for_mu_sweep(self):
+        import numpy as np
+
+        from predictions.ml.count_markets import count_pmf_vector
+
+        for mu in (0.5, 1.28, 2.88, 9.81, 25.63, 30.0):
+            pmf = count_pmf_vector(mu)
+            mean = float(np.sum(np.arange(len(pmf)) * pmf))
+            self.assertAlmostEqual(mean, mu, places=6)
+
+    def test_negbin_pmf_sums_to_one_and_variance_matches_formula(self):
+        import numpy as np
+
+        from predictions.ml.count_markets import count_pmf_vector
+
+        mu, k = 8.0, 200.0
+        pmf = count_pmf_vector(mu, dispersion=k)
+        self.assertAlmostEqual(float(pmf.sum()), 1.0, places=9)
+
+        ks = np.arange(len(pmf))
+        mean = float(np.sum(ks * pmf))
+        var = float(np.sum(((ks - mean) ** 2) * pmf))
+        expected_var = mu + mu ** 2 / k
+        self.assertAlmostEqual(var, expected_var, places=6)
+
+    def test_negbin_converges_to_poisson_with_huge_dispersion(self):
+        from predictions.ml.count_markets import count_pmf_vector
+
+        mu = 4.5
+        poisson_pmf = count_pmf_vector(mu)
+        negbin_pmf = count_pmf_vector(mu, dispersion=1e9, max_k=len(poisson_pmf) - 1)
+
+        for p, nb in zip(poisson_pmf, negbin_pmf):
+            self.assertAlmostEqual(float(p), float(nb), places=7)
+
+    # --- over_under_from_pmf ---
+
+    def test_over_under_from_pmf_sums_to_one_and_push_on_whole_line_only(self):
+        from predictions.ml.count_markets import count_pmf_vector, over_under_from_pmf
+
+        pmf = count_pmf_vector(2.7)
+
+        whole = over_under_from_pmf(pmf, 3.0)
+        self.assertAlmostEqual(whole['over'] + whole['under'] + whole['push'], 1.0, places=9)
+        self.assertGreater(whole['push'], 0.0)
+
+        half = over_under_from_pmf(pmf, 2.5)
+        self.assertEqual(half['push'], 0.0)
+        self.assertAlmostEqual(half['over'] + half['under'], 1.0, places=9)
+
+    # --- score_matrix / outcome_probabilities ---
+
+    def test_score_matrix_sums_to_one(self):
+        from predictions.ml.count_markets import score_matrix
+
+        matrix = score_matrix(1.4, 1.1, rho=-0.1, max_goals=10)
+        self.assertAlmostEqual(float(matrix.sum()), 1.0, places=9)
+
+    def test_outcome_probabilities_symmetric_for_equal_lambdas(self):
+        from predictions.ml.count_markets import outcome_probabilities, score_matrix
+
+        matrix = score_matrix(1.5, 1.5, rho=-0.1, max_goals=10)
+        probs = outcome_probabilities(matrix)
+
+        self.assertAlmostEqual(probs['home'], probs['away'], places=12)
+        self.assertAlmostEqual(probs['home'] + probs['draw'] + probs['away'], 1.0, places=9)
+
+    # --- total_pmf ---
+
+    def test_total_pmf_sums_to_one(self):
+        from predictions.ml.count_markets import score_matrix, total_pmf
+
+        matrix = score_matrix(1.4, 1.1, rho=-0.1, max_goals=10)
+        pmf = total_pmf(matrix)
+
+        self.assertAlmostEqual(float(pmf.sum()), 1.0, places=9)
+
+    # --- btts_probability ---
+
+    def test_btts_probability_matches_inclusion_exclusion_by_hand(self):
+        from predictions.ml.count_markets import btts_probability, score_matrix
+
+        matrix = score_matrix(1.4, 1.1, rho=-0.1, max_goals=10)
+        row0 = float(matrix[0, :].sum())
+        col0 = float(matrix[:, 0].sum())
+        expected = 1.0 - row0 - col0 + float(matrix[0, 0])
+
+        self.assertAlmostEqual(btts_probability(matrix), expected, places=9)
+
+    # --- asian_handicap_probabilities ---
+
+    def test_asian_handicap_sums_to_one_for_whole_and_half_lines(self):
+        from predictions.ml.count_markets import asian_handicap_probabilities, score_matrix
+
+        matrix = score_matrix(1.4, 1.1, rho=-0.1, max_goals=10)
+
+        for line in (-1.0, 0.0, 0.5, -0.5, 1.0):
+            probs = asian_handicap_probabilities(matrix, line)
+            self.assertAlmostEqual(probs['home'] + probs['away'] + probs['push'], 1.0, places=9)
+
+    def test_asian_handicap_half_line_has_no_push(self):
+        from predictions.ml.count_markets import asian_handicap_probabilities, score_matrix
+
+        matrix = score_matrix(1.4, 1.1, rho=-0.1, max_goals=10)
+        probs = asian_handicap_probabilities(matrix, -0.5)
+
+        self.assertEqual(probs['push'], 0.0)
+        self.assertAlmostEqual(probs['home'] + probs['away'], 1.0, places=9)
+
+    def test_asian_handicap_push_at_line_zero_equals_draw_probability(self):
+        from predictions.ml.count_markets import (
+            asian_handicap_probabilities, outcome_probabilities, score_matrix,
+        )
+
+        matrix = score_matrix(1.4, 1.1, rho=-0.1, max_goals=10)
+
+        handicap = asian_handicap_probabilities(matrix, 0.0)
+        outcomes = outcome_probabilities(matrix)
+
+        self.assertAlmostEqual(handicap['push'], outcomes['draw'], places=9)
+
+    def test_asian_handicap_quarter_line_averages_neighbors(self):
+        """Spec: a quarter line (.25/.75) is NOT computed directly from the
+        matrix -- it's the average of its two neighboring .0/.5 lines
+        (half-stake settlement at each neighbor)."""
+        from predictions.ml.count_markets import asian_handicap_probabilities, score_matrix
+
+        matrix = score_matrix(1.4, 1.1, rho=-0.1, max_goals=10)
+
+        neg_quarter = asian_handicap_probabilities(matrix, -0.25)
+        neighbor_0 = asian_handicap_probabilities(matrix, 0.0)
+        neighbor_neg_half = asian_handicap_probabilities(matrix, -0.5)
+        for key in ('home', 'away'):
+            expected = (neighbor_0[key] + neighbor_neg_half[key]) / 2.0
+            self.assertAlmostEqual(neg_quarter[key], expected, places=9)
+
+        neg_three_quarter = asian_handicap_probabilities(matrix, -0.75)
+        neighbor_neg_1 = asian_handicap_probabilities(matrix, -1.0)
+        for key in ('home', 'away'):
+            expected = (neighbor_neg_half[key] + neighbor_neg_1[key]) / 2.0
+            self.assertAlmostEqual(neg_three_quarter[key], expected, places=9)
