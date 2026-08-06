@@ -3865,3 +3865,189 @@ class CalculateMarketRatesCommandTest(TestCase):
                 market_key='shots', venue='home',
             ).exists()
         )
+
+
+class CalculateMarketRatesReportTest(TestCase):
+    """Slice C2 (market-rates-engine): the per-(competition, season, market)
+    verification report `calculate_market_rates` prints after fit/upsert --
+    reproduction ratio on the fitted (training) set, holdout MAE vs the
+    incumbent baseline evaluated ONLY on matches at/after `--as-of` (D3,
+    never the training rows themselves), row counts, and the D4 contract
+    that a market losing on MAE still gets its rows written, is flagged
+    "not-yet-better", and never makes the command exit non-zero."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.competition = Competition.objects.create(
+            code='RPT', name='Report League', country='Testland'
+        )
+        cls.season = 2024
+        cls.team_a = Team.objects.create(
+            api_id=9401, name='Report Team A', short_name='RPA', tla='RPA'
+        )
+        cls.team_b = Team.objects.create(
+            api_id=9402, name='Report Team B', short_name='RPB', tla='RPB'
+        )
+
+    def test_reproduction_ratio_and_row_count_reported_with_no_holdout_data(self):
+        """Basic report shape: reproduction ratio + in-range flag + row
+        count for the group, and `n/a (no holdout data)` when nothing
+        qualifies at/after `--as-of` -- also proves the training rows
+        themselves are never swept into the holdout MAE (if they were,
+        this would show a numeric MAE instead of `n/a`)."""
+        pairs = [(6, 4), (5, 5), (7, 3), (4, 6)]
+        for i, (h_val, a_val) in enumerate(pairs):
+            home, away = (self.team_a, self.team_b) if i % 2 == 0 else (self.team_b, self.team_a)
+            make_match(
+                self.competition, home, away,
+                timezone.make_aware(datetime(2024, 1, i + 1)), season=self.season,
+                corners_home=h_val, corners_away=a_val,
+            )
+
+        out = StringIO()
+        call_command(
+            'calculate_market_rates', market='corners', as_of='2024-02-01',
+            competition='RPT', stdout=out,
+        )
+        output = out.getvalue()
+
+        self.assertIn('in_range=True', output)
+        self.assertIn('rows_written=4', output)
+        self.assertIn('holdout_mae: n/a (no holdout data)', output)
+        self.assertEqual(
+            TeamMarketRate.objects.filter(
+                competition=self.competition, season=self.season, market_key='corners',
+            ).count(),
+            4,
+        )
+
+    def test_holdout_mae_prefers_new_engine_when_it_reduces_error(self):
+        """New engine's opponent-conditioned fit beats a naive own-average
+        incumbent when the holdout opponent's true strength differs sharply
+        from the team's training-set opponents."""
+        weak_opponents = [
+            Team.objects.create(api_id=9410 + i, name=f'Weak Opp {i}', short_name=f'WO{i}', tla=f'WO{i}')
+            for i in range(4)
+        ]
+        strong_opponent_hosts = [
+            Team.objects.create(api_id=9420 + i, name=f'Strong Host {i}', short_name=f'SH{i}', tla=f'SH{i}')
+            for i in range(4)
+        ]
+        strong_team = Team.objects.create(
+            api_id=9430, name='Strong Defense Team', short_name='SDT', tla='SDT'
+        )
+
+        for i, opp in enumerate(weak_opponents):
+            make_match(
+                self.competition, self.team_a, opp,
+                timezone.make_aware(datetime(2024, 1, i + 1)), season=self.season,
+                corners_home=8, corners_away=3,
+            )
+        for i, host in enumerate(strong_opponent_hosts):
+            make_match(
+                self.competition, host, strong_team,
+                timezone.make_aware(datetime(2024, 1, i + 10)), season=self.season,
+                corners_home=2, corners_away=3,
+            )
+
+        # Holdout: team A hosts the strong-defense team -- exactly on
+        # --as-of (proves the `at/after` boundary is inclusive), with a
+        # low real corner count consistent with the strong opponent.
+        make_match(
+            self.competition, self.team_a, strong_team,
+            timezone.make_aware(datetime(2024, 4, 1)), season=self.season,
+            corners_home=3, corners_away=1,
+        )
+
+        out = StringIO()
+        call_command(
+            'calculate_market_rates', market='corners', as_of='2024-04-01',
+            competition='RPT', stdout=out,
+        )
+        output = out.getvalue()
+
+        self.assertIn('verdict=better', output)
+
+    def test_market_passes_reproduction_but_loses_mae_still_writes_rows_and_flags_not_yet_better(self):
+        """D4: a market whose rates pass the reproduction gate but lose on
+        MAE still gets its `TeamMarketRate` rows written, is flagged
+        `not-yet-better`, and the command still completes (exit code 0 --
+        `call_command` raising nothing here IS the zero-exit-code proof)."""
+        filler_teams = [
+            Team.objects.create(api_id=9440 + i, name=f'Filler {i}', short_name=f'FL{i}', tla=f'F{i}')
+            for i in range(20)
+        ]
+        for i in range(0, len(filler_teams) - 1, 2):
+            make_match(
+                self.competition, filler_teams[i], filler_teams[i + 1],
+                timezone.make_aware(datetime(2024, 1, i + 1)), season=self.season,
+                corners_home=5, corners_away=5,
+            )
+        make_match(
+            self.competition, self.team_a, self.team_b,
+            timezone.make_aware(datetime(2024, 1, 15)), season=self.season,
+            corners_home=9, corners_away=1,
+        )
+
+        # Holdout repeats the exact same A-vs-B pattern -- the incumbent's
+        # naive own-average nails it (error 0); the shrunk fitted rate
+        # (single training match) does not.
+        make_match(
+            self.competition, self.team_a, self.team_b,
+            timezone.make_aware(datetime(2024, 4, 15)), season=self.season,
+            corners_home=9, corners_away=1,
+        )
+
+        out = StringIO()
+        call_command(
+            'calculate_market_rates', market='corners', as_of='2024-04-01',
+            competition='RPT', stdout=out,
+        )
+        output = out.getvalue()
+
+        self.assertIn('not-yet-better', output)
+        self.assertIn('in_range=True', output)
+        self.assertTrue(
+            TeamMarketRate.objects.filter(
+                team=self.team_a, competition=self.competition, season=self.season,
+                market_key='corners', venue='home',
+            ).exists()
+        )
+        self.assertTrue(
+            TeamMarketRate.objects.filter(
+                team=self.team_b, competition=self.competition, season=self.season,
+                market_key='corners', venue='away',
+            ).exists()
+        )
+
+    def test_sot_market_reports_informational_only_mae_but_shows_reproduction_and_rows(self):
+        """No incumbent function exists for `sot` -- the MAE line must say
+        so explicitly while reproduction ratio and row count still print
+        normally."""
+        pairs = [(6, 4), (5, 5), (7, 3), (4, 6)]
+        for i, (h_val, a_val) in enumerate(pairs):
+            home, away = (self.team_a, self.team_b) if i % 2 == 0 else (self.team_b, self.team_a)
+            make_match(
+                self.competition, home, away,
+                timezone.make_aware(datetime(2024, 1, i + 1)), season=self.season,
+                shots_on_target_home=h_val, shots_on_target_away=a_val,
+            )
+        # A holdout match exists too, to prove the n/a verdict holds even
+        # when there IS holdout data -- it's the missing incumbent, not
+        # missing data, that forces `n/a`.
+        make_match(
+            self.competition, self.team_a, self.team_b,
+            timezone.make_aware(datetime(2024, 4, 15)), season=self.season,
+            shots_on_target_home=5, shots_on_target_away=5,
+        )
+
+        out = StringIO()
+        call_command(
+            'calculate_market_rates', market='sot', as_of='2024-02-01',
+            competition='RPT', stdout=out,
+        )
+        output = out.getvalue()
+
+        self.assertIn('holdout_mae: n/a (informational only, no incumbent for sot)', output)
+        self.assertIn('in_range=True', output)
+        self.assertIn('rows_written=4', output)
