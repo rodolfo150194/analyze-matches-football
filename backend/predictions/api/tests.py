@@ -16,6 +16,7 @@ from unittest import mock
 from django.db import connection
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
+from django.contrib.auth.models import User
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
@@ -26,7 +27,7 @@ from predictions.api.services import (
     refresh_team_trends,
 )
 from predictions.models import (
-    Coach, Competition, HeadToHead, Match, MarketDistributionParams, MatchIncident, MatchInjury,
+    Coach, Competition, HeadToHead, ImportJob, Match, MarketDistributionParams, MatchIncident, MatchInjury,
     MatchOdds, MatchOddsApiFootball, MatchPlayerStats, Player, PlayerStats, Prediction, Standing,
     Team, TeamStats, TeamTrend, TrendCalibrationParams,
 )
@@ -4553,4 +4554,137 @@ class GaussianPredictionAPITest(APITestCase):
         ids = {row['match']['id'] for row in response.json()['results']}
         self.assertIn(scheduled.id, ids)
         self.assertNotIn(finished.id, ids)
+class TrendCalibrationApiTests(APITestCase):
+    """Trigger + tracker for the trend-calibration backtest
+    (sdd/trend-calibration-web). The worker thread is mocked so tests never
+    run the real backtest; endpoint contract is what's under test.
 
+    Auth: IsAdminUser (api-permission-hardening) -- `start` can persist to
+    the serving table `TrendCalibrationParams`, so non-staff/anonymous
+    callers must get 403/401 and no job must be created.
+    """
+
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username='calib', email='calib@test.com', password='x', is_staff=True,
+        )
+        self.plain_user = User.objects.create_user(
+            username='plain', email='plain@test.com', password='x',
+        )
+
+    def _auth(self, user=None):
+        self.client.force_authenticate(user=user or self.user)
+
+    def _params(self, **overrides):
+        params = {'start_date': '2024-01-01', 'end_date': '2024-12-31'}
+        params.update(overrides)
+        return params
+
+    def test_anonymous_start_rejected(self):
+        # 403 (not 401) because allauth's XSessionTokenAuthentication emits no
+        # WWW-Authenticate header -- same behavior documented in the
+        # trend-calibration-web verify-report.
+        response = self.client.post('/api/trend-calibration/start/', self._params())
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(ImportJob.objects.count(), 0)
+
+    def test_anonymous_latest_rejected(self):
+        response = self.client.get('/api/trend-calibration/latest/')
+        self.assertEqual(response.status_code, 403)
+
+    def test_non_staff_start_rejected(self):
+        self._auth(self.plain_user)
+        with mock.patch('predictions.api.views.run_calibration_worker') as worker:
+            response = self.client.post('/api/trend-calibration/start/', self._params())
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(ImportJob.objects.count(), 0)
+        worker.assert_not_called()
+
+    def test_start_creates_job_and_spawns_worker(self):
+        self._auth()
+        with mock.patch('predictions.api.views.run_calibration_worker') as worker:
+            response = self.client.post('/api/trend-calibration/start/', self._params(
+                competitions='PL,PD', markets='over_25,btts', persist=True,
+            ))
+
+        self.assertEqual(response.status_code, 201)
+        job = ImportJob.objects.get(pk=response.json()['id'])
+        self.assertEqual(job.params['kind'], 'trend_calibration')
+        self.assertEqual(job.params['start_date'], '2024-01-01')
+        self.assertEqual(job.params['competitions'], 'PL,PD')
+        self.assertTrue(job.params['persist'])
+        worker.assert_called_once_with(job.pk)
+
+    def test_start_rejects_missing_or_invalid_dates(self):
+        self._auth()
+        with mock.patch('predictions.api.views.run_calibration_worker'):
+            missing = self.client.post('/api/trend-calibration/start/', {})
+            self.assertEqual(missing.status_code, 400)
+            invalid = self.client.post('/api/trend-calibration/start/', self._params(start_date='01-01-2024'))
+            self.assertEqual(invalid.status_code, 400)
+
+    def test_start_conflict_when_active_job_exists(self):
+        self._auth()
+        ImportJob.objects.create(
+            competitions='', seasons='', status='running',
+            params={'kind': 'trend_calibration', 'start_date': '2024-01-01', 'end_date': '2024-12-31'},
+        )
+        with mock.patch('predictions.api.views.run_calibration_worker') as worker:
+            response = self.client.post('/api/trend-calibration/start/', self._params())
+        self.assertEqual(response.status_code, 409)
+        worker.assert_not_called()
+
+    def test_retrieve_returns_job_payload(self):
+        self._auth()
+        job = ImportJob.objects.create(
+            competitions='', seasons='', status='completed',
+            params={'kind': 'trend_calibration', 'start_date': '2024-01-01', 'end_date': '2024-12-31'},
+            logs='line1\nline2\n', progress_percentage=100,
+        )
+        response = self.client.get(f'/api/trend-calibration/{job.pk}/')
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body['id'], job.pk)
+        self.assertEqual(body['status'], 'completed')
+        self.assertEqual(body['logs'], 'line1\nline2\n')
+
+    def test_retrieve_404_unknown(self):
+        self._auth()
+        response = self.client.get('/api/trend-calibration/999999/')
+        self.assertEqual(response.status_code, 404)
+
+    def test_non_staff_retrieve_rejected(self):
+        self._auth(self.plain_user)
+        job = ImportJob.objects.create(
+            competitions='', seasons='', status='completed',
+            params={'kind': 'trend_calibration', 'start_date': '2024-01-01', 'end_date': '2024-12-31'},
+        )
+        response = self.client.get(f'/api/trend-calibration/{job.pk}/')
+        self.assertEqual(response.status_code, 403)
+
+    def test_cancel_sets_cancel_requested(self):
+        self._auth()
+        job = ImportJob.objects.create(
+            competitions='', seasons='', status='running',
+            params={'kind': 'trend_calibration', 'start_date': '2024-01-01', 'end_date': '2024-12-31'},
+        )
+        response = self.client.post(f'/api/trend-calibration/{job.pk}/cancel/')
+        self.assertEqual(response.status_code, 200)
+        job.refresh_from_db()
+        self.assertTrue(job.cancel_requested)
+
+    def test_latest_returns_newest_calibration_job_or_null(self):
+        self._auth()
+        response = self.client.get('/api/trend-calibration/latest/')
+        self.assertEqual(response.json(), {'job': None})
+
+        ImportJob.objects.create(
+            competitions='', seasons='', status='completed',
+            params={'kind': 'trend_calibration', 'start_date': '2024-01-01', 'end_date': '2024-12-31'},
+        )
+        newest = ImportJob.objects.create(
+            competitions='', seasons='', status='running',
+            params={'kind': 'trend_calibration', 'start_date': '2025-01-01', 'end_date': '2025-12-31'},
+        )
+        response = self.client.get('/api/trend-calibration/latest/')
+        self.assertEqual(response.json()['job']['id'], newest.pk)

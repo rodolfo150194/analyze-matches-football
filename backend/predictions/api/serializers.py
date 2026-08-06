@@ -14,7 +14,7 @@ from rest_framework import serializers
 from predictions.api.services import _fixture_context, _result_letter
 from predictions.api_football import APIFootball
 from predictions.models import (
-    Competition, HeadToHead, Match, MatchIncident, MatchInjury, MatchOdds, MatchOddsApiFootball,
+    Competition, HeadToHead, ImportJob, Match, MatchIncident, MatchInjury, MatchOdds, MatchOddsApiFootball,
     MatchPlayerStats, Player, PlayerStats, Prediction, Team, TeamStats,
 )
 
@@ -720,3 +720,17 @@ class GaussianPredictionSerializer(serializers.Serializer):
 
     match = ValueBetMatchSerializer()
     markets = serializers.DictField(child=GaussianMarketSerializer())
+class CalibrationJobSerializer(serializers.ModelSerializer):
+    """Read-only view of an `ImportJob` used as a tracked trend-calibration job
+    (trend-calibration-web): status, progress, cancel flag, error, logs and the
+    JSON `params` that carry the backtest arguments."""
+
+    class Meta:
+        model = ImportJob
+        fields = [
+            'id', 'status', 'created_at', 'started_at', 'completed_at',
+            'competitions', 'seasons', 'params', 'progress_percentage',
+            'current_step', 'cancel_requested', 'error_message', 'logs',
+            'result_counts',
+        ]
+        read_only_fields = fields

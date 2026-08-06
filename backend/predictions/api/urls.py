@@ -12,7 +12,7 @@ from rest_framework.routers import DefaultRouter
 
 from .views import (
     GaussianPredictionViewSet, LeagueViewSet, MatchViewSet, PredictionViewSet,
-    TeamViewSet, ValueBetViewSet,
+    TeamViewSet, TrendCalibrationViewSet, ValueBetViewSet,
 )
 
 router = DefaultRouter()
@@ -22,5 +22,6 @@ router.register('teams', TeamViewSet, basename='team')
 router.register('predictions', PredictionViewSet, basename='prediction')
 router.register('value-bets', ValueBetViewSet, basename='value-bet')
 router.register('gaussian-predictions', GaussianPredictionViewSet, basename='gaussian-prediction')
+router.register('trend-calibration', TrendCalibrationViewSet, basename='trend-calibration')
 
 urlpatterns = router.urls

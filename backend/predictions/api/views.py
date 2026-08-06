@@ -8,27 +8,30 @@ value-bets ViewSet.
 
 import logging
 import math
+import threading
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from django.core.management import call_command
 from django.db.models import Prefetch
 from django.utils import timezone
-from rest_framework import filters, mixins
+from rest_framework import filters, mixins, status
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
+from rest_framework.permissions import IsAdminUser
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet, ReadOnlyModelViewSet
 
 from predictions.ml import gaussian_markets, gaussian_params
 from predictions.ml.value_bets import GRADE_TABLE, MARKETS, value_bets_for_matches
 from predictions.models import (
-    Competition, Match, MatchIncident, PlayerStats, Prediction, Team, TeamStats,
+    Competition, ImportJob, Match, MatchIncident, PlayerStats, Prediction, Team, TeamStats,
 )
 from predictions.views import calculate_standings
 
 from .pagination import StandardPagination
 from .serializers import (
-    CompetitionSerializer, GaussianPredictionSerializer, MatchDetailSerializer,
+    CalibrationJobSerializer, CompetitionSerializer, GaussianPredictionSerializer, MatchDetailSerializer,
     MatchListSerializer, PlayerSeasonStatsSerializer, PredictionListSerializer,
     StandingRowSerializer, TeamProfileSerializer, TeamSearchSerializer, TeamStatsSerializer,
     ValueBetSerializer,
@@ -678,3 +681,101 @@ class GaussianPredictionViewSet(GenericViewSet):
             return self.get_paginated_response(serializer.data)
         serializer = self.get_serializer(rows, many=True)
         return Response(serializer.data)
+def run_calibration_worker(job_id):
+    """Run the tracked trend-calibration backtest for a job in a background
+    thread (trend-calibration-web). Directly mockable in API tests."""
+    call_command('run_trend_calibration', job_id=job_id)
+
+
+class TrendCalibrationViewSet(mixins.RetrieveModelMixin, GenericViewSet):
+    """Authenticated trigger + tracker for the trend-calibration backtest.
+
+    `POST /api/trend-calibration/start/` creates an `ImportJob` (params JSON:
+    dates, optional competitions/markets, persist flag) and spawns the worker
+    thread. `GET /{id}/` polls status/progress/logs; `POST /{id}/cancel/`
+    requests a stop before the phase; `GET /latest/` re-attaches a running
+    job across page reloads.
+
+    Auth: IsAdminUser (api-permission-hardening) -- `start` accepts a
+    `persist` flag that writes the serving table `TrendCalibrationParams`,
+    so anonymous/non-staff write access is a production-data hazard. Read
+    endpoints (`retrieve`/`latest`) are also admin-gated because the job
+    logs/params can leak internal configuration to unauthenticated callers.
+    """
+
+    queryset = ImportJob.objects.order_by('-created_at')
+    serializer_class = CalibrationJobSerializer
+    permission_classes = [IsAdminUser]
+
+    def _active_job_exists(self):
+        return ImportJob.objects.filter(
+            params__kind='trend_calibration',
+            status__in=['pending', 'running'],
+        ).exists()
+
+    @action(detail=False, methods=['post'])
+    def start(self, request):
+        data = request.data
+        start_date = data.get('start_date')
+        end_date = data.get('end_date')
+        if not start_date or not end_date:
+            raise ValidationError({
+                'start_date': 'Requerido (YYYY-MM-DD).',
+                'end_date': 'Requerido (YYYY-MM-DD).',
+            })
+        for label, value in (('start_date', start_date), ('end_date', end_date)):
+            try:
+                datetime.strptime(value, '%Y-%m-%d')
+            except (TypeError, ValueError):
+                raise ValidationError({label: 'Debe ser YYYY-MM-DD.'})
+
+        if self._active_job_exists():
+            return Response(
+                {'detail': 'Ya hay una calibración en curso.'},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        params = {
+            'kind': 'trend_calibration',
+            'start_date': start_date,
+            'end_date': end_date,
+        }
+        for key in ('competitions', 'markets', 'levels'):
+            value = data.get(key)
+            if value:
+                params[key] = value
+        for key in ('threshold', 'min_events', 'min_matches'):
+            value = data.get(key)
+            if value is not None:
+                params[key] = value
+        params['persist'] = bool(data.get('persist'))
+
+        job = ImportJob.objects.create(
+            created_by=request.user if request.user.is_authenticated else None,
+            competitions=params.get('competitions', ''),
+            seasons='',
+            params=params,
+        )
+        threading.Thread(target=run_calibration_worker, args=(job.pk,), daemon=True).start()
+        return Response(self.get_serializer(job).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['post'])
+    def cancel(self, request, pk=None):
+        job = self.get_object()
+        if job.status in ('pending', 'running'):
+            job.cancel_requested = True
+            job.save(update_fields=['cancel_requested'])
+        return Response(self.get_serializer(job).data)
+
+    @action(detail=False, methods=['get'])
+    def latest(self, request):
+        """Most recent calibration job, or `{'job': null}` when none exists.
+
+        Returns an envelope (not a bare `null`) so the response always carries
+        a JSON Content-Type — a `Response(None)` renders as a body-less reply
+        that breaks client parsing.
+        """
+        job = ImportJob.objects.filter(params__kind='trend_calibration').order_by('-created_at', '-id').first()
+        if job is None:
+            return Response({'job': None})
+        return Response({'job': self.get_serializer(job).data})

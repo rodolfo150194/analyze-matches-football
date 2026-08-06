@@ -1527,6 +1527,10 @@ class ImportJob(models.Model):
     # Results (JSON stored as text)
     result_counts = models.TextField(null=True, blank=True)
 
+    # Job-specific parameters (JSON) — trend calibration stores dates, markets,
+    # competitions and the persist flag here (trend-calibration-web change).
+    params = models.JSONField(default=dict, blank=True)
+
     # Logs (append-only)
     logs = models.TextField(default='')
 
