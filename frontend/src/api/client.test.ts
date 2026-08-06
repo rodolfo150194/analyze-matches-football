@@ -117,3 +117,63 @@ describe('apiPost', () => {
     await expect(apiPost('/sync/start/')).rejects.toMatchObject({ status: 500 })
   })
 })
+
+describe('session token header', () => {
+  const TOKEN_KEY = 'onside-session-token'
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn())
+    window.localStorage.setItem(TOKEN_KEY, 'tok-123')
+  })
+
+  afterEach(() => {
+    window.localStorage.removeItem(TOKEN_KEY)
+    vi.unstubAllGlobals()
+  })
+
+  it('attaches X-Session-Token to apiClient GET requests', async () => {
+    vi.mocked(fetch).mockResolvedValue({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      json: vi.fn().mockResolvedValue({ job: null }),
+    } as unknown as Response)
+
+    await apiClient('/trend-calibration/12/')
+
+    expect(fetch).toHaveBeenCalledWith('/api/trend-calibration/12/', {
+      headers: { 'X-Session-Token': 'tok-123' },
+    })
+  })
+
+  it('attaches X-Session-Token to apiPost alongside content-type', async () => {
+    vi.mocked(fetch).mockResolvedValue({
+      ok: true,
+      status: 201,
+      statusText: 'Created',
+      json: vi.fn().mockResolvedValue({ id: 1 }),
+    } as unknown as Response)
+
+    await apiPost('/trend-calibration/start/', { start_date: '2024-01-01' })
+
+    expect(fetch).toHaveBeenCalledWith('/api/trend-calibration/start/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Session-Token': 'tok-123' },
+      body: JSON.stringify({ start_date: '2024-01-01' }),
+    })
+  })
+
+  it('does not attach the header when no session token is stored', async () => {
+    window.localStorage.removeItem(TOKEN_KEY)
+    vi.mocked(fetch).mockResolvedValue({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      json: vi.fn().mockResolvedValue({}),
+    } as unknown as Response)
+
+    await apiClient('/matches/')
+
+    expect(fetch).toHaveBeenCalledWith('/api/matches/')
+  })
+})

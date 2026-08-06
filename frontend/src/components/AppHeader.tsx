@@ -32,6 +32,13 @@ export function AppHeader() {
           >
             Value Bets
           </button>
+          <button
+            type="button"
+            onClick={() => navigate('/calibracion')}
+            className="whitespace-nowrap rounded-pill border border-border-strong bg-transparent px-[18px] py-2.5 text-xs font-bold uppercase tracking-[0.03em] text-text-primary"
+          >
+            Calibración
+          </button>
           <ThemeToggle />
           {user ? (
             <button

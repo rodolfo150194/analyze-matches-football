@@ -55,9 +55,11 @@ function LocationEcho() {
   return <div>Location: {location.pathname}</div>
 }
 
-function renderHeader() {
+function renderHeader(session?: ReturnType<typeof useSessionQuery>) {
   mockedApiClient.mockResolvedValue(leaguesResponse)
-  mockedUseSessionQuery.mockReturnValue({ data: undefined } as ReturnType<typeof useSessionQuery>)
+  mockedUseSessionQuery.mockReturnValue(
+    session ?? ({ data: undefined } as ReturnType<typeof useSessionQuery>),
+  )
   mockedUseLogoutMutation.mockReturnValue(
     { mutate: vi.fn(), isPending: false } as unknown as ReturnType<typeof useLogoutMutation>,
   )
@@ -69,6 +71,7 @@ function renderHeader() {
         <Routes>
           <Route path="/" element={<LocationEcho />} />
           <Route path="/value-bets" element={<LocationEcho />} />
+          <Route path="/calibracion" element={<LocationEcho />} />
           <Route path="/login" element={<LocationEcho />} />
         </Routes>
       </MemoryRouter>
@@ -138,6 +141,21 @@ describe('AppHeader', () => {
     renderHeader()
 
     expect(screen.queryByRole('button', { name: /sincronizar/i })).not.toBeInTheDocument()
+  })
+
+  it('shows the Calibración link regardless of login state', () => {
+    renderHeader()
+
+    expect(screen.getByRole('button', { name: /calibración/i })).toBeInTheDocument()
+  })
+
+  it('navigates to /calibracion when Calibración is clicked', async () => {
+    const user = userEvent.setup()
+    renderHeader()
+
+    await user.click(screen.getByRole('button', { name: /calibración/i }))
+
+    expect(await screen.findByText('Location: /calibracion')).toBeInTheDocument()
   })
 
   it('renders the team search box', async () => {

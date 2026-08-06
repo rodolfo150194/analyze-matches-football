@@ -16,6 +16,13 @@ vi.mock('../api/client', async () => {
   return { ...actual, apiClient: vi.fn(() => new Promise(() => {})) }
 })
 
+// CalibracionPage gates on the session before rendering; mock the auth query
+// as logged-out so the route-wiring assertion is deterministic and needs no
+// network/auth plumbing.
+vi.mock('../api/auth/queries', () => ({
+  useSessionQuery: () => ({ data: { meta: { is_authenticated: false } } }),
+}))
+
 function renderAt(path: string) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
@@ -56,5 +63,11 @@ describe('AppRoutes', () => {
     renderAt('/value-bets')
 
     expect(screen.getByRole('heading', { name: 'Value Bets' })).toBeInTheDocument()
+  })
+
+  it('wires "/calibracion" to CalibracionPage', () => {
+    renderAt('/calibracion')
+
+    expect(screen.getByRole('heading', { name: /calibración de tendencias/i })).toBeInTheDocument()
   })
 })
